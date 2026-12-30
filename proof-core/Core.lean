@@ -1534,22 +1534,22 @@ def wAtomK (known : List Known) (r : Row) (t : Tab) : Nat × Tab :=
 
 /-- A linear row for the 32-bit word term `id`: directly its `atom` row if known in `[0, 2^32)`,
 reusing an existing `Known.termVal` unknown if present, or allocating one fresh unknown in `[0, 2^32)`. -/
-def valOfTerm (s : Sym) (id : Nat) : Row × Sym :=
-  let reuse := match s.tab.arr[id]? with
+def rowOfTerm (s : Sym) (id : Nat) : Row × Sym :=
+  let atom := match s.tab.arr[id]? with
     | some (.atom r) => if isWord32Row s r then some r else none
     | _ => none
-  match reuse with
-  | some r =>
-    let hi := Lin.sub (Lin.const (W32i - 1)) r
-    let s' := if plain s.facts r && plain s.facts hi then s else { s with facts := r :: hi :: s.facts }
-    (r, s')
+  match atom with
+  | some r => (r, s)
   | none =>
     match knownTermVal id s.known with
     | some v => (Lin.var v, s)
-    | none =>
-      let v := s.nvars
-      (Lin.var v, { s with nvars := v + 1,
-                           known := .termVal v id :: .word32 v (v + 1) :: s.known })
+    | none => (Lin.var s.nvars, { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known })
+
+/-- That number, and that it lies in `[0, 2^32)`: where a word becomes a number, sums and bounds are asked of it. -/
+def valOfTerm (s : Sym) (id : Nat) : Row × Sym :=
+  let (r, s) := rowOfTerm s id
+  let most := Lin.sub (Lin.const (W32i - 1)) r
+  (r, if plain s.facts r && plain s.facts most then s else { s with facts := [r, most] ++ s.facts })
 
 /-- A term for each thing of a list, made one after another: their numbers, and the table then. -/
 def termsOf {α : Type} (mk : α → Tab → Nat × Tab) : List α → Tab → List Nat × Tab

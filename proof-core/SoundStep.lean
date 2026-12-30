@@ -4146,8 +4146,8 @@ theorem symLoadWords_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {width : Nat} {
     | (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; exact Sym.touchThese_shape ..)
     | (obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact withTab_shape h)
 
-theorem valOfTerm_shape (s : Sym) (id : Nat) : (valOfTerm s id).2.shape = s.shape := by
-  unfold valOfTerm
+theorem rowOfTerm_shape (s : Sym) (id : Nat) : (rowOfTerm s id).2.shape = s.shape := by
+  unfold rowOfTerm
   cases s.tab.arr[id]? with
   | none => cases knownTermVal id s.known <;> rfl
   | some nd =>
@@ -4155,9 +4155,12 @@ theorem valOfTerm_shape (s : Sym) (id : Nat) : (valOfTerm s id).2.shape = s.shap
     | atom r =>
       dsimp only
       by_cases hw : isWord32Row s r = true
-      · simp only [hw, ↓reduceIte]; split <;> rfl
+      · simp only [hw, ↓reduceIte]
       · simp only [hw, Bool.false_eq_true, ↓reduceIte]; cases knownTermVal id s.known <;> rfl
     | _ => dsimp only; cases knownTermVal id s.known <;> rfl
+
+theorem valOfTerm_shape (s : Sym) (id : Nat) : (valOfTerm s id).2.shape = s.shape := by
+  unfold valOfTerm; dsimp only; split <;> exact rowOfTerm_shape s id
 
 theorem symLoadWord_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {v : EV} {items rest : Items}
     (h : symLoadWord ctx s addr items = .ok ((v, s'), rest)) : s'.shape = s.shape := by

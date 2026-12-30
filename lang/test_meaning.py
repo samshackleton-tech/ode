@@ -477,6 +477,8 @@ PAIRS = (
     ("a product of two u32, compared", "(x: u32, y: u32) -> bool\n    ensures result == (x *% y < y)", "let t: u32 = x *% y\n    return t < y",
      "let a: u64 = x\n    let b: u64 = y\n    let t: u64 = a *% b\n    return t < b"),
     ("a difference that is seen not to wrap", "(x: u64, z: u64) -> u64\n    requires 3 <= x\n    ensures result == z | (x -% 3)", "return z | (x -% 3)", "return z | (x -% 2)"),
+    ("a word of an array in an exact sum", "(w: [4]u32, n: u64) -> u64\n    requires n < 1000\n    ensures result == n + w[1]", "let a: u32 = w[1]\n    return n + a", "let a: u32 = w[2]\n    return n + a"),
+    ("how great a word of an array can be", "(w: [4]u32) -> u64\n    ensures result <= 4294967295", "let a: u32 = w[1]\n    return a", "let a: u32 = w[1]\n    let b: u64 = a\n    return b + 1"),
     ("a sum of u32 given as a u64", "(x: u32, y: u32) -> u64\n    ensures result == u64(x +% y)",
      "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
     ("the same without a cast", "(x: u32, y: u32) -> u64\n    ensures result == x +% y",

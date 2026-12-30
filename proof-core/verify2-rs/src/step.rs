@@ -64,14 +64,19 @@ pub fn find_in_runs(addr: &Row, runs: &[(String, usize, usize)]) -> Option<(usiz
 }
 
 pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
-    if let Some(WordNode::Atom(r)) = st.tab.arr.get(tid).cloned() {
-        if is_word32_row(st, &r) {
-            let hi = r_sub(&r_const_u64(W32_U64 - 1), &r);
-            if !(st.facts.plain(&r) && st.facts.plain(&hi)) {
-                st.facts.push(hi);
-                st.facts.push(r.clone());
-            }
-            return r;
+    let r = row_of_term(st, tid);
+    let hi = r_sub(&r_const_u64(W32_U64 - 1), &r);
+    if !(st.facts.plain(&r) && st.facts.plain(&hi)) {
+        st.facts.push(hi);
+        st.facts.push(r.clone());
+    }
+    r
+}
+
+fn row_of_term(st: &mut SymState, tid: usize) -> Row {
+    if let Some(WordNode::Atom(r)) = st.tab.arr.get(tid) {
+        if is_word32_row(st, r) {
+            return r.clone();
         }
     }
     if let Some(v) = st.var_to_term.iter().filter_map(|(&v, &t)| (t == tid).then_some(v)).max() {

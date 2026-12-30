@@ -37,11 +37,9 @@ theorem partOf_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0
     exact ⟨ρ2, c1.then c2, b2, by rw [r, e1]; rfl⟩
 
 theorem valOfTerm_terms (s : Sym) (id : Nat) : (valOfTerm s id).2.terms = s.terms := by
-  unfold valOfTerm
-  dsimp only
-  split
-  · split <;> rfl
-  · split <;> rfl
+  have e : (rowOfTerm s id).2.terms = s.terms := by unfold rowOfTerm; dsimp only; split; · rfl
+                                                    · split <;> rfl
+  unfold valOfTerm; dsimp only; split <;> exact e
 
 /-- Bytes of words. -/
 theorem partOfWords_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {ids : List Nat} (hi : ∀ i ∈ ids, i < s.terms.length)
