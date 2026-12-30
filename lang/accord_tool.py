@@ -92,7 +92,7 @@ def glossary(args):
 
 def said(why, names):
     """A verifier's reason in the names that the author gave (`names`: the glossary)."""
-    return re.sub(r"\w+", lambda m: names.get(m[0], m[0]), re.sub(r"^(refused: )?((contract|exec-accord|exec-read): )?", "", why))
+    return re.sub(r"\w+", lambda m: names.get(m[0], m[0]), re.sub(r"^(refused: )?(contract: )?", "", why))
 
 
 def run_id(args):

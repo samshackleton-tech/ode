@@ -19,7 +19,7 @@ Both verifiers take Carol's chosen 52-character contract ID, the delivered ELF f
 ./proof-core/verify2-rs/target/release/accord-verify-rust <52-char-ID> FILE.o [REQ.acc ...]
 ```
 
-Each verifier independently parses the ELF container (`Object.lean` / `verify2-rs/src/object.rs`), hashes `.accord` with BLAKE3-256 and checks it equals `<52-char-ID>`, decodes `.text` instructions directly, parses the Accord contract (`FnRead.lean`, `ExecRead.lean` / `fn_read.rs`, `exec_read.rs`), and checks the proof records in `.accord.proof`. `accord verify FILE --contract <ID>` invokes both (`--verifier both` is the default). The [prover](prove.py) takes no part in replay. Use the [Quickstart](../docs/QUICKSTART.md) to build an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to audit a delivered binary.
+Each verifier independently parses the ELF container (`Object.lean` / `verify2-rs/src/object.rs`), hashes `.accord` with BLAKE3-256 and checks it equals `<52-char-ID>`, decodes `.text` instructions directly, parses the Accord contract (`AccordRead.lean`, `FnRead.lean`, `ExecRead.lean` / `accord_read.rs`, `fn_read.rs`, `exec_read.rs`), and checks the proof records in `.accord.proof`. `accord verify FILE --contract <ID>` invokes both (`--verifier both` is the default). The [prover](prove.py) takes no part in replay. Use the [Quickstart](../docs/QUICKSTART.md) to build an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to audit a delivered binary.
 
 ## Prove what a contract means
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A contract means what its text says.
 
-Three programs translate contracts into the statement that is verified: `ode2_acc.py` the contract of a function,
-`ExecRead.lean` and `exec_read.rs` that of an executable. A mistake there is the worst kind, because the proof then
+Three programs translate contracts into the statement that is verified: `ode2_acc.py` for the prover, `AccordRead.lean`
+and `accord_read.rs` (with what reads a function's contract, and a program's) for the two verifiers. A mistake there is the worst kind, because the proof then
 goes through, about something else than the text says. So all three are held against `meaning.py`, which has only the
 parser in common with the first of them and nothing with the others: by hand, on random contracts, on the contracts of
 this repository, and with pairs of programs, one right and one wrong."""

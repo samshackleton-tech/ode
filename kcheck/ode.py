@@ -44,15 +44,6 @@ def parse_expr(text, fact=False):
 
 
 class Numbers:
-    @staticmethod
-    def _nat(x):
-        n = Spec.number(x)
-        if n < 0: raise Err(f"nonnegative integer expected, not {n}")
-        return n
-    def word(self, n): return self._nat(n) & M32
-    def counter(self, n): return self._nat(n) & M64
-    def lo(self, n): return self._nat(n) & M32
-    def hi(self, n): return (self._nat(n) >> 32) & M32
     def compare(self, op, a, b): return {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
     def minus(self, x, y):
         nx, ny = Spec.number(x), Spec.number(y)
@@ -150,12 +141,8 @@ class Spec:
         return range(a, b)
 
     def builtin(self, A, name, args):
-        if name == "word": return A.word(args[0])
-        if name == "counter": return A.counter(args[0])
         if name == "words": return A.words(args[0])
         if name == "bits": return A.bits(args[0])
-        if name == "lo": return A.lo(args[0])
-        if name == "hi": return A.hi(args[0])
         if name == "len": return A.length(args[0])
         if name == "bytes_of": return A.bytes_of(args[0])
         if name in (".u16", ".u32", ".u64"):

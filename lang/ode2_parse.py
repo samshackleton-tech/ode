@@ -582,7 +582,7 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 # What the language itself gives a meaning. No definition has such a name, so that a name in a contract has one meaning.
-OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "aligned", "disjoint"})
+OWN_NAMES = frozenset({"result", "len", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "aligned", "disjoint"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 _HARD_RESERVED = frozenset({"out", "mut", "in"})
 

@@ -2287,49 +2287,6 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       builtin f (vs.map (semv ctx s0 ρ)) = some (semv ctx s0 ρ' v) := by
   unfold ownCall at h
   split at h
-  · next r =>
-    obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have := V.pure_ok h2; injection this with e _; injection e with e1 e2; subst e1 e2
-    have r0 := nonneg_sound H h1
-    obtain ⟨ρ1, c1, b1, e1⟩ := low_mod H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) r0 (by decide : 0 < W32) rfl
-    have e1' : ev ρ1 (symLow s r W32i).1 = ((ev ρ r).toNat % W32 : Nat) := e1
-    refine ⟨ρ1, .lin (symLow s r W32i).1, rfl, c1, b1, trivial, ?_⟩
-    simp only [List.map, semv, e1', builtin, r0, ↓reduceIte, beq_self_eq_true]
-  · next r =>
-    obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have := V.pure_ok h2; injection this with e _; injection e with e1 e2; subst e1 e2
-    have r0 := nonneg_sound H h1
-    obtain ⟨ρ1, c1, b1, e1⟩ := low_mod H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) r0 (by decide : 0 < W32) rfl
-    have e1' : ev ρ1 (symLow s r W32i).1 = ((ev ρ r).toNat % W32 : Nat) := e1
-    have hne1 : ("lo" == "word") = false := by decide
-    have hne2 : ("lo" == "counter") = false := by decide
-    refine ⟨ρ1, .lin (symLow s r W32i).1, rfl, c1, b1, trivial, ?_⟩
-    simp only [List.map, semv, e1', builtin, r0, hne1, hne2, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
-  · next r =>
-    obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have := V.pure_ok h2; injection this with e _; injection e with e1 e2; subst e1 e2
-    have r0 := nonneg_sound H h1
-    obtain ⟨ρ1, c1, b1, e1⟩ := low_mod H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) r0 (by decide : 0 < M64) rfl
-    have hne1 : ("counter" == "word") = false := by decide
-    refine ⟨ρ1, .lin (symLow s r M64).1, rfl, c1, b1, trivial, ?_⟩
-    simp only [List.map, semv, e1, builtin, r0, hne1, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
-  · next r =>
-    obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have := V.pure_ok h2; injection this with e _; injection e with e1 e2; subst e1 e2
-    have r0 := nonneg_sound H h1
-    obtain ⟨ρ1, c1, e1, b1⟩ := symQuot_sound H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) (by decide : (0 : Int) < W32i) r0
-    have hq0 : 0 ≤ ev ρ1 (symQuot s r W32i).1 := by rw [e1]; exact Int.ediv_nonneg r0 (by decide)
-    have hqnat : (ev ρ1 (symQuot s r W32i).1).toNat = (ev ρ r).toNat / W32 := by
-      rw [e1, ← Int.toNat_of_nonneg r0]; rfl
-    obtain ⟨ρ2, c2, b2, e2⟩ := low_mod c1.holds c1.wf b1 hq0 (by decide : 0 < W32) rfl
-    have e2' : ev ρ2 (symLow (symQuot s r W32i).2 (symQuot s r W32i).1 W32i).1 = ((ev ρ r).toNat / W32 % W32 : Nat) := by
-      have e2w : ev ρ2 (symLow (symQuot s r W32i).2 (symQuot s r W32i).1 W32i).1 = ((ev ρ1 (symQuot s r W32i).1).toNat % W32 : Nat) := e2
-      rw [e2w, hqnat]
-    have hne1 : ("hi" == "word") = false := by decide
-    have hne2 : ("hi" == "counter") = false := by decide
-    have hne3 : ("hi" == "lo") = false := by decide
-    refine ⟨ρ2, .lin (symLow (symQuot s r W32i).2 (symQuot s r W32i).1 W32i).1, rfl, c1.then c2, b2, trivial, ?_⟩
-    simp only [List.map, semv, e2', builtin, r0, hne1, hne2, hne3, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
   · next v =>
     cases hm : madeWords4 v with
     | some vs =>
@@ -5452,10 +5409,6 @@ private theorem ownCall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : 
     · exact (refuse_ok h).elim
   unfold ownCall at h
   split at h
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact (symLow_shape _ _ _).trans (symQuot_shape _ _ _)
   · next v =>
     cases hm : madeWords4 v <;> simp only [hm] at h
     · cases hl : arrayLen ctx v <;> simp only [hl] at h

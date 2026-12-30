@@ -164,7 +164,7 @@ statement and the proof have been. -/
 def conclude (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : List ByteArray) (job : Job)
     (start : List (Nat × Instr)) (proof : ExecProof) : Except String Accepted := do
   if !closedDefs defs spec.outExpr then throw "refused: Carol's `.acc` definitions are not self-contained"
-  let all := defs ++ job.defs
+  let all := defs ++ job.defs.drop defs.length
   let known ← Assumed.contracts table all job.assumed texts
   let own := FnReader.privateOf "_start" (job.fns.map Fn.name ++ ["_start"])
   let fns := FnReader.within own job.fns
@@ -182,21 +182,8 @@ def settle (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : L
     Except String Accepted := do
   let some start := job.fns.getLast? | throw "refused: a program without a function"
   if start.name != "_start" then throw s!"refused: the last function of a program is `_start`, and not `{start.name}`"
-  if let some f := job.fns.find? fun f => f.code.isEmpty then throw s!"refused: `{f.name}` has no instructions"
-  if ¬ (job.assumed.map Prod.fst ++ job.fns.map Fn.name).Nodup then throw "refused: two functions have one name"
-  if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
-    throw s!"refused: the program's proof defines `{d.name}`, which the chosen contract defines"
-  let own := job.fns.dropLast.map fun f => (f.name, f.code.reverse)
-  let assumed := job.assumed
   let (ofFns, ofStart) ← splitProofSections proof
-  let job ← ofFns.foldlM (Job.line table true) { job with fns := job.fns.dropLast }
-  let job ← job.finishChecked
-  if !job.fns.isEmpty then job.checkSections none
-  else if !ofFns.isEmpty then throw "refused: a proof of functions that the program does not have"
-  -- whatever the lines of the proof were: these functions, with these instructions, and what else was read
-  if job.fns.length != own.length then throw "refused: a proof of more functions, or of fewer"
-  conclude table defs spec texts { job with assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
-    start.code.reverse (← parseExecProofLines (table.rows.any fun r => r.name == "svc0") ofStart)
+  conclude table defs spec texts (← FnReader.prove table defs job job.fns.dropLast ofFns) start.code.reverse (← parseExecProofLines (table.rows.any fun r => r.name == "svc0") ofStart)
 
 /-- The program in this file keeps the contract with the hash `id`, whose text is there, if the functions that it requires keep the
 contracts in `texts`. -/

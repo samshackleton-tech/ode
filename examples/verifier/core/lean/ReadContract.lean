@@ -9,7 +9,7 @@ These contracts have a small syntax. Here it is as a type, with what `accord-ver
 namespace OdeVerify
 
 open Ode (Contract Def SExpr Val Value)
-open Ode.ExecRead (OExpr OType OSpecFn Defs Scope Ty lower lowerSpecFn defTypes constOf typeOf isTest)
+open Ode.AccordRead (OExpr OType OSpecFn Defs Scope Ty lower lowerSpecFn defTypes constOf typeOf isTest)
 
 /-! ## The syntax -/
 
@@ -109,8 +109,8 @@ theorem atom_lower (D : Plainly ds ks) {a : Atom} (h : ∀ k ∈ a.uses, k ∈ k
     obtain ⟨t, ht, look⟩ := D.types k (h k (by simp [Atom.uses]))
     have ne := fname_plain k
     have na : t.isArr = false := by rcases ht with rfl | rfl <;> rfl
-    have hca : ∀ x, Ode.ExecRead.adaptArr want t x = .ok x := fun x => by cases want <;> simp [Ode.ExecRead.adaptArr, na]
-    have none' : Ode.ExecRead.lowerArgs ds sc [] [] = .ok [] := by unfold Ode.ExecRead.lowerArgs; rfl
+    have hca : ∀ x, Ode.AccordRead.adaptArr want t x = .ok x := fun x => by cases want <;> simp [Ode.AccordRead.adaptArr, na]
+    have none' : Ode.AccordRead.lowerArgs ds sc [] [] = .ok [] := by unfold Ode.AccordRead.lowerArgs; rfl
     unfold lower
     simp [Atom.expr, Atom.term, ne, look, hca, none', bind, Except.bind, pure, Except.pure]; rfl
 
@@ -202,7 +202,7 @@ end
 
 open Ode (ResultRange Kind M64)
 open Ode.FnRead (Param OContract contractOf require bitsOf conj promise fieldBound stackOf entryOnly subst nameResult tests within)
-open Ode.ExecRead (nodes)
+open Ode.AccordRead (nodes)
 
 def asParam (q : ParamS) : Param := { name := q.name, ty := .prim "u64", vartime := q.vartime, range := q.range }
 theorem param_ok (q : ParamS) : (asParam q).ok = true := by simp [asParam, Param.ok, bitsOf]

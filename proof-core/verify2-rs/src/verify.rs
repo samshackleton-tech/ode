@@ -16,7 +16,7 @@ use crate::calls::{
     do_sym_call, ret_post_env, row_const_diff, validate_calling_conv,
 };
 use crate::expr::{
-    check_ensuresw, check_fact, entail, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    check_ensuresw, check_fact, entail, eval_sexpr, expand_eq, is_word32_row, is_word_op, linpre_row, refute_dead, sym_reveal_reg, w_env,
     weval,
 };
 use crate::memory::{settle, store_number, store_words};
@@ -170,12 +170,12 @@ pub(crate) fn sexpr_has32(e: &SExpr) -> bool {
     let Some(items) = e.as_list() else { return false };
     match items.first().and_then(SExpr::as_atom) {
         Some("bin") if items.len() == 4 => {
-            matches!(items[1].as_atom(), Some("+32" | "-32" | "*32" | ">>>32" | ">>32"))
+            is_word_op(items)
                 || sexpr_has32(&items[2])
                 || sexpr_has32(&items[3])
         }
         Some("call") if items.len() >= 2 => {
-            matches!(items[1].as_atom(), Some("word" | "lo" | "hi" | "words"))
+            items[1].as_atom() == Some("words")
                 || items[2..].iter().any(sexpr_has32)
         }
         Some("ifx" | "slice") if items.len() == 4 => items[1..].iter().any(sexpr_has32),

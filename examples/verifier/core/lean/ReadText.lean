@@ -11,7 +11,7 @@ namespace OdeVerify
 
 attribute [-simp] List.getD_eq_getElem?_getD
 
-open Ode.ExecRead (Tok lexLoop tokenize isIdentStart isIdentCont)
+open Ode.AccordRead (Tok lexLoop tokenize isIdentStart isIdentCont)
 
 /-! ## The table -/
 

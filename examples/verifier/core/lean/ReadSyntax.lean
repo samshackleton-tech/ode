@@ -173,7 +173,7 @@ theorem take6_is (tc : Tab c) {k1 k2 k3 k4 k5 k6 : Nat} (h0 : k1 ≠ 0 ∧ k2 �
 
 /-! ## Atoms and sums -/
 
-open Ode.ExecRead (Tok)
+open Ode.AccordRead (Tok)
 
 /-- From token i to token j the text is written with the tokens p. -/
 def Prints (t src : List Nat) (i j : Nat) (p : List Tok) : Prop := ∀ l, Lex t src j l → Lex t src i (p ++ l)

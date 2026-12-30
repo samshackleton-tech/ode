@@ -7,7 +7,7 @@ The tokens of a contract of our syntax, parsed as `parseContract` of `proof-core
 
 namespace OdeVerify
 
-open Ode.ExecRead (Tok OExpr OType OSpecFn parseUnary parseAtom parsePostfix parseExpr parseBinRest parseArgs parseBlock parseBlockBody parseSpecFn parseDefs opPrec parseRange constOf)
+open Ode.AccordRead (Tok OExpr OType OSpecFn parseUnary parseAtom parsePostfix parseExpr parseBinRest parseArgs parseBlock parseBlockBody parseSpecFn parseDefs opPrec parseRange constOf)
 open Ode.FnRead (parsePType parsePParams parseClauses parseContract parseExprs OContract Param)
 
 /-! ## Expressions -/
@@ -83,7 +83,7 @@ theorem sum_parse {s : Sum'} {x : Tok} {l : List Tok} (h : x ∈ ends) (p : Nat)
 
 /-! ## Definitions -/
 
-theorem def_type_parse {l : List Tok} (f : Nat) (nat : Bool) : Ode.ExecRead.parseType (f + 1) (.ident (if nat then "nat" else "u64") :: l) = .ok (.prim (if nat then "nat" else "u64"), l) := by cases nat <;> rfl
+theorem def_type_parse {l : List Tok} (f : Nat) (nat : Bool) : Ode.AccordRead.parseType (f + 1) (.ident (if nat then "nat" else "u64") :: l) = .ok (.prim (if nat then "nat" else "u64"), l) := by cases nat <;> rfl
 
 theorem block_parse {s : Sum'} {l : List Tok} (hs : ∀ k ∈ s.uses, k < 10) (few : s.more.length ≤ 16) (f : Nat) : parseBlock (f + 32) (.sym "{" :: (s.toks ++ .sym "}" :: l)) = .ok (s.expr, l) := by
   have e := sum_parse (l := l) (x := .sym "}") (by simp [ends]) 0 (by decide) hs few f
@@ -100,7 +100,7 @@ theorem block_parse {s : Sum'} {l : List Tok} (hs : ∀ k ∈ s.uses, k < 10) (f
           rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
         simp [Sum'.toks, c, Atom.toks] at h; exact ne h.1
   rw [parseBlock]
-  show (do let (e, rest) ← parseBlockBody (f + 31) (s.toks ++ Tok.sym "}" :: l); let ((), rest) ← Ode.ExecRead.expectSym "}" rest; Except.ok (e, rest)) = _
+  show (do let (e, rest) ← parseBlockBody (f + 31) (s.toks ++ Tok.sym "}" :: l); let ((), rest) ← Ode.AccordRead.expectSym "}" rest; Except.ok (e, rest)) = _
   rw [body]; rfl
 
 theorem def_parse {d : DefS} {l : List Tok} (hs : ∀ k ∈ d.sum.uses, k < 10) (few : d.sum.more.length ≤ 16) (f : Nat) : parseSpecFn (f + 32) (d.toks ++ l) = .ok (d.parsed, l) := by
@@ -108,8 +108,8 @@ theorem def_parse {d : DefS} {l : List Tok} (hs : ∀ k ∈ d.sum.uses, k < 10) 
   rw [show d.toks ++ l = .ident "spec" :: .ident "fn" :: .ident (fname d.k) :: .sym "(" :: .sym ")" :: .sym "->" :: .ident (if d.nat then "nat" else "u64") :: .sym "{" :: (d.sum.toks ++ .sym "}" :: l) by simp [DefS.toks]]
   unfold parseSpecFn
   show (do
-    let (retTy, rest) ← Ode.ExecRead.parseType (f + 32) (Tok.ident (if d.nat then "nat" else "u64") :: Tok.sym "{" :: (d.sum.toks ++ Tok.sym "}" :: l))
-    let ((), rest) ← Ode.ExecRead.skipMeasure (f + 32) rest
+    let (retTy, rest) ← Ode.AccordRead.parseType (f + 32) (Tok.ident (if d.nat then "nat" else "u64") :: Tok.sym "{" :: (d.sum.toks ++ Tok.sym "}" :: l))
+    let ((), rest) ← Ode.AccordRead.skipMeasure (f + 32) rest
     let (body, rest) ← parseBlock (f + 32) rest
     Except.ok (({ name := fname d.k, params := [], retTy := retTy, body := body } : OSpecFn), rest)) = _
   rw [def_type_parse]
@@ -134,7 +134,7 @@ theorem defs_parse {l : List Tok} : ∀ (ds : List DefS) (acc : List OSpecFn) (f
         exact nd1 (List.mem_map.mpr ⟨d', hd', same.symm⟩)
       · exact out d' (List.mem_cons_of_mem _ hd') y hy
     have dp := def_parse (l := ds.flatMap DefS.toks ++ .ident "contract" :: l) h2 h3 (f + 1 + ds.length)
-    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
+    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "u8", "u16", "u32", "u64", "lo", "hi", "counter"].contains (fname d.k)) = false := by
       have : d.k = 0 ∨ d.k = 1 ∨ d.k = 2 ∨ d.k = 3 ∨ d.k = 4 ∨ d.k = 5 ∨ d.k = 6 ∨ d.k = 7 ∨ d.k = 8 ∨ d.k = 9 := by omega
       rcases this with e | e | e | e | e | e | e | e | e | e <;> rw [e] <;> decide
     rw [show (d :: ds).flatMap DefS.toks ++ .ident "contract" :: l = d.toks ++ (ds.flatMap DefS.toks ++ .ident "contract" :: l) by simp, List.length_cons, show f + 33 + (ds.length + 1) = f + 33 + ds.length + 1 by omega]
@@ -262,15 +262,15 @@ structure ContractS.Fine (x : ContractS) : Prop where
 
 theorem ensures_parse {e : EnsuresS} {l : List Tok} (h : match e with | .param k => k < 4 | .sum s => (∀ k ∈ s.uses, k < 10) ∧ s.more.length ≤ 16) (f : Nat) :
     parseExprs (f + 34) (.ident "result" :: .sym "==" :: (e.toks ++ .ident "stack" :: l)) = .ok ([.bin "==" (.ident "result") e.expr], .ident "stack" :: l) := by
-  have right : Ode.ExecRead.parseExpr (f + 31) 4 (e.toks ++ .ident "stack" :: l) = .ok (e.expr, .ident "stack" :: l) := by
+  have right : Ode.AccordRead.parseExpr (f + 31) 4 (e.toks ++ .ident "stack" :: l) = .ok (e.expr, .ident "stack" :: l) := by
     cases e with
     | param k =>
       have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by dsimp only at h; omega
       rcases this with rfl | rfl | rfl | rfl <;> rfl
     | sum s => dsimp only at h; exact sum_parse (x := .ident "stack") (by simp [ends]) 4 (by decide) h.1 h.2 (f + 1)
   -- `result ==`, and then what is on its right
-  have whole : Ode.ExecRead.parseExpr (f + 33) 0 (.ident "result" :: .sym "==" :: (e.toks ++ .ident "stack" :: l)) = .ok (.bin "==" (.ident "result") e.expr, .ident "stack" :: l) := by
-    show (do let (rhs, rest') ← Ode.ExecRead.parseExpr (f + 31) 4 (e.toks ++ Tok.ident "stack" :: l); _) = _
+  have whole : Ode.AccordRead.parseExpr (f + 33) 0 (.ident "result" :: .sym "==" :: (e.toks ++ .ident "stack" :: l)) = .ok (.bin "==" (.ident "result") e.expr, .ident "stack" :: l) := by
+    show (do let (rhs, rest') ← Ode.AccordRead.parseExpr (f + 31) 4 (e.toks ++ Tok.ident "stack" :: l); _) = _
     rw [right]; rfl
   rw [parseExprs, whole]; rfl
 

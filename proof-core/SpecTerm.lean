@@ -284,18 +284,6 @@ theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.
 
 section
 variable (ha : Is defs n env a (nat x)) {l : List Nat} (hl : Is defs n env a (vals nat l))
-include ha in theorem word_ : Is defs n env (.call "word" (.cons a .nil)) (nat (x % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % W32 : Nat)) else none) = some v at h
-  split at h <;> cases h; rfl
-include ha in theorem counter_ : Is defs n env (.call "counter" (.cons a .nil)) (nat (x % 18446744073709551616)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % M64 : Nat)) else none) = some v at h
-  split at h <;> cases h; rfl
-include ha in theorem lo_ : Is defs n env (.call "lo" (.cons a .nil)) (nat (x % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % W32 : Nat)) else none) = some v at h
-  split at h <;> cases h; rfl
-include ha in theorem hi_ : Is defs n env (.call "hi" (.cons a .nil)) (nat ((x / 4294967296) % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.int (((x : Int).toNat / W32) % W32 : Nat)) else none) = some v at h
-  split at h <;> cases h; rfl
 include hl in theorem words_ : Is defs n env (.call "words" (.cons a .nil)) (vals nat (wordsOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
   change (toWords (l.map nat)).map .list = some v at h
   cases e : toWords (l.map nat) with

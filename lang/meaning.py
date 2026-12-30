@@ -15,8 +15,8 @@ because the types say how wide an operation is:
   - a value that does not fit the type it was declared with has no meaning, and an array has fewer than 2^63
     elements.
 
-No prover and no verifier uses this file (`accord eval` takes the types from it). The three translations of a contract (`ode2_acc.py`, `ExecRead.lean`,
-`exec_read.rs`) are compared with it in `test_meaning.py`.
+No prover and no verifier uses this file (`accord eval` takes the types from it). The three translations of a contract (`ode2_acc.py`, `AccordRead.lean`,
+`accord_read.rs`) are compared with it in `test_meaning.py`.
 """
 import os
 import sys

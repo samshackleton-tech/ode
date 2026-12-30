@@ -110,7 +110,7 @@ def digits (l : List Val) : Nat → Nat → Option Int
 def viewWidth (f : String) : Nat := if f == ".u16" then 2 else if f == ".u32" then 4 else if f == ".u64" then 8 else 0
 
 /-- The language's own names, but `len`: a specification defines none of them. -/
-def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"]
+def own : List String := ["words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"]
 
 /-- Has the language a function of this name? Then no definition has it. -/
 def native (f : String) : Bool := f == "len" || own.contains f
@@ -120,14 +120,6 @@ def native (f : String) : Bool := f == "len" || own.contains f
 a 32-bit number and back; `le_bytes(w, l)`: every nonnegative integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as
 `w` little-endian bytes; `.u16(l, o)`, `.u32(l, o)`, `.u64(l, o)`: the number that so many bytes of `l` make from `o` on, the lowest first. -/
 def builtin (f : String) : List Val → Option Val
-  | [.int n] =>
-    if 0 ≤ n then
-      if f == "word" then some (.int (n.toNat % W32 : Nat))
-      else if f == "counter" then some (.int (n.toNat % M64 : Nat))
-      else if f == "lo" then some (.int (n.toNat % W32 : Nat))
-      else if f == "hi" then some (.int ((n.toNat / W32) % W32 : Nat))
-      else none
-    else none
   | [.list l] =>
     if f == "words" then (toWords l).map .list
     else if f == "bytes_of" then (ofIntsLE 4 l).map .list

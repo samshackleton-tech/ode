@@ -10,7 +10,8 @@ use crate::arith::{
     r_scale, r_sub, r_var, FactList, Int, RefuteStep, Row,
 };
 use crate::calls::{callee_arg_regs, callee_keeps_set};
-use crate::exec_read::{closed_defs, ExecSpec};
+use crate::accord_read::closed_defs;
+use crate::exec_read::ExecSpec;
 use crate::expr::is_native;
 use crate::parser::{
     decimal, lookup_row, offset, parse_proof_str, parse_sexpr, record,

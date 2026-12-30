@@ -131,9 +131,6 @@ fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
 fn own_function(f: &str, args: &[Val]) -> Option<Val> {
     Some(match (f, args) {
         ("len", [Val::List(l)]) => number(l.len()),
-        ("word" | "lo", [Val::Int(n)]) if !n.is_negative() => number(low32(n)),
-        ("counter", [Val::Int(n)]) if !n.is_negative() => number(low64(n)),
-        ("hi", [Val::Int(n)]) if !n.is_negative() => number((low64(n) >> 32) as u32),
         ("words", [l]) => {
             let bs = bytes_in(l)?;
             (bs.len() % 4 == 0).then_some(())?;

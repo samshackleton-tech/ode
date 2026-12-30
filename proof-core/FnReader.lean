@@ -61,24 +61,27 @@ def conclude (table : MachineTable) (name : String) (defs : List Def) (c : Contr
   | none => return { assumed := (job.assumed.map Prod.fst).zip texts, fns }
   | some why => throw (why.replace s!"{name}." "")
 
+/-- The functions `fns` of a statement with what the lines of their proof say of them. Whatever those lines are, it is these functions, with
+these instructions, and no more is assumed. `defs`: the definitions of the contract that was chosen, which nothing else defines. -/
+def prove (table : MachineTable) (defs : List Def) (job : Job) (fns : List Fn) (proof : List String) : Except String Job := do
+  if ¬ (job.assumed.map Prod.fst ++ job.fns.map Fn.name).Nodup then throw "refused: two functions have one name"
+  if let some f := job.fns.find? fun f => f.code.isEmpty then throw s!"refused: `{f.name}` has no instructions"
+  if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
+    throw s!"refused: the statement defines `{d.name}`, which the chosen contract defines"
+  let done ← proof.foldlM (Job.line table true) { job with fns, defs := defs ++ job.defs }
+  let done ← done.finishChecked
+  if !fns.isEmpty then done.checkSections none
+  else if !proof.isEmpty then throw "refused: a proof of functions that the program does not have"
+  if done.fns.length != fns.length then throw "refused: a proof of more functions, or of fewer"
+  return { done with assumed := job.assumed, fns := (done.fns.zip fns).map fun (f, g) => { f with name := g.name, code := g.code.reverse } }
+
 /-- The verdict on functions that have been read, each with its instructions, given the lines of their proof. `defs`, `c`: the
 contract that was chosen. -/
 def settle (table : MachineTable) (name : String) (defs : List Def) (c : Contract) (texts : List ByteArray) (job : Job) (proof : List String) :
     Except String Accepted := do
   if let some w := c.needs.find? fun w => (table.features.lookup w).isNone then throw s!"refused: unknown processor feature `{w}`"
   if job.fns.getLast?.map Fn.name != some name then throw s!"refused: the last function of the statement is not `{name}`"
-  if ¬ (job.assumed.map Prod.fst ++ job.fns.map Fn.name).Nodup then throw "refused: two functions have one name"
-  if let some f := job.fns.find? fun f => f.code.isEmpty then throw s!"refused: `{f.name}` has no instructions"
-  if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
-    throw s!"refused: the statement defines `{d.name}`, which the chosen contract defines"
-  let own := job.fns.map fun f => (f.name, f.code.reverse)
-  let assumed := job.assumed
-  let job ← proof.foldlM (Job.line table true) { job with fns := put name c job.fns, defs := defs ++ job.defs }
-  let job ← job.finishChecked
-  job.checkSections none
-  -- whatever the lines of the proof were: these functions, with these instructions, and what else was read
-  if job.fns.length != own.length then throw "refused: a proof of more functions, or of fewer"
-  conclude table name defs c texts { job with assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
+  conclude table name defs c texts (← prove table defs job (put name c job.fns) proof)
 
 /-! ## The object itself -/
 

@@ -105,7 +105,7 @@ CASES = [
         "arg a1 fixed 16\n"
         "align a0 4\n"
         "stack 32\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 4))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 4))\n",
         "for h0\n"
         "for accord_n3wu2mxhfdammtzxlf27sz3cfhli7i66jnb476myzqm3fqaqtn7q\n",
         "align a0 4\n", "align a0 1\n"),
@@ -1229,9 +1229,9 @@ CASES = [
         "i 33 36 .or 64 (.reg .rax) (.reg .r10)\n"
         "i 36 37 .ret\n"
         "arg x number\n"
-        "returns (bin | (bin & (bin >>>32 (call word (name x)) (num 8)) (num 4278255360)) (bin & (bin >>>32 (call word (name x)) (num 24)) (num 16711935)))\n",
+        "returns (bin | (bin & (bin >>>32 (bin % (name x) (num 4294967296)) (num 8)) (num 4278255360)) (bin & (bin >>>32 (bin % (name x) (num 4294967296)) (num 24)) (num 16711935)))\n",
         "for f\n",
-        "(call word (name x)) (num 8)", "(call bytes_of (name x)) (num 8)"),
+        "(bin % (name x) (num 4294967296)) (num 8)", "(call bytes_of (name x)) (num 8)"),
     (
         "no such use of a definition to open",
         "`t open 17` out of range for 2 call",
@@ -2704,7 +2704,7 @@ CASES = [
         "arg a0 out 16\n"
         "arg a1 fixed 16\n"
         "stack 32\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 4))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 4))\n",
         "for h0\n"
         "for accord_n3wu2mxhfdammtzxlf27sz3cfhli7i66jnb476myzqm3fqaqtn7q\n",
         "i 12 16 .add_of_sp .x0 0x10\n", "i 12 16 .str32 .x12 .x0 0x4\n"),
@@ -5306,7 +5306,7 @@ CASES = [
         "arg a1 out 16\n"
         "arg a2 fixed 16\n"
         "stack 16\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 4))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 4))\n",
         "for h0\n"
         "for f\n",
         "arg a0 inout 16\n", "arg a0 out 16\n"),
@@ -5419,9 +5419,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call word (name a0))\n",
+        "returns (bin % (name a0) (num 4294967296))\n",
         "for f\n",
-        "(call word (name a0))", "(bin *32 (call word (name a0)) (call word (name a0)))"),
+        "(bin % (name a0) (num 4294967296))", "(bin *32 (bin % (name a0) (num 4294967296)) (bin % (name a0) (num 4294967296)))"),
     (
         "a word moved or turned by what is no number",
         "a word moved or turned by what is no number",
@@ -5429,9 +5429,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call word (name a0))\n",
+        "returns (bin % (name a0) (num 4294967296))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >>>32 (call word (name a0)) (name a0))"),
+        "(bin % (name a0) (num 4294967296))", "(bin >>>32 (bin % (name a0) (num 4294967296)) (name a0))"),
     (
         "a word moved or turned by more bits than it has",
         "a word moved or turned by more bits than it has",
@@ -5439,9 +5439,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call word (name a0))\n",
+        "returns (bin % (name a0) (num 4294967296))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >>>32 (call word (name a0)) (num 33))"),
+        "(bin % (name a0) (num 4294967296))", "(bin >>>32 (bin % (name a0) (num 4294967296)) (num 33))"),
     (
         "a word moved or turned by more bits than it has",
         "a word moved or turned by more bits than it has",
@@ -5449,9 +5449,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call word (name a0))\n",
+        "returns (bin % (name a0) (num 4294967296))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >>32 (call word (name a0)) (num 32))"),
+        "(bin % (name a0) (num 4294967296))", "(bin >>32 (bin % (name a0) (num 4294967296)) (num 32))"),
     (
         "the words of what is no whole number of words",
         "the words of what is no whole number of words",
@@ -5503,7 +5503,7 @@ CASES = [
         "hidden a1\n"
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
         "stack 0\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n",
         "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "place 7\n"
         "name r9 r9\n"
@@ -5566,7 +5566,7 @@ CASES = [
         "hidden a1\n"
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
         "stack 0\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n",
         "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "place 7\n"
         "name r9 r9\n"
@@ -5629,7 +5629,7 @@ CASES = [
         "hidden a1\n"
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
         "stack 0\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n",
         "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "place 7\n"
         "name r9 r9\n"
@@ -5664,7 +5664,7 @@ CASES = [
         "q 10 4 11 | 2 1 0 1 4 3 1 1 1 1\n"
         "q 0 6 | 0 4 1 1 1\n"
         "q 4 7 | 1 1 0 4 1\n",
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n", "def f0 a0 = (num 1)\n"),
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n", "def f0 a0 = (num 1)\n"),
     (
         "refused: an `ensures`: no list made thing by thing",
         "refused: an `ensures`: no list made thing by thing",
@@ -5835,7 +5835,7 @@ CASES = [
         "hidden a1\n"
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
         "stack 0\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n",
         "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "place 7\n"
         "name r9 r9\n"
@@ -6146,7 +6146,7 @@ CASES = [
         "hidden a1\n"
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
         "stack 0\n"
-        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2))\n",
         "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "place 7\n"
         "name r9 r9\n"

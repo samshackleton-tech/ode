@@ -745,6 +745,40 @@ theorem wordAsNum_den (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v v' : WVal} {
   | int _ | bool _ | num _ | list _ | run _ _ | part _ _ _ | pbyte _ _ | region _ _ | span _ _ _ | wbytes _ | other =>
     simp only [wordAsNum, Option.some.injEq] at h; subst h; exact hd
 
+theorem isInt_den {n : Int} {v : WVal} {a : Val} (hd : WDen ctx s0 ρ s.terms v a) (h : v.isInt n = true) : a = .int n := by
+  cases v with
+  | int m => cases hd; simp only [WVal.isInt, beq_iff_eq] at h; rw [h]
+  | _ => simp [WVal.isInt] at h
+
+theorem toCounter_den (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v : WVal} {a : Val} {r : Row}
+    (hd : WDen ctx s0 ρ s.terms v a) (h : toCounter look s v = some r) :
+    ∃ n : Int, a = .int n ∧ 0 ≤ n ∧ 0 ≤ ev ρ r ∧ n.toNat % 2 ^ 64 = (ev ρ r).toNat % 2 ^ 64 := by
+  cases v with
+  | word xs =>
+    simp only [toCounter] at h
+    split at h
+    · next r' hr =>
+      injection h with h; subst h
+      have hn := wordAsNum_den H wf hd hr
+      cases hd; generalize hx : ((WordSum.val _ _ xs : Nat) : Int) = n at hn
+      cases hn
+      exact ⟨_, rfl, by omega, by omega, rfl⟩
+    · cases h
+  | int n =>
+    cases hd; simp only [toCounter] at h; split at h
+    · next n0 => injection h with h; subst h; exact ⟨n, rfl, n0, by rw [ev_const]; exact n0, by rw [ev_const]⟩
+    · cases h
+  | num r =>
+    cases hd; simp only [toCounter] at h; split at h
+    · next hn => injection h with h; subst h; have r0 := wNonneg_sound H hn; exact ⟨ev ρ r, rfl, r0, r0, rfl⟩
+    · cases h
+  | counter r =>
+    cases hd with
+    | counter _ r0 =>
+      simp only [toCounter, Option.some.injEq] at h; subst h
+      exact ⟨_, rfl, Int.natCast_nonneg _, r0, by rw [Int.toNat_natCast, Nat.mod_mod]⟩
+  | _ => simp [toCounter] at h
+
 /-- The terms of a list of words, where each is one: the words are those terms'. -/
 theorem wordIds_den (H : Holds ctx s0 ρ s st) (wf : WF ctx s) : ∀ {l : List WVal} {l' : List Val} {ids : List Nat},
     WDen ctx s0 ρ s.terms (.list l) (.list l') → wordIds look s l = some ids →
@@ -1069,6 +1103,84 @@ private theorem binop_bit_comm {op : String} (hop : (op == "|" || op == "&" || o
     · rw [if_pos h1, if_pos ⟨h1.2, h1.1⟩, Nat.xor_comm]
     · rw [if_neg h1, if_neg (fun h => h1 ⟨h.2, h.1⟩)]
 
+/-- `atomId look s r = some i` denotes `(ev ρ r % W32i).toNat`. -/
+theorem atomId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
+    (h : atomId look s r = some i) :
+    den (inpOf ctx s0) ρ s.terms i = (ev ρ r % W32i).toNat :=
+  (wordId_den wf h).trans (rowTerms_val H wf r)
+
+/-- The high word of a counter that is a number and a number of the text more: what `hiPlus` finds is it. -/
+theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
+    (h : hiPlus look s r = some i) :
+    den (inpOf ctx s0) ρ s.terms i = (ev ρ r).toNat % 2 ^ 64 / W32 := by
+  unfold hiPlus at h
+  split at h
+  next hc =>
+    obtain ⟨c0, c1, hn⟩ := hc
+    split at h
+    next a l hh one ha hl hhh hone =>
+      cases hm : look (.bin .ult a l) with
+      | none => simp [hm] at h
+      | some m =>
+        cases hs : wordId look (.add s.tab (.one hh) (.one one)) with
+        | none => simp [hm, hs] at h
+        | some h1 =>
+          simp only [hm, hs, Option.bind_some] at h
+          cases hq : highOf s ⟨r.coeff, 0⟩ with
+          | none => simp [hq] at hhh
+          | some q =>
+            simp only [hq, Option.bind_some] at hhh
+            have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h
+            have dm := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hm
+            have d1 := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
+            have da := atomId_sound H wf ha
+            have dl := atomId_sound H wf hl
+            have dh := atomId_sound H wf hhh
+            have d0 := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hone
+            have eq := highOf_sound (ρ := ρ) H hq
+            have b0 := knownNonneg_sound (ρ := ρ) H hn
+            have er : ev ρ r = ev ρ ⟨r.coeff, 0⟩ + r.constant := by simp [ev]
+            simp only [Node.value, WordBinOp.eval] at di dm d0
+            rw [WordSum.val_add wf, WordSum.val_one wf, WordSum.val_one wf] at d1
+            rw [ev_word, ev_const] at d0
+            rw [di, dm, d1, da, dl, dh, d0, eq, er]
+            generalize ev ρ ⟨r.coeff, 0⟩ = R at b0 ⊢
+            generalize r.constant = c at c0 c1 ⊢
+            unfold W32i at c1 ⊢
+            unfold W32
+            by_cases lt : ((R + c) % 4294967296).toNat < (R % 4294967296).toNat
+            · rw [if_pos lt, if_neg (by decide)]; omega
+            · rw [if_neg lt, if_pos rfl]; omega
+    next => cases h
+  next => cases h
+
+theorem highWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat} (r0 : 0 ≤ ev ρ r)
+    (h : highWord look s r = some i) :
+    den (inpOf ctx s0) ρ s.terms i = (ev ρ r).toNat % 2 ^ 64 / W32 := by
+  unfold highWord at h
+  split at h
+  · next j hj =>
+    injection h with h; subst h
+    obtain ⟨q, hq, ha⟩ := Option.bind_eq_some_iff.mp hj
+    rw [atomId_sound H wf ha, highOf_sound H hq]; unfold W32 W32i; omega
+  · exact hiPlus_sound H wf h
+
+theorem wquot_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {m : Int} {v : WVal} (pos : 0 < m)
+    (h : wquot look s r m = some v) : ∃ a, a = Val.int (ev ρ r / m) ∧ WDen ctx s0 ρ s.terms v a := by
+  unfold wquot at h
+  split at h
+  · next q hq => injection h with h; subst h; exact ⟨_, by rw [quotOf_sound H pos hq], WDen.num q⟩
+  · split at h
+    · next hc =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨rfl, hn⟩, ht⟩ := hc
+      obtain ⟨i, hi, rfl⟩ := Option.map_eq_some_iff.mp h
+      have r0 := wNonneg_sound H hn
+      have r1 := plain_sound ht ρ H.facts; simp only [ev_sub, ev_const, top] at r1
+      refine ⟨_, ?_, WDen.one wf i⟩
+      rw [hiPlus_sound H wf hi]; congr 1; unfold W32 W32i; omega
+    · cases h
+
 theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y v : WVal} {xa ya : Val}
     (h : wbin look s op x y = some v) (hx : WDen ctx s0 ρ s.terms x xa) (hy : WDen ctx s0 ρ s.terms y ya) :
     ∃ a, binop op xa ya = some a ∧ WDen ctx s0 ρ s.terms v a := by
@@ -1303,6 +1415,46 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
       | _ => simp at h
     | _ => simp at h
   rw [if_neg h6] at h
+  by_cases h8 : (op == "%" && y.isInt W32i) = true
+  · rw [if_pos h8] at h
+    obtain ⟨oe, ye⟩ := Bool.and_eq_true_iff.mp h8
+    have oe : op = "%" := by simpa using oe
+    subst oe; obtain rfl := isInt_den hy ye
+    obtain ⟨xs, hx', rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨nx, rfl, nx0, enx⟩ := toWordMod_den H wf hx hx'
+    refine ⟨.int (xs.val 𝔻 ρ : Nat), ?_, WDen.word xs⟩
+    have e : nx % W32i = (xs.val 𝔻 ρ : Nat) := by rw [← enx]; unfold W32 W32i; omega
+    simp [binop, ← e, (by decide : (0 : Int) < W32i)]
+  rw [if_neg h8] at h
+  by_cases h9 : (op == "%" && y.isInt M64) = true
+  · rw [if_pos h9] at h
+    obtain ⟨oe, ye⟩ := Bool.and_eq_true_iff.mp h9
+    have oe : op = "%" := by simpa using oe
+    subst oe; obtain rfl := isInt_den hy ye
+    obtain ⟨r, hx', rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨nx, rfl, nx0, r0, enx⟩ := toCounter_den H wf hx hx'
+    refine ⟨.int ((ev ρ r).toNat % 2 ^ 64 : Nat), ?_, WDen.counter r r0⟩
+    have e : nx % (M64 : Nat) = ((ev ρ r).toNat % 2 ^ 64 : Nat) := by rw [← enx]; unfold M64; omega
+    simp [binop, ← e, (by decide : ¬ M64 = 0)]
+  rw [if_neg h9] at h
+  by_cases h10 : (op == "/" && y.isInt W32i && x.isCounter) = true
+  · rw [if_pos h10] at h
+    obtain ⟨oy, xc⟩ := Bool.and_eq_true_iff.mp h10
+    obtain ⟨oe, ye⟩ := Bool.and_eq_true_iff.mp oy
+    have oe : op = "/" := by simpa using oe
+    subst oe; obtain rfl := isInt_den hy ye
+    cases x with
+    | counter r =>
+      obtain ⟨i, hi, rfl⟩ := Option.map_eq_some_iff.mp h
+      simp only [toCounter, Option.bind_some] at hi
+      cases hx with
+      | counter _ r0 =>
+        refine ⟨.int (𝔻 i : Nat), ?_, WDen.one wf i⟩
+        have e : (((ev ρ r).toNat % 2 ^ 64 : Nat) : Int) / W32i = (𝔻 i : Nat) := by
+          rw [highWord_sound H wf r0 hi]; unfold W32 W32i; omega
+        simp [binop, ← e, (by decide : (0 : Int) < W32i)]
+    | _ => simp [WVal.isCounter] at xc
+  rw [if_neg h10] at h
   have hgen : ∀ (bw : Bool),
       (if ((op == "^" || op == "&" || op == "|") && bw) = true then
         match toWordExact s x, toWordExact s y with
@@ -1323,7 +1475,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
         | some (.num r), some (.int m) =>
           if op == "*" ∧ 0 ≤ m then some (.num (Lin.scale m r))
           else if op == "%" then (if 0 < m then (lowOf s r m).map .num else none)
-          else if op == "/" then (if 0 < m then (quotOf s r m).map .num else none)
+          else if op == "/" then (if 0 < m then wquot look s r m else none)
           else if op == "|" || op == "&" || op == "^" then wbinBitNumInt s op r m
           else wnum s op r (Lin.const m)
         | some (.int m), some (.num r) =>
@@ -1491,12 +1643,8 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
                     subst oe
                     split at h
                     next mpos =>
-                      cases hq : quotOf s r m with
-                      | none => simp [hq] at h
-                      | some r' =>
-                        simp only [hq, Option.map_some, Option.some.injEq] at h; subst h
-                        refine ⟨.int (ev ρ r / m), by simp [binop, mpos], ?_⟩
-                        rw [← quotOf_sound H mpos hq]; exact WDen.num r'
+                      obtain ⟨a, ea, da⟩ := wquot_sound H wf mpos h
+                      exact ⟨a, by simp [binop, mpos, ea], da⟩
                     next => cases h
                   next =>
                     split at h
@@ -1592,57 +1740,6 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
             | _ => simp at h
           | _ => simp at h
   exact hgen _ h
-
-/-- `atomId look s r = some i` denotes `(ev ρ r % W32i).toNat`. -/
-theorem atomId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
-    (h : atomId look s r = some i) :
-    den (inpOf ctx s0) ρ s.terms i = (ev ρ r % W32i).toNat :=
-  (wordId_den wf h).trans (rowTerms_val H wf r)
-
-/-- The high word of a counter that is a number and a number of the text more: what `hiPlus` finds is it. -/
-theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
-    (h : hiPlus look s r = some i) :
-    den (inpOf ctx s0) ρ s.terms i = (ev ρ r).toNat % 2 ^ 64 / W32 := by
-  unfold hiPlus at h
-  split at h
-  next hc =>
-    obtain ⟨c0, c1, hn⟩ := hc
-    split at h
-    next a l hh one ha hl hhh hone =>
-      cases hm : look (.bin .ult a l) with
-      | none => simp [hm] at h
-      | some m =>
-        cases hs : wordId look (.add s.tab (.one hh) (.one one)) with
-        | none => simp [hm, hs] at h
-        | some h1 =>
-          simp only [hm, hs, Option.bind_some] at h
-          cases hq : highOf s ⟨r.coeff, 0⟩ with
-          | none => simp [hq] at hhh
-          | some q =>
-            simp only [hq, Option.bind_some] at hhh
-            have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h
-            have dm := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hm
-            have d1 := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
-            have da := atomId_sound H wf ha
-            have dl := atomId_sound H wf hl
-            have dh := atomId_sound H wf hhh
-            have d0 := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hone
-            have eq := highOf_sound (ρ := ρ) H hq
-            have b0 := knownNonneg_sound (ρ := ρ) H hn
-            have er : ev ρ r = ev ρ ⟨r.coeff, 0⟩ + r.constant := by simp [ev]
-            simp only [Node.value, WordBinOp.eval] at di dm d0
-            rw [WordSum.val_add wf, WordSum.val_one wf, WordSum.val_one wf] at d1
-            rw [ev_word, ev_const] at d0
-            rw [di, dm, d1, da, dl, dh, d0, eq, er]
-            generalize ev ρ ⟨r.coeff, 0⟩ = R at b0 ⊢
-            generalize r.constant = c at c0 c1 ⊢
-            unfold W32i at c1 ⊢
-            unfold W32
-            by_cases lt : ((R + c) % 4294967296).toNat < (R % 4294967296).toNat
-            · rw [if_pos lt, if_neg (by decide)]; omega
-            · rw [if_neg lt, if_pos rfl]; omega
-    next => cases h
-  next => cases h
 
 end
 
@@ -2000,201 +2097,6 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
     | cons hx hnil =>
       cases hnil
       cases x with
-      | int n =>
-        cases hx
-        simp only [wown] at h
-        split at h
-        · next n0 =>
-          split at h
-          · next hf =>
-            injection h with h; subst h
-            have hbi : builtin f [.int n] = some (.int (n.toNat % W32 : Nat)) := by
-              simp only [Bool.or_eq_true, beq_iff_eq] at hf
-              rcases hf with rfl | rfl <;> simp [builtin, n0]
-            refine ⟨.int (n.toNat % W32 : Nat), hbi, ?_⟩
-            have w := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) ⟨[], Lin.const (n % W32i)⟩
-            have e : (WordSum.mk [] (Lin.const (n % W32i))).val 𝔻 ρ = n.toNat % W32 := by
-              simp only [WordSum.val, sumTerms, ev_const, Nat.zero_add]; unfold W32 W32i; omega
-            rw [e] at w; exact w
-          · split at h
-            · next hf =>
-              have fe : f = "counter" := by simpa using hf
-              subst fe; injection h with h; subst h
-              refine ⟨.int (n.toNat % M64 : Nat), by simp [builtin, n0], ?_⟩
-              have := WDen.counter (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const n) (by rw [ev_const]; exact n0)
-              rw [ev_const] at this; exact this
-            · split at h
-              · next hf =>
-                have fe : f = "hi" := by simpa using hf
-                subst fe; injection h with h; subst h
-                refine ⟨.int ((n.toNat / W32) % W32 : Nat), by simp [builtin, n0], ?_⟩
-                have w := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) ⟨[], Lin.const ((n / W32i) % W32i)⟩
-                have e : (WordSum.mk [] (Lin.const ((n / W32i) % W32i))).val 𝔻 ρ = (n.toNat / W32) % W32 := by
-                  simp only [WordSum.val, sumTerms, ev_const, Nat.zero_add]; unfold W32 W32i; omega
-                rw [e] at w; exact w
-              · cases h
-        · cases h
-      | num r =>
-        cases hx
-        simp only [wown] at h
-        split at h
-        · cases h
-        · next hk =>
-          have r0 : 0 ≤ ev ρ r := wNonneg_sound H (by simpa using hk)
-          split at h
-          · next hf =>
-            injection h with h; subst h
-            have hbi : builtin f [.int (ev ρ r)] = some (.int ((ev ρ r).toNat % W32 : Nat)) := by
-              simp only [Bool.or_eq_true, beq_iff_eq] at hf
-              rcases hf with rfl | rfl <;> simp [builtin, r0]
-            refine ⟨.int ((ev ρ r).toNat % W32 : Nat), hbi, ?_⟩
-            have e : (ev ρ r).toNat % W32 = (rowTerms s.known s.tab r).val 𝔻 ρ := by
-              rw [rowTerms_val H wf]; unfold W32 W32i; omega
-            rw [e]; exact WDen.word _
-          · split at h
-            · next hf =>
-              have fe : f = "counter" := by simpa using hf
-              subst fe; injection h with h; subst h
-              exact ⟨.int ((ev ρ r).toNat % M64 : Nat), by simp [builtin, r0], WDen.counter r r0⟩
-            · split at h
-              · next hf =>
-                have fe : f = "hi" := by simpa using hf
-                subst fe
-                split at h
-                · next v hold =>
-                  injection h with h; subst h
-                  cases hq : highOf s r with
-                  | none => simp [hq] at hold
-                  | some q =>
-                    simp only [hq, Option.bind_some] at hold
-                    cases hfn : atomId look s q with
-                    | none => simp [hfn] at hold
-                    | some i =>
-                      simp only [hfn, Option.map_some, Option.some.injEq] at hold; subst hold
-                      have di : 𝔻 i = (ev ρ q % W32i).toNat := atomId_sound H wf hfn
-                      have eq := highOf_sound H hq
-                      refine ⟨.int ((ev ρ r).toNat / W32 % W32 : Nat), by simp [builtin, r0], ?_⟩
-                      have e : (ev ρ r).toNat / W32 % W32 = 𝔻 i := by rw [di, eq]; unfold W32 W32i; omega
-                      rw [e]; exact WDen.one wf i
-                · cases hp : hiPlus look s r with
-                  | none => simp [hp] at h
-                  | some i =>
-                    simp only [hp, Option.map_some, Option.some.injEq] at h; subst h
-                    refine ⟨.int ((ev ρ r).toNat / W32 % W32 : Nat), by simp [builtin, r0], ?_⟩
-                    have e : (ev ρ r).toNat / W32 % W32 = 𝔻 i := by
-                      rw [hiPlus_sound H wf hp]; unfold W32; omega
-                    rw [e]; exact WDen.one wf i
-              · cases h
-      | word xs =>
-        cases hx
-        simp only [wown] at h
-        have lx := WordSum.val_lt (g := 𝔻) (ρ := ρ) xs
-        split at h
-        · next hf =>
-          injection h with h; subst h
-          have hbi : builtin f [.int (xs.val 𝔻 ρ : Nat)] = some (.int (xs.val 𝔻 ρ : Nat)) := by
-            simp only [Bool.or_eq_true, beq_iff_eq] at hf
-            rcases hf with rfl | rfl <;> simp [builtin, Nat.mod_eq_of_lt lx]
-          exact ⟨_, hbi, WDen.word xs⟩
-        · split at h
-          · next hf =>
-            have fe : f = "hi" := by simpa using hf
-            subst fe; injection h with h; subst h
-            have hz : (xs.val 𝔻 ρ / W32) % W32 = 0 := by rw [Nat.div_eq_of_lt lx]; rfl
-            refine ⟨.int 0, by simp [builtin, hz], ?_⟩
-            have w := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) ⟨[], Lin.const 0⟩
-            have e : (WordSum.mk [] (Lin.const 0)).val 𝔻 ρ = 0 := by simp [WordSum.val, sumTerms, ev_const]
-            rw [e] at w; exact w
-          · split at h
-            · next hf =>
-              have fe : f = "counter" := by simpa using hf
-              subst fe
-              cases hi : wordId look xs with
-              | none => simp [hi] at h
-              | some i =>
-                cases hn : s.tab.arr[i]? with
-                | none => simp [hi, hn] at h
-                | some nd =>
-                  cases nd with
-                  | atom r =>
-                    simp only [hi, hn, Option.bind_some] at h
-                    split at h
-                    · next hw =>
-                      injection h with h; subst h
-                      have ⟨r0, ru⟩ := isWord32Row_sound H hw
-                      have hn' : s.terms[i]? = some (.atom r) := by simpa [Sym.terms, Tab.list] using hn
-                      have d : 𝔻 i = (ev ρ r).toNat := by
-                        have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hn'
-                        simp only [Node.value] at this
-                        rw [this, Int.emod_eq_of_lt r0 (by unfold W32i at ru ⊢; omega)]
-                      have exs : xs.val 𝔻 ρ = (ev ρ r).toNat := (wordId_den wf hi).symm.trans d
-                      have hlt64 : xs.val 𝔻 ρ < M64 := Nat.lt_trans lx (by decide)
-                      have ec : xs.val 𝔻 ρ = (ev ρ r).toNat % 2 ^ 64 := by rw [exs]; unfold W32i at ru; omega
-                      refine ⟨.int (xs.val 𝔻 ρ : Nat), by simp [builtin, Nat.mod_eq_of_lt hlt64], ?_⟩
-                      rw [ec]; exact WDen.counter r r0
-                    · cases h
-                  | _ => simp [hi, hn] at h
-            · cases h
-      | counter r =>
-        cases hx with
-        | counter _ r0 =>
-          simp only [wown] at h
-          split at h
-          · next hf =>
-            have fe : f = "counter" := by simpa using hf
-            subst fe; injection h with h; subst h
-            have hm : ((ev ρ r).toNat % 2 ^ 64) % M64 = (ev ρ r).toNat % 2 ^ 64 := by unfold M64; omega
-            have hbi : builtin "counter" [.int ((ev ρ r).toNat % 2 ^ 64 : Nat)] = some (.int ((ev ρ r).toNat % 2 ^ 64 : Nat)) := by
-              have hne : ("counter" == "word") = false := by decide
-              simp only [builtin, Int.natCast_nonneg, ↓reduceIte, hne, Bool.false_eq_true, beq_self_eq_true, Int.toNat_natCast, hm]
-            exact ⟨_, hbi, WDen.counter r r0⟩
-          · split at h
-            · next hf =>
-              injection h with h; subst h
-              have hbi : builtin f [.int ((ev ρ r).toNat % 2 ^ 64 : Nat)] = some (.int ((ev ρ r).toNat % 2 ^ 64 % W32 : Nat)) := by
-                simp only [Bool.or_eq_true, beq_iff_eq] at hf
-                rcases hf with rfl | rfl
-                · simp only [builtin, Int.natCast_nonneg, ↓reduceIte, beq_self_eq_true, Int.toNat_natCast]
-                · have hne1 : ("lo" == "word") = false := by decide
-                  have hne2 : ("lo" == "counter") = false := by decide
-                  simp only [builtin, Int.natCast_nonneg, ↓reduceIte, hne1, hne2, Bool.false_eq_true, beq_self_eq_true, Int.toNat_natCast]
-              refine ⟨.int ((ev ρ r).toNat % 2 ^ 64 % W32 : Nat), hbi, ?_⟩
-              have e : (ev ρ r).toNat % 2 ^ 64 % W32 = (rowTerms s.known s.tab r).val 𝔻 ρ := by
-                rw [rowTerms_val H wf]; unfold W32 W32i; omega
-              rw [e]; exact WDen.word _
-            · split at h
-              · next hf =>
-                have fe : f = "hi" := by simpa using hf
-                subst fe
-                have hhi : ((ev ρ r).toNat % 2 ^ 64 / W32) % W32 = (ev ρ r).toNat % 2 ^ 64 / W32 := by unfold W32; omega
-                have hbi : builtin "hi" [.int ((ev ρ r).toNat % 2 ^ 64 : Nat)] = some (.int ((ev ρ r).toNat % 2 ^ 64 / W32 : Nat)) := by
-                  have hne1 : ("hi" == "word") = false := by decide
-                  have hne2 : ("hi" == "counter") = false := by decide
-                  have hne3 : ("hi" == "lo") = false := by decide
-                  simp only [builtin, Int.natCast_nonneg, ↓reduceIte, hne1, hne2, hne3, Bool.false_eq_true, beq_self_eq_true, Int.toNat_natCast, hhi]
-                split at h
-                · next v hold =>
-                  injection h with h; subst h
-                  cases hq : highOf s r with
-                  | none => simp [hq] at hold
-                  | some q =>
-                    simp only [hq, Option.bind_some] at hold
-                    cases hfn : atomId look s q with
-                    | none => simp [hfn] at hold
-                    | some i =>
-                      simp only [hfn, Option.map_some, Option.some.injEq] at hold; subst hold
-                      have di : 𝔻 i = (ev ρ q % W32i).toNat := atomId_sound H wf hfn
-                      have eq := highOf_sound H hq
-                      refine ⟨.int ((ev ρ r).toNat % 2 ^ 64 / W32 : Nat), hbi, ?_⟩
-                      have e : (ev ρ r).toNat % 2 ^ 64 / W32 = 𝔻 i := by rw [di, eq]; unfold W32 W32i; omega
-                      rw [e]; exact WDen.one wf i
-                · cases hp : hiPlus look s r with
-                  | none => simp [hp] at h
-                  | some i =>
-                    simp only [hp, Option.map_some, Option.some.injEq] at h; subst h
-                    refine ⟨.int ((ev ρ r).toNat % 2 ^ 64 / W32 : Nat), hbi, ?_⟩
-                    rw [← hiPlus_sound H wf hp]; exact WDen.one wf i
-              · cases h
       | run r n =>
         cases hx with
         | run _ _ hb =>

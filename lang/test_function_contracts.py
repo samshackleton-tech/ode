@@ -215,6 +215,14 @@ class TestFunctionContracts(unittest.TestCase):
             for text, rows, (rc, out) in zip(texts, want, got):
                 self.assertEqual((rc, sorted(out.splitlines())), (0, rows), f"{name}\n{text}")
 
+    def test_01a_two_names_of_one_thing_are_read_as_one(self):
+        """`lo`, `hi` and `counter` say what `u32` and `u64` say: a contract with the one is read as the same one with the other."""
+        same = {"lo(x + y)": "u32(x + y)", "hi(x + y)": "u32((x + y) >> 32)", "counter(x + y)": "u64(x + y)", "lo(x << 3)": "u32(x << 3)", "counter(x)": "u64(x)"}
+        texts = [f"contract (x: u64, y: u64) -> u64 {{ ensures result == {e} stack(0) }}" for pair in same.items() for e in pair]
+        for name, got in {"the prover": [(0, "\n".join(lines_of(t))) for t in texts], **self.read(texts)}.items():
+            for (one, other), (rc, a), (_, b) in zip(same.items(), got[::2], got[1::2]):
+                with self.subTest(one, reader=name): self.assertEqual((rc, a), (0, b), other)
+
     def test_02_what_is_not_read_is_refused(self):
         for name, got in self.read(list(REFUSED.values())).items():
             for what, (rc, out) in zip(REFUSED, got):
@@ -383,7 +391,7 @@ class TestFunctionContracts(unittest.TestCase):
             for src, (rc, out) in zip(wrap_cases, outputs):
                 with self.subTest(verifier=name, src=src):
                     self.assertEqual(rc, 0, (name, out))
-                    self.assertIn("(call counter ", out, (name, out))
+                    self.assertIn(" (num 18446744073709551616))", out, (name, out))
 
 
 if __name__ == "__main__":

@@ -154,10 +154,6 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
     got (← mkAppOptM ``list_ #[cx.defs, cx.n, env, none, k.type, ← mkListLit k.type (ws.map (·.2)), k.val, are])
   | .call "le_bytes" (.cons w (.cons a .nil)) => got (← mkAppM ``le_bytes_ #[(← sub w).proof, (← sub a).proof])
   | .call "len" (.cons a .nil) => got (← mkAppM ``len_ #[(← sub a).proof])
-  | .call "word" (.cons a .nil) => got (← mkAppM ``word_ #[(← sub a).proof])
-  | .call "counter" (.cons a .nil) => got (← mkAppM ``counter_ #[(← sub a).proof])
-  | .call "lo" (.cons a .nil) => got (← mkAppM ``lo_ #[(← sub a).proof])
-  | .call "hi" (.cons a .nil) => got (← mkAppM ``hi_ #[(← sub a).proof])
   | .call "words" (.cons a .nil) => got (← mkAppM ``words_ #[(← sub a).proof])
   | .call "bytes_of" (.cons a .nil) => got (← mkAppM ``bytes_of_ #[(← sub a).proof])
   | .call ".u16" (.cons a (.cons b .nil)) => got (← mkAppM ``u16_ #[(← sub a).proof, (← sub b).proof])
@@ -186,15 +182,15 @@ def along {α : Type} (ps : List (String × Kind)) (k : List (String × Kind × 
   | (s, b) :: more => withLocalDeclD (Name.mkSimple s) b.type fun x => along more k (names ++ [(s, b, x)]) (args.push x)
   | [] => k names args
 
-open Ode.ExecRead (OExpr Tok) in
+open Ode.AccordRead (OExpr Tok) in
 /-- What the text says falls when a definition uses itself. (`accord-verify-lean` passes over it.) -/
 def measures : List Tok → String → Except String (List (String × OExpr))
   | .ident "fn" :: .ident name :: more, _ => measures more name
-  | .ident "decreases" :: more, name => do return (name, (← Ode.ExecRead.parseExpr more.length 0 more).1) :: (← measures more name)
+  | .ident "decreases" :: more, name => do return (name, (← Ode.AccordRead.parseExpr more.length 0 more).1) :: (← measures more name)
   | _ :: more, name => measures more name
   | [], _ => return []
 
-partial def measure : Ode.ExecRead.OExpr → MetaM Term
+partial def measure : Ode.AccordRead.OExpr → MetaM Term
   | .num n | .const n _ => return quote n
   | .ident s => return mkIdent (Name.mkSimple s)
   | .field a "len" => do `(List.length $(← measure a))
@@ -218,13 +214,13 @@ partial def behind (f : String) (body : Ode.SExpr) : List String :=
   (all.flatMap fun | .call g a => if g == f then uses a else [] | _ => []).eraseDups
 
 /-- How many `List` layers a surface type has in `SExpr` (every scalar is `Nat`; every array is `List`). -/
-def depthOf : Ode.ExecRead.OType → Kind
+def depthOf : Ode.AccordRead.OType → Kind
   | .array t _ | .slice t => ⟨(depthOf t).lists + 1⟩
   | .prim _ => ⟨0⟩
 
 /-- The definitions in a text; of each, what it takes and what it gives, and what falls. -/
-def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × Option Ode.ExecRead.OExpr)) := do
-  let toks ← Ode.ExecRead.tokenize text
+def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × Option Ode.AccordRead.OExpr)) := do
+  let toks ← Ode.AccordRead.tokenize text
   let falls ← measures toks ""
   let (fns, defs) ← if toks.contains (.ident "executable") then do pure ((← Ode.ExecRead.parseFile toks).1, (← Ode.ExecRead.parseExecText false text).1)
     else do pure ((← Ode.FnRead.parseContract toks).1, (← Ode.FnRead.readFunction false text.toUTF8).1)
@@ -234,7 +230,7 @@ def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × 
 /-- What else a contract asks, for each processor: a function that says for which one it is. -/
 def order (text : String) : MetaM Expr := do
   let on (arm : Bool) : MetaM (Name × Expr) := ofExcept do
-    let toks ← Ode.ExecRead.tokenize text
+    let toks ← Ode.AccordRead.tokenize text
     if toks.contains (.ident "executable") then return (``Ode.ExecSpec, toExpr (← Ode.ExecRead.parseExecText arm text).2)
     return (``Ode.Contract, toExpr (← Ode.FnRead.readFunction arm text.toUTF8).2)
   let (type, c) ← on false

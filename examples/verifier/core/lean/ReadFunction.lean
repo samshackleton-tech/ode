@@ -8,7 +8,7 @@ Where `fn_contract` accepts a text, `readFunction` of `proof-core/FnRead.lean` r
 namespace OdeVerify
 
 open Ode (Contract Def SExpr State Val Value)
-open Ode.ExecRead (OExpr OType OSpecFn Defs Scope lower lowerSpecFn defTypes)
+open Ode.AccordRead (OExpr OType OSpecFn Defs Scope lower lowerSpecFn defTypes)
 open Ode.FnRead (contractOf parseContract readFunction closed expressions)
 
 /-! ## The definitions -/
@@ -325,8 +325,8 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
       · rw [e]
         have look := hsc _ (to_named (k := 0) lt)
         rw [Nat.zero_add] at look
-        change Ode.ExecRead.lower _ sc none (.ident (called k)) = .ok (.name (called k))
-        unfold Ode.ExecRead.lower; simp [look, Ode.ExecRead.adaptArr]
+        change Ode.AccordRead.lower _ sc none (.ident (called k)) = .ok (.name (called k))
+        unfold Ode.AccordRead.lower; simp [look, Ode.AccordRead.adaptArr]
       · rw [e]; exact sum_lower P (fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2) none)
     (fun v => by rw [told]; exact W.clean arm v) (by have := W.small; omega) (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
 
@@ -357,7 +357,7 @@ theorem read_is {b : ByteArray} (arm : Bool) (h : words.at (fn_contract.read_con
   refine ⟨x.defs.map DefS.made, x.ensures.term, ?_, W.plain, by unfold stack1; rw [W.stack]; have := W.small; omega, W.promises arm⟩
   unfold readFunction
   rw [T.text]
-  show (do let toks ← Ode.ExecRead.tokenize (String.ofList (chars (nums b) 0)); _) = _
+  show (do let toks ← Ode.AccordRead.tokenize (String.ofList (chars (nums b) 0)); _) = _
   rw [tokenize_is L]
   show (do let (fns, c) ← parseContract x.toks; _) = _
   rw [contract_parse W.fine]

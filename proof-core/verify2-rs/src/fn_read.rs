@@ -1,7 +1,7 @@
 //! The contract of a function, read from its own text, as `proof-core/FnRead.lean` does.
 //!
 //! Nothing that comes with the code has a part in it, and what is not read is refused. Definitions and expressions are
-//! read as for an executable (`exec_read.rs`).
+//! read by `accord_read.rs`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +9,7 @@ use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
 use crate::arith::Int;
-use crate::exec_read::{
+use crate::accord_read::{
     atom, closed_sexpr, const_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
     slist, tokenize, Ast, Parser, Scope, Tok, Ty,
 };

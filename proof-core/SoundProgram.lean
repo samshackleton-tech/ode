@@ -47,12 +47,6 @@ theorem conclude_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {
             simp only [FnReader.within, List.map_append, List.map_map, List.map_cons, List.map_nil]
             congr 1
 
-theorem with_last {fns : List Fn} {start : Fn} (h : fns.getLast? = some start) : fns = fns.dropLast ++ [start] := by
-  have ne : fns ≠ [] := fun e => by simp [e] at h
-  rw [List.getLast?_eq_some_getLast ne] at h
-  cases h
-  exact (List.dropLast_concat_getLast ne).symm
-
 theorem settle_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {texts : List ByteArray} {job : Job}
     {proof : List String} {a : ExecReader.Accepted} (h : ExecReader.settle table defs spec texts job proof = .ok a) :
     ∃ job' start proof', ExecReader.conclude table defs spec texts job' start proof' = .ok a ∧ job'.assumed = job.assumed ∧
@@ -64,11 +58,11 @@ theorem settle_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {te
     | (simp at h; done)
     | skip
   all_goals
-    rename_i same _ _ _
     have last := ‹job.fns.getLast? = some _›
     have named_ := ‹¬(Fn.name _ != "_start") = true›
-    refine ⟨_, _, _, h, rfl, ?_⟩
-    rw [owned (own := job.fns.dropLast.map fun f => (f.name, f.code.reverse)) (by simpa using same)]
+    obtain ⟨assumed, own⟩ := prove_ok ‹FnReader.prove _ _ _ _ _ = .ok _›
+    refine ⟨_, _, _, h, assumed, ?_⟩
+    rw [own]
     conv => rhs; rw [with_last last]
     rw [List.map_append]
     simp at named_

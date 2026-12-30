@@ -174,15 +174,31 @@ theorem conclude_ok {table : MachineTable} {name : String} {defs : List Def} {c 
         exact ⟨_, _, known, _, rfl, hk, List.mem_map_of_mem (List.mem_append_right _ (List.mem_singleton_self _)), by simp [FnReader.privateOf], rfl, v⟩
       next => simp at h
 
-theorem last_name {fns : List Fn} {own : List (String × List (Nat × Instr))} (h : fns.map (fun f => (f.name, f.code)) = own) :
-    fns.getLast?.map Fn.name = own.getLast?.map Prod.fst := by
-  rw [← h, List.getLast?_map, Option.map_map]; rfl
+theorem with_last {fns : List Fn} {start : Fn} (h : fns.getLast? = some start) : fns = fns.dropLast ++ [start] := by
+  have ne : fns ≠ [] := fun e => by simp [e] at h
+  rw [List.getLast?_eq_some_getLast ne] at h
+  cases h
+  exact (List.dropLast_concat_getLast ne).symm
 
-theorem owned {fns : List Fn} {own : List (String × List (Nat × Instr))} (l : fns.length = own.length) :
-    ((fns.zip own).map fun (f, n, code) => { f with name := n, code : Fn }).map (fun f => (f.name, f.code)) = own := by
-  rw [List.map_map]; exact List.map_snd_zip (Nat.le_of_eq l.symm)
+/-- Whatever the lines of the proof are, what comes of them is about these functions, with their instructions. -/
+theorem prove_ok {table : MachineTable} {defs : List Def} {job job' : Job} {fns : List Fn} {proof : List String}
+    (h : FnReader.prove table defs job fns proof = .ok job') :
+    job'.assumed = job.assumed ∧ job'.fns.map (fun f => (f.name, f.code)) = fns.map fun f => (f.name, f.code.reverse) := by
+  unfold FnReader.prove at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | (simp at h; done)
+    | skip
+  all_goals
+    rename_i same
+    cases Except.ok.inj h
+    refine ⟨rfl, ?_⟩
+    have l := (by simpa using same : _ = fns.length)
+    rw [List.map_map]
+    exact (List.map_map (f := Prod.snd) (g := fun g : Fn => (g.name, g.code.reverse))).symm.trans
+      (congrArg _ (List.map_snd_zip (Nat.le_of_eq l.symm)))
 
-/-- Whatever the lines of the proof are, the verdict is about the functions that were read, with their instructions. -/
 theorem settle_ok {table : MachineTable} {name : String} {defs : List Def} {c : Contract} {texts : List ByteArray} {job : Job}
     {proof : List String} {a : FnReader.Accepted} (h : FnReader.settle table name defs c texts job proof = .ok a) :
     ∃ job', FnReader.conclude table name defs c texts job' = .ok a ∧ job'.fns.getLast?.map Fn.name = some name ∧
@@ -194,11 +210,16 @@ theorem settle_ok {table : MachineTable} {name : String} {defs : List Def} {c : 
     | (simp at h; done)
     | skip
   all_goals
-    rename_i same
-    have last := ‹¬(job.fns.getLast?.map Fn.name != some name) = true›
-    have own := owned (own := job.fns.map fun f => (f.name, f.code.reverse)) (by simpa using same)
-    exact ⟨_, h, (last_name own).trans ((last_name (fns := job.fns.map fun f => { f with code := f.code.reverse }) (by rw [List.map_map]; rfl)).symm.trans
-      (by rw [List.getLast?_map, Option.map_map]; simpa using last)), own, rfl⟩
+    obtain ⟨assumed, own⟩ := prove_ok ‹FnReader.prove _ _ _ _ _ = .ok _›
+    have last : job.fns.getLast?.map Fn.name = some name := by simpa using ‹¬(job.fns.getLast?.map Fn.name != some name) = true›
+    obtain ⟨f, at_, called⟩ := Option.map_eq_some_iff.mp last
+    have put : (FnReader.put name c job.fns).map (fun f => (f.name, f.code.reverse)) = job.fns.map fun f => (f.name, f.code.reverse) := by
+      conv => rhs; rw [with_last at_]
+      simp [FnReader.put, at_, called]
+    refine ⟨_, h, ?_, own.trans put, assumed⟩
+    have names := congrArg (fun l => l.getLast?.map Prod.fst) (own.trans put)
+    simp only [List.getLast?_map, Option.map_map] at names
+    exact names.trans last
 
 /-- There is a program with all of these functions whenever no two of them have one name: with each where `base` puts it. -/
 theorem linked {fns : List Fn} (distinct : (fns.map Fn.name).Nodup) (base : Fn → Nat)

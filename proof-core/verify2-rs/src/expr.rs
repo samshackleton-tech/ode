@@ -15,7 +15,7 @@ use crate::arith::{
 use crate::lists::{each_of, in_order, is_each, is_written, no_each_or_rec, Each, BYTES};
 use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
-use crate::exec_read::parts;
+use crate::accord_read::parts;
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
     FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
@@ -1225,16 +1225,20 @@ fn every_thing(ctx: &FnCtx<'_>, st: &SymState, list: &Each, stream: &mut ProofSt
 fn sexpr_has_word_op(e: &SExpr) -> bool {
     let Some(items) = e.as_list() else { return false };
     let head = items.first().and_then(SExpr::as_atom).unwrap_or("");
-    if head == "bin" && items.len() == 4 {
-        if matches!(items[1].as_atom(), Some("+32" | "-32" | "*32" | ">>>32" | ">>32")) {
-            return true;
-        }
-    } else if head == "call" && items.len() >= 2 {
-        if matches!(items[1].as_atom(), Some("word" | "lo" | "hi")) {
-            return true;
-        }
+    (head == "bin" && items.len() == 4 && is_word_op(items)) || items.iter().skip(1).any(sexpr_has_word_op)
+}
+
+fn is_w32(e: &SExpr) -> bool {
+    parts(e, "num").is_some_and(|n| n[0].as_atom() == Some("4294967296"))
+}
+
+/// Is `(bin OP A B)` an operation on 32-bit words, or the low word of a number? (`Core.wordOp`)
+pub(crate) fn is_word_op(bin: &[SExpr]) -> bool {
+    match bin[1].as_atom() {
+        Some("+32" | "-32" | "*32" | ">>>32" | ">>32") => true,
+        Some("%") => is_w32(&bin[3]),
+        _ => false,
     }
-    items.iter().skip(1).any(sexpr_has_word_op)
 }
 
 fn word_each(e: &SExpr) -> Option<(&SExpr, &str, usize)> {
@@ -1553,19 +1557,6 @@ fn view(ctx: &FnCtx<'_>, w: usize, args: &[SpecVal], st: &mut SymState, stream: 
 /// The language's own names, on symbols. (`Core.ownCall`)
 fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
     match (f, args) {
-        ("word" | "lo", [SpecVal::Row(r)]) => {
-            nonneg(st, r, stream.ok_or("the word of a number needs a proof stream")?)?;
-            Ok(SpecVal::Row(sym_low(r, &Int::from(W32_U64), st)))
-        }
-        ("counter", [SpecVal::Row(r)]) => {
-            nonneg(st, r, stream.ok_or("the counter of a number needs a proof stream")?)?;
-            Ok(SpecVal::Row(sym_low(r, &pow2(64), st)))
-        }
-        ("hi", [SpecVal::Row(r)]) => {
-            nonneg(st, r, stream.ok_or("hi of a number needs a proof stream")?)?;
-            let q = sym_quot(r, &Int::from(W32_U64), st);
-            Ok(SpecVal::Row(sym_low(&q, &Int::from(W32_U64), st)))
-        }
         ("words", [v]) => {
             if let SpecVal::Made(each) = v {
                 if each.elem == 4 && each.x == "x" {
@@ -1804,7 +1795,7 @@ pub(crate) fn eval_sexpr_mode(
             // one used with `words(...)` is opened here, unless it is an `if`, uses itself, or calls an `.each` or recursive definition
             if args.iter().any(|a| matches!(a, SpecVal::Words(_)))
                 && !uses(&def.body, fn_nm)
-                && crate::exec_read::parts(&def.body, "ifx").is_none()
+                && crate::accord_read::parts(&def.body, "ifx").is_none()
                 && no_each_or_rec(ctx, DEEP, &def.body)
             {
                 let call = SpecVal::Call(fn_nm.to_string(), args.clone());
@@ -2500,7 +2491,7 @@ pub fn sym_reveal_reg(
 // Word-level specification evaluator (`weval`, `ensuresw`, `lanes`, `cells`)
 // ---------------------------------------------------------------------------
 
-pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"];
+pub const WOWN: &[&str] = &["words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"];
 
 pub fn is_wown(name: &str) -> bool {
     WOWN.contains(&name)
@@ -2588,6 +2579,14 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
         }
     }
     None
+}
+
+/// The quotient of a number by `m`, where it is known; or, by 2^32 of a number below 2^64, its high word. (`Core.wquot`)
+fn w_quot(tab: &WordTab, st: &SymState, r: &Row, m: &Int) -> Option<WVal> {
+    let word = |r| w_hi_plus(tab, st, r).map(|i| WVal::Word(WordSum::one(i)));
+    w_quot_of(st, r, m).map(WVal::Num).or_else(|| {
+        (*m == Int::from(W32_U64) && w_nonneg(st, r) && st.facts.plain(&r_sub(&r_const_u64(M64_U64), r))).then(|| word(r)).flatten()
+    })
 }
 
 /// The unknown the state has for the `w`-byte span at `r + off`, where it has one. (`Core.spanVar`)
@@ -2918,6 +2917,18 @@ pub fn weval(
                     _ => None,
                 };
             }
+            if let WVal::Int(m) = &yv {
+                if op == "%" && *m == Int::from(W32_U64) {
+                    return w_to_word_mod(tab, st, &xv).map(WVal::Word);
+                }
+                if op == "%" && *m == pow2(64) {
+                    return w_to_counter(tab, st, &xv).map(WVal::Counter);
+                }
+                if let ("/", WVal::Counter(r), true) = (op, &xv, *m == Int::from(W32_U64)) {
+                    let high = w_high_of(st, r).and_then(|q| w_atom_id(tab, st, &q));
+                    return high.or_else(|| w_hi_plus(tab, st, r)).map(|i| WVal::Word(WordSum::one(i)));
+                }
+            }
             if matches!(op, "^" | "&" | "|") && (matches!(xv, WVal::Word(_)) || matches!(yv, WVal::Word(_))) {
                 let x = w_to_word_exact(tab, st, &xv)?;
                 let y = w_to_word_exact(tab, st, &yv)?;
@@ -2939,7 +2950,7 @@ pub fn weval(
                 (WVal::Num(r), WVal::Int(m)) => match op {
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
                     "%" if m.is_positive() => w_low_of(st, r, m).map(WVal::Num),
-                    "/" if m.is_positive() => w_quot_of(st, r, m).map(WVal::Num),
+                    "/" if m.is_positive() => w_quot(tab, st, r, m),
                     "|" | "&" | "^" => w_bit_num_int(st, op, r, m),
                     _ => w_num_op(st, op, r, &r_const(m.clone())),
                 },
@@ -3085,62 +3096,6 @@ pub fn weval(
                     return None;
                 }
                 return match &byte_num(ctx, st, vs[0].clone()) {
-                    WVal::Int(n) => {
-                        if n.is_negative() {
-                            return None;
-                        }
-                        match fn_nm {
-                            "word" | "lo" => Some(WVal::Word(WordSum::of_row(r_word(&r_const(n.clone()))))),
-                            "counter" => Some(WVal::Counter(r_const(n.clone()))),
-                            "hi" => {
-                                let hi = div_floor_pos(n, &Int::from(W32_U64));
-                                Some(WVal::Word(WordSum::of_row(r_word(&r_const(hi)))))
-                            }
-                            _ => None,
-                        }
-                    }
-                    WVal::Num(r) => {
-                        if !w_nonneg(st, r) {
-                            return None;
-                        }
-                        match fn_nm {
-                            "word" | "lo" => Some(WVal::Word(row_word(tab, st, r))),
-                            "counter" => Some(WVal::Counter(r.clone())),
-                            "hi" => {
-                                if let Some(hq) = w_high_of(st, r) {
-                                    if let Some(i) = w_atom_id(tab, st, &hq) {
-                                        return Some(WVal::Word(WordSum::one(i)));
-                                    }
-                                }
-                                let i2 = w_hi_plus(tab, st, r)?;
-                                Some(WVal::Word(WordSum::one(i2)))
-                            }
-                            _ => None,
-                        }
-                    }
-                    WVal::Word(ws) => match fn_nm {
-                        "word" | "lo" => Some(vs[0].clone()),
-                        "hi" => Some(WVal::Word(WordSum::of_row(r_const_i64(0)))),
-                        "counter" => match tab.arr.get(tab.find_sum(ws)?) {
-                            Some(WordNode::Atom(r)) if is_word32_row(st, r) => Some(WVal::Counter(r.clone())),
-                            _ => None,
-                        },
-                        _ => None,
-                    },
-                    WVal::Counter(r) => match fn_nm {
-                        "counter" => Some(vs[0].clone()),
-                        "word" | "lo" => Some(WVal::Word(row_word(tab, st, r))),
-                        "hi" => {
-                            if let Some(hq) = w_high_of(st, r) {
-                                if let Some(i) = w_atom_id(tab, st, &hq) {
-                                    return Some(WVal::Word(WordSum::one(i)));
-                                }
-                            }
-                            let i2 = w_hi_plus(tab, st, r)?;
-                            Some(WVal::Word(WordSum::one(i2)))
-                        }
-                        _ => None,
-                    },
                     WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
                         input_words(ctx, tab, st, *r_idx, 0, *n)
                     }
@@ -3379,6 +3334,20 @@ fn w_word_as_num(tab: &WordTab, st: &SymState, v: &WVal) -> Option<WVal> {
         },
         WVal::Counter(r) => st.facts.plain(&r_sub(&r_const_u64(M64_U64), r)).then(|| WVal::Num(r.clone())),
         _ => Some(v.clone()),
+    }
+}
+
+/// A number that is not below zero, as the counter that it is modulo 2^64. (`Core.toCounter`)
+fn w_to_counter(tab: &WordTab, st: &SymState, v: &WVal) -> Option<Row> {
+    match v {
+        WVal::Counter(r) => Some(r.clone()),
+        WVal::Int(n) if !n.is_negative() => Some(r_const(n.clone())),
+        WVal::Num(r) if w_nonneg(st, r) => Some(r.clone()),
+        WVal::Word(_) => match w_word_as_num(tab, st, v)? {
+            WVal::Num(r) => Some(r),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -250,7 +250,7 @@ class Records:
                 fact = 'fact (bin == (name s) (name s))\n'
                 self.replay(job, shadow+fact, True)
                 self.replay(job, head+fact, False)
-        self.replay(st+'def word = (num 4)\n', head+'fact (bin == (call word) (num 4))\n', False)
+        self.replay(st+'def words = (num 4)\n', head+'fact (bin == (call words) (num 4))\n', False)
 
     def test_statement_names_its_entry_assumptions(self):
         code = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'

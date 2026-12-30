@@ -1986,10 +1986,19 @@ def noteSet (bind : Bind) (s : Sym) : Stmt → Sym
     | none => s
   | _ => s
 
-/-- Whether an expression mentions any explicit 32-bit word operation or word builtin. -/
+/-- Is it the number `n`, written out? -/
+def SExpr.isNum (n : Int) : SExpr → Bool
+  | .num m => m == n
+  | _ => false
+
+/-- Is `a op b` an operation on 32-bit words, or the low word of a number? -/
+def wordOp (op : String) (b : SExpr) : Bool :=
+  ["+32", "-32", "*32", ">>>32", ">>32"].contains op || (op == "%" && b.isNum W32i)
+
+/-- Whether an expression mentions any explicit 32-bit word operation or the words of an array. -/
 def SExpr.has32 : SExpr → Bool
-  | .bin op a b => ["+32", "-32", "*32", ">>>32", ">>32"].contains op || a.has32 || b.has32
-  | .call f a => ["word", "lo", "hi", "words"].contains f || a.has32
+  | .bin op a b => wordOp op b || a.has32 || b.has32
+  | .call f a => f == "words" || a.has32
   | .ifx c a b | .each c _ a b | .slice c a b => c.has32 || a.has32 || b.has32
   | .index a b | .cons a b | .letx _ a b | .withx a b => a.has32 || b.has32
   | .list a => a.has32
@@ -3081,8 +3090,8 @@ def SExpr.isWritten : SExpr → Bool
 
 /-- Whether an expression mentions an explicit 32-bit word arithmetic/conversion op (excluding `words`). -/
 def SExpr.hasWordOp : SExpr → Bool
-  | .bin op a b => ["+32", "-32", "*32", ">>>32", ">>32"].contains op || a.hasWordOp || b.hasWordOp
-  | .call f a => ["word", "lo", "hi"].contains f || a.hasWordOp
+  | .bin op a b => wordOp op b || a.hasWordOp || b.hasWordOp
+  | .call _ a => a.hasWordOp
   | .ifx c a b | .each c _ a b | .slice c a b => c.hasWordOp || a.hasWordOp || b.hasWordOp
   | .index a b | .cons a b | .letx _ a b | .withx a b => a.hasWordOp || b.hasWordOp
   | .list a => a.hasWordOp
@@ -3287,19 +3296,6 @@ def checkBytes (facts : List Row) (top : Int) : List SVal → V Unit
 /-- The language's own names, on symbols. -/
 def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) :=
   match f, vs with
-  | "word", [.lin r] | "lo", [.lin r] => do
-    nonneg s r
-    let (r, s) := symLow s r W32i
-    pure (.val (.lin r), s)
-  | "counter", [.lin r] => do
-    nonneg s r
-    let (r, s) := symLow s r M64
-    pure (.val (.lin r), s)
-  | "hi", [.lin r] => do
-    nonneg s r
-    let (q, s) := symQuot s r W32i
-    let (r', s) := symLow s q W32i
-    pure (.val (.lin r'), s)
   | "words", [v] =>
     match madeWords4 v with
     | some vs => pure (.val (.items vs), s)
@@ -5474,6 +5470,54 @@ def wordAsNum (look : Tab) (s : Sym) : WVal → Option WVal
   | .counter r => if plain s.facts (Lin.sub (Lin.const top) r) then some (.num r) else none
   | v => some v
 
+/-- The word that a row is, as a term, where that is in the table: found as `wAtomK` makes it. -/
+def atomId (look : Tab) (s : Sym) (r : Row) : Option Nat := wordId look (rowTerms s.known s.tab r)
+
+/-- The high word of a counter that is a number and a number of the text more (`t + 5`), as code works it
+out from the two words of the first number: the low words summed wrap exactly where the sum comes out below
+the low word it was made from, and there the high word is one more. So it is the high word of the first
+number, or that and one, by whether the one low word is below the other. Every term must be in the table. -/
+def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
+  if 0 < r.constant ∧ r.constant < W32i ∧ knownNonneg s ⟨r.coeff, 0⟩ = true then
+    match atomId look s r, atomId look s ⟨r.coeff, 0⟩,
+          (highOf s ⟨r.coeff, 0⟩).bind (atomId look s), look (.atom (Lin.word (Lin.const 1))) with
+    | some a, some l, some h, some one =>
+      (look (.bin .ult a l)).bind fun m =>
+        (wordId look (.add s.tab (.one h) (.one one))).bind fun h1 => look (.sel m h1 h)
+    | _, _, _, _ => none
+  else none
+
+/-- The high word of the counter `r`, as a term. -/
+def highWord (look : Tab) (s : Sym) (r : Row) : Option Nat :=
+  match (highOf s r).bind (atomId look s) with
+  | some i => some i
+  | none => hiPlus look s r
+
+/-- Coerce any nonnegative `WVal` to a counter (taking `mod 2^64`). -/
+def toCounter (look : Tab) (s : Sym) : WVal → Option Row
+  | .counter r => some r
+  | .int n => if 0 ≤ n then some (Lin.const n) else none
+  | .num r => if wNonneg s r then some r else none
+  | .word xs => match wordAsNum look s (.word xs) with
+    | some (.num r) => some r
+    | _ => none
+  | _ => none
+
+/-- The quotient of a number by `m`, where it is known; or, by 2^32 of a number below 2^64, its high word. -/
+def wquot (look : Tab) (s : Sym) (r : Row) (m : Int) : Option WVal :=
+  match quotOf s r m with
+  | some q => some (.num q)
+  | none => if m == W32i && wNonneg s r && plain s.facts (Lin.sub (Lin.const top) r) then (hiPlus look s r).map fun i => .word (.one i) else none
+
+def WVal.isCounter : WVal → Bool
+  | .counter _ => true
+  | _ => false
+
+/-- Is it the number `n`? -/
+def WVal.isInt (n : Int) : WVal → Bool
+  | .int m => m == n
+  | _ => false
+
 def wbin (look : Tab) (s : Sym) (op : String) (va vb : WVal) : Option WVal :=
   if op == "+32" then
     match toWordMod s va, toWordMod s vb with
@@ -5510,6 +5554,10 @@ def wbin (look : Tab) (s : Sym) (op : String) (va vb : WVal) : Option WVal :=
     | .counter r, .int n => if 0 ≤ n then some (.counter (if n = 0 then r else Lin.add r (Lin.const n))) else none
     | .num r, .int n => if 0 ≤ n ∧ wNonneg s r then some (.counter (if n = 0 then r else Lin.add r (Lin.const n))) else none
     | _, _ => none
+  else if op == "%" && vb.isInt W32i then (toWordMod s va).map .word
+  else if op == "%" && vb.isInt M64 then (toCounter look s va).map .counter
+  else if op == "/" && vb.isInt W32i && va.isCounter then
+    ((toCounter look s va).bind (highWord look s)).map fun i => .word (.one i)
   else if (op == "^" || op == "&" || op == "|") && (match va, vb with | .word _, _ | _, .word _ => true | _, _ => false) then
     match toWordExact s va, toWordExact s vb with
     | some x, some y =>
@@ -5529,7 +5577,7 @@ def wbin (look : Tab) (s : Sym) (op : String) (va vb : WVal) : Option WVal :=
     | some (.num r), some (.int m) =>
       if op == "*" ∧ 0 ≤ m then some (.num (Lin.scale m r))
       else if op == "%" then (if 0 < m then (lowOf s r m).map .num else none)
-      else if op == "/" then (if 0 < m then (quotOf s r m).map .num else none)
+      else if op == "/" then (if 0 < m then wquot look s r m else none)
       else if op == "|" || op == "&" || op == "^" then wbinBitNumInt s op r m
       else wnum s op r (Lin.const m)
     | some (.int m), some (.num r) =>
@@ -5548,23 +5596,6 @@ def wbin (look : Tab) (s : Sym) (op : String) (va vb : WVal) : Option WVal :=
         else (knownBinEq .xor s.facts x y s.known).map fun v => .num (Lin.var v)
       else wnum s op x y
     | _, _ => none
-
-/-- The word that a row is, as a term, where that is in the table: found as `wAtomK` makes it. -/
-def atomId (look : Tab) (s : Sym) (r : Row) : Option Nat := wordId look (rowTerms s.known s.tab r)
-
-/-- The high word of a counter that is a number and a number of the text more (`t + 5`), as code works it
-out from the two words of the first number: the low words summed wrap exactly where the sum comes out below
-the low word it was made from, and there the high word is one more. So it is the high word of the first
-number, or that and one, by whether the one low word is below the other. Every term must be in the table. -/
-def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
-  if 0 < r.constant ∧ r.constant < W32i ∧ knownNonneg s ⟨r.coeff, 0⟩ = true then
-    match atomId look s r, atomId look s ⟨r.coeff, 0⟩,
-          (highOf s ⟨r.coeff, 0⟩).bind (atomId look s), look (.atom (Lin.word (Lin.const 1))) with
-    | some a, some l, some h, some one =>
-      (look (.bin .ult a l)).bind fun m =>
-        (wordId look (.add s.tab (.one h) (.one one))).bind fun h1 => look (.sel m h1 h)
-    | _, _, _, _ => none
-  else none
 
 /-- The unknown the state has for the `w`-byte span at `r + off`, where it has one. -/
 def spanVar (ctx : Ctx) (s : Sym) (r off w : Nat) : Option Nat :=
@@ -5625,38 +5656,6 @@ def wordIds (look : Tab) (s : Sym) : List WVal → Option (List Nat)
 
 /-- The language's own names (`builtin` of the account), on words. -/
 def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option WVal
-  | [.int n] =>
-    if 0 ≤ n then
-      if f == "word" || f == "lo" then some (.word ⟨[], Lin.const (n % W32i)⟩)
-      else if f == "counter" then some (.counter (Lin.const n))
-      else if f == "hi" then some (.word ⟨[], Lin.const ((n / W32i) % W32i)⟩)
-      else none
-    else none
-  | [.num r] =>
-    if !wNonneg s r then none
-    else if f == "word" || f == "lo" then some (.word (rowTerms s.known s.tab r))
-    else if f == "counter" then some (.counter r)
-    else if f == "hi" then
-      match (highOf s r).bind fun q => (atomId look s q).map fun i => WVal.word (.one i) with
-      | some v => some v
-      | none => (hiPlus look s r).map fun i => .word (.one i)
-    else none
-  | [.word xs] =>
-    if f == "word" || f == "lo" then some (.word xs)
-    else if f == "hi" then some (.word ⟨[], Lin.const 0⟩)
-    else if f == "counter" then
-      match (wordId look xs).bind fun i => s.tab.arr[i]? with
-      | some (.atom r) => if isWord32Row s r then some (.counter r) else none
-      | _ => none
-    else none
-  | [.counter r] =>
-    if f == "counter" then some (.counter r)
-    else if f == "word" || f == "lo" then some (.word (rowTerms s.known s.tab r))
-    else if f == "hi" then
-      match (highOf s r).bind fun q => (atomId look s q).map fun i => WVal.word (.one i) with
-      | some v => some v
-      | none => (hiPlus look s r).map fun i => .word (.one i)
-    else none
   | [.run r n] =>
     if f == "words" ∧ n % 4 = 0 then some (.list (inputWords ctx look s r (n / 4) 0)) else none
   | [.part r off n] =>

@@ -170,7 +170,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 self.assertIn(f'below n {limit + 1}', rows)
                 self.assertIn(f'linpre {limit} a2 -1', rows)
                 # `plus` is given the number and makes the pair of words itself.
-                self.assertTrue(any(line.startswith('def ') and '(call counter (name ' in line for line in rows))
+                self.assertTrue(any(line.startswith('def ') and '(bin % (name ' in line and ' (num 18446744073709551616))' in line for line in rows))
                 self.assertIn('hidden a2', rows)
                 # Admit exactly one extra value at the caller, with the
                 # helper, code and arithmetic evidence held fixed.

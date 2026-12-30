@@ -1,16 +1,16 @@
-import ExecRead
+import AccordRead
 /-!
 # The contract of a function, read from its own text
 
 `readFunction` reads the canonical text of the contract Carol chose (`f(...)` definitions, then one `contract`) into the
 definitions and the `Contract` that `Ode.verdictAll` is asked about. Nothing that comes with the code has a part in it.
-What it does not read it refuses. Definitions and expressions are read as for an executable (`ExecRead.lean`).
+What it does not read it refuses. Definitions and expressions are read by `AccordRead.lean`.
 -/
 namespace Ode
 
 namespace FnRead
 
-open ExecRead
+open AccordRead
 
 /-! ## The text -/
 
@@ -52,7 +52,7 @@ def parsePType : Nat → P Param
         element t
         pure ({ t with ty := .slice t.ty }, rest)
       | .sym "[" :: rest => do
-        let (n, rest) ← ExecRead.parseExpr fuel 0 rest
+        let (n, rest) ← AccordRead.parseExpr fuel 0 rest
         let ((), rest) ← expectSym "]" rest
         let (t, rest) ← parsePType fuel rest
         element t
@@ -61,7 +61,7 @@ def parsePType : Nat → P Param
       | .sym "{" :: .ident x :: .sym ":" :: rest => do
         let (t, rest) ← parsePType fuel rest
         let ((), rest) ← expectSym "|" rest
-        let (e, rest) ← ExecRead.parseExpr fuel 0 rest
+        let (e, rest) ← AccordRead.parseExpr fuel 0 rest
         let ((), rest) ← expectSym "}" rest
         pure ({ t with preds := t.preds ++ [(x, e)] }, rest)
       | .ident nm :: .ident "in" :: rest => do
@@ -97,7 +97,7 @@ def parsePParams : Nat → P (List Param)
 def parseExprs : Nat → P (List OExpr)
   | 0, _ => .error "contract: clause exceeded fuel"
   | fuel + 1, toks => do
-    let (e, rest) ← ExecRead.parseExpr fuel 0 toks
+    let (e, rest) ← AccordRead.parseExpr fuel 0 toks
     match rest with
     | .sym "," :: rest => do
       let (more, rest) ← parseExprs fuel rest
@@ -122,11 +122,11 @@ def parseClauses : Nat → OContract → P OContract
       let (ws, rest) ← parseIdList fuel rest
       parseClauses fuel { c with needs := c.needs ++ ws } rest
     | .ident "decreases" :: rest => do
-      let (e, rest) ← ExecRead.parseExpr fuel 0 rest
+      let (e, rest) ← AccordRead.parseExpr fuel 0 rest
       if c.decreases.isSome then throw "contract: two `decreases`"
       parseClauses fuel { c with decreases := some e } rest
     | .ident "stack" :: .sym "(" :: rest => do
-      let (e, rest) ← ExecRead.parseExpr fuel 0 rest
+      let (e, rest) ← AccordRead.parseExpr fuel 0 rest
       let ((), rest) ← expectSym ")" rest
       if c.stack.isSome then throw "contract: two `stack(...)`"
       parseClauses fuel { c with stack := some e } rest
@@ -250,7 +250,7 @@ def require (c : Contract) (nums : List String) (e : SExpr) : Except String Cont
 
 /-- The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it; each number below 2^63. -/
 def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : OExpr) : Except String (Nat × Option StackBits) := do
-  let constOf (e : OExpr) := (ExecRead.constOf e).filter (· < 2 ^ 63)
+  let constOf (e : OExpr) := (AccordRead.constOf e).filter (· < 2 ^ 63)
   if let some n := constOf e then
     return (n, none)
   match e with

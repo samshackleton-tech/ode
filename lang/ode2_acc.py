@@ -301,17 +301,18 @@ class Terms(Types):
         nm, args = e.callee.name, e.args
         if nm in ("u8", "u16") and len(args) == 1:
             return ("bin", "%", self.lower(args[0], env), ("num", 1 << INT_BITS[nm]))
-        if nm == "u32" and len(args) == 1:
+        if nm in ("u32", "lo") and len(args) == 1:
             a = args[0]
             if isinstance(a, BinExpr) and a.op == "<<" and (k := eval_const_int(a.rhs, self.consts)) is not None and 0 <= k < 32:
                 return ("bin", "*32", self.lower(a.lhs, env), ("num", 1 << k))
-            return ("call", "word", [self.lower(a, env)])
-        if nm == "u64" and len(args) == 1:
+            return ("bin", "%", self.lower(a, env), ("num", 1 << 32))
+        if nm in ("u64", "counter") and len(args) == 1:
             x = self.lower(args[0], env)
-            return x if self.fits_u64(args[0], env) else ("call", "counter", [x])
-        if nm in ("word", "lo", "hi", "counter", "words", "bytes_of") and len(args) == 1:
-            asked = {"words": ("array", 8, None), "bytes_of": ("array", 32, None)}.get(nm)
-            return self.adapt_arr(want, t, ("call", nm, [self.lower(args[0], env, asked)]))
+            return x if self.fits_u64(args[0], env) else ("bin", "%", x, ("num", 1 << 64))
+        if nm == "hi" and len(args) == 1:
+            return ("bin", "%", ("bin", "/", self.lower(args[0], env), ("num", 1 << 32)), ("num", 1 << 32))
+        if nm in ("words", "bytes_of") and len(args) == 1:
+            return self.adapt_arr(want, t, ("call", nm, [self.lower(args[0], env, ("array", 8 if nm == "words" else 32, None))]))
         if nm == "le_bytes" and len(args) == 2:
             pw = _pack_width(self.type_of(args[1], env))
             if pw is not None and pw == eval_const_int(args[0], self.consts):
