@@ -628,6 +628,8 @@ def parse_spec_need(reason, target='x86_64', info=None, contract=None):
                 goal_desc = f"`{parts[3]}(...) == <computed value>`"
             elif parts[2] == "same" and len(parts) >= 6:
                 goal_desc = f"`{parts[3]}(...) == {parts[5]}(...)`"
+            elif parts[2] == "number":
+                goal_desc = f"that `{parts[3]}(...)` has a value, which a promise that it equals something needs"
         elif len(parts) >= 7 and parts[0] == "d":
             fn_nm = parts[2]
             has_val = parts[4] == "1"

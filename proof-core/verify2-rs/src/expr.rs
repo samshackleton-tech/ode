@@ -2000,6 +2000,12 @@ fn reach_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {
     seen
 }
 
+/// Is one of the uses that are held to be the same as `call` held to have a value, a number? (`Core.holdsSpec` of `number`)
+fn has_number(st: &SymState, call: &SpecVal) -> bool {
+    let held = held_values(st);
+    reach_calls(&st.eqs, call).iter().any(|c| known_defined_nat(st, c).is_some() || held.iter().any(|(c0, _)| c0 == c))
+}
+
 fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool {
     match (lhs, rhs) {
         (SpecVal::Call(_, _), SpecVal::Call(_, _)) => reach_calls(eqs, lhs).contains(rhs),
@@ -2030,11 +2036,22 @@ pub fn expand_eq(
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
+    show_spec(ctx, lhs, Some(rhs), st, stream)
+}
+
+/// Show that `lhs` is `rhs`; or, where there is none, that `lhs` has a value, a number. (`Core.specGoal`)
+fn show_spec(
+    ctx: &FnCtx<'_>,
+    lhs: &SpecVal,
+    rhs: Option<&SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
     for _ in 0..64 {
-        if holds_spec(&st.eqs, lhs, rhs) {
+        if rhs.map_or_else(|| has_number(st, lhs), |rhs| holds_spec(&st.eqs, lhs, rhs)) {
             return Ok(());
         }
-        if let (SpecVal::Row(lr), SpecVal::Row(rr)) = (lhs, rhs) {
+        if let (SpecVal::Row(lr), Some(SpecVal::Row(rr))) = (lhs, rhs) {
             entail_eq(&st.facts, lr, rr, stream)?;
             return Ok(());
         }
@@ -2044,7 +2061,9 @@ pub fn expand_eq(
             push_call_if_absent(b, &mut calls);
         }
         push_call_if_absent(lhs, &mut calls);
-        push_call_if_absent(rhs, &mut calls);
+        if let Some(rhs) = rhs {
+            push_call_if_absent(rhs, &mut calls);
+        }
         let (tag, idx) = stream.pop_tag()?;
         let tag = tag.to_string();
         if tag == "same" {
@@ -2063,8 +2082,8 @@ pub fn expand_eq(
                 return Err(format!("`t carry {idx}` out of range for {} held value(s)", hv.len()));
             };
             let (goal_call, goal_val) = match (lhs, rhs) {
-                (SpecVal::Row(gv), SpecVal::Call(_, _)) => (rhs, gv),
-                (SpecVal::Call(_, _), SpecVal::Row(gv)) => (lhs, gv),
+                (SpecVal::Row(gv), Some(call @ SpecVal::Call(_, _))) => (call, gv),
+                (SpecVal::Call(_, _), Some(SpecVal::Row(gv))) => (lhs, gv),
                 _ => return Err("`t carry` requires one call and one scalar value".to_string()),
             };
             same_call(ctx, goal_call, c0, st, stream)?;
@@ -2129,10 +2148,17 @@ fn check_fact_atom(
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
+    promised: bool,
 ) -> Result<(), String> {
     match assertion(ctx, fact, env, st, stream)? {
         Assertion::Rows(rows) => rows.iter().try_for_each(|r| entail(&st.facts, r, stream)),
-        Assertion::Equation(x, y) => expand_eq(ctx, &x, &y, st, stream),
+        Assertion::Equation(x, y) => {
+            expand_eq(ctx, &x, &y, st, stream)?;
+            match (&x, &y) {
+                (SpecVal::Call(..), SpecVal::Call(..)) if promised => show_spec(ctx, &x, None, st, stream),
+                _ => Ok(()),
+            }
+        }
     }
 }
 
@@ -2142,14 +2168,15 @@ fn check_fact_core(
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
+    promised: bool,
     fuel: usize,
 ) -> Result<(), String> {
     if let Some([bin, op, a, b]) = fact.as_list() {
         if bin.as_atom() == Some("bin") {
             match op.as_atom() {
                 Some("&&") => {
-                    check_fact_core(ctx, a, env, st, stream, fuel)?;
-                    return check_fact_core(ctx, b, env, st, stream, fuel);
+                    check_fact_core(ctx, a, env, st, stream, promised, fuel)?;
+                    return check_fact_core(ctx, b, env, st, stream, promised, fuel);
                 }
                 Some("||") => {
                     let Some(tok) = stream.peek() else {
@@ -2158,10 +2185,10 @@ fn check_fact_core(
                     stream.pos += 1;
                     return match tok {
                         ProofItem::Tag(nm, 0) if nm == "left" => {
-                            check_fact_core(ctx, a, env, st, stream, fuel)
+                            check_fact_core(ctx, a, env, st, stream, promised, fuel)
                         }
                         ProofItem::Tag(nm, 0) if nm == "right" => {
-                            check_fact_core(ctx, b, env, st, stream, fuel)
+                            check_fact_core(ctx, b, env, st, stream, promised, fuel)
                         }
                         ProofItem::Tag(nm, _) if nm == "split" => {
                             if fuel == 0 {
@@ -2176,10 +2203,10 @@ fn check_fact_core(
                             }
                             let mut st_pos = st.clone();
                             st_pos.facts.push(row.clone());
-                            check_fact_core(ctx, fact, env, &mut st_pos, stream, fuel - 1)?;
+                            check_fact_core(ctx, fact, env, &mut st_pos, stream, promised, fuel - 1)?;
                             let mut st_neg = st.clone();
                             st_neg.facts.push(r_sub(&r_const_i64(-1), &row));
-                            check_fact_core(ctx, fact, env, &mut st_neg, stream, fuel - 1)?;
+                            check_fact_core(ctx, fact, env, &mut st_neg, stream, promised, fuel - 1)?;
                             Ok(())
                         }
                         _ => Err(
@@ -2192,17 +2219,19 @@ fn check_fact_core(
             }
         }
     }
-    check_fact_atom(ctx, fact, env, st, stream)
+    check_fact_atom(ctx, fact, env, st, stream, promised)
 }
 
+/// Show what an assertion says of `st`: one that a contract promises, or else one of a place. (`Core.establish`)
 pub fn check_fact(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
+    promised: bool,
 ) -> Result<(), String> {
-    check_fact_core(ctx, fact, env, st, stream, 4)
+    check_fact_core(ctx, fact, env, st, stream, promised, 4)
 }
 
 pub fn assume_fact(

@@ -186,7 +186,7 @@ def SFact.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .same a b => a.valid ctx s0 ρ ∧ b.valid ctx s0 ρ
   | .value c _ => c.valid ctx s0 ρ
   | .neq _ => True
-  | .definedNat c _ => c.valid ctx s0 ρ
+  | .definedNat c _ | .number c => c.valid ctx s0 ρ
 
 theorem SRes.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {res : SRes}
     (hb : res.bounded n) (a : Agree n ρ ρ') (hv : res.valid ctx s0 ρ) : res.valid ctx s0 ρ' := by
@@ -202,7 +202,7 @@ theorem SFact.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → I
   | same ca cb => exact ⟨(SCall.valid_agree hb.1 a).mp hv.1, (SCall.valid_agree hb.2 a).mp hv.2⟩
   | value c _ => exact (SCall.valid_agree hb.1 a).mp hv
   | neq _ => trivial
-  | definedNat c _ => exact (SCall.valid_agree hb a).mp hv
+  | definedNat c _ | number c => exact (SCall.valid_agree hb a).mp hv
 
 theorem SRes.bounded_mono {n m : Nat} {res : SRes} (h : n ≤ m) (hb : res.bounded n) : res.bounded m := by
   cases res with
@@ -246,7 +246,7 @@ theorem hasNeq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List S
   unfold hasNeq at h
   obtain ⟨f, mf, hf'⟩ := List.any_eq_true.mp h
   cases f with
-  | same _ _ | value _ _ | definedNat _ _ => simp at hf'
+  | same _ _ | value _ _ | definedNat _ _ | number _ => simp at hf'
   | neq r =>
     have hne : ev ρ r ≠ 0 := hf _ mf
     simp only [Bool.or_eq_true] at hf'
@@ -757,7 +757,7 @@ theorem mem_insert {c x : SCall} {l : List SCall} (h : c ∈ insert x l) : c ∈
 theorem reachStep_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (a : SCall) {f : SFact} {seen : List SCall}
     (hf : f.holds ctx s0 ρ) (hs : ∀ c ∈ seen, Eqv ctx s0 ρ a c) : ∀ c ∈ reachStep seen f, Eqv ctx s0 ρ a c := by
   cases f with
-  | value _ _ | neq _ | definedNat _ _ => exact hs
+  | value _ _ | neq _ | definedNat _ _ | number _ => exact hs
   | same x y =>
     intro c m
     simp only [reachStep] at m
@@ -795,7 +795,7 @@ theorem reach_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (a : SCall) (fac
 theorem reachStep_inv {P : SCall → Prop} {f : SFact} {seen : List SCall}
     (hf : ∀ a b, f = .same a b → P a ∧ P b) (hs : ∀ c ∈ seen, P c) : ∀ c ∈ reachStep seen f, P c := by
   cases f with
-  | value _ _ | neq _ | definedNat _ _ => exact hs
+  | value _ _ | neq _ | definedNat _ _ | number _ => exact hs
   | same x y =>
     intro c m
     simp only [reachStep] at m
@@ -1069,6 +1069,9 @@ theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) 
     simp only [heldValues] at h
     exact List.mem_cons_of_mem _ (heldValues_mem h)
   | .definedNat _ _ :: more, c, v, h => by
+    simp only [heldValues] at h
+    exact List.mem_cons_of_mem _ (heldValues_mem h)
+  | .number _ :: more, c, v, h => by
     simp only [heldValues] at h
     exact List.mem_cons_of_mem _ (heldValues_mem h)
   | .value c' v' :: more, c, v, h => by
@@ -1768,6 +1771,9 @@ theorem knownDefinedNat_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
   | .neq _ :: more, c, hi, h, hf => by
     simp only [knownDefinedNat] at h
     exact knownDefinedNat_sound h (fun f m => hf f (List.mem_cons_of_mem _ m))
+  | .number _ :: more, c, hi, h, hf => by
+    simp only [knownDefinedNat] at h
+    exact knownDefinedNat_sound h (fun f m => hf f (List.mem_cons_of_mem _ m))
   | .definedNat c' hi0 :: more, c, hi, h, hf => by
     simp only [knownDefinedNat] at h
     split at h
@@ -1961,7 +1967,7 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : Deeper
                     | cons sf more =>
                       simp only [hsp] at h2
                       cases sf with
-                      | value _ _ | neq _ | definedNat _ _ => exact (refuse_ok h2).elim
+                      | value _ _ | neq _ | definedNat _ _ | number _ => exact (refuse_ok h2).elim
                       | same ca cb =>
                         simp only at h2
                         split at h2
@@ -2467,6 +2473,9 @@ private theorem findMutCallInSpec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → I
       simp only [h1] at h
       exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
   | .neq _ :: more, m, h, hb, hv => by
+    unfold findMutCallInSpec at h
+    exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
+  | .number _ :: more, m, h, hb, hv => by
     unfold findMutCallInSpec at h
     exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
 
@@ -5068,6 +5077,17 @@ theorem holdsSpec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Lis
     have hv' : SFact.value c' v ∈ facts := by simpa using hv
     have e := reach_sound c facts hf _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) c' m
     exact ⟨hgv, (e _).mpr (hf _ hv').2⟩
+  | number c =>
+    simp only [holdsSpec] at h
+    obtain ⟨c', m, hv⟩ := List.any_eq_true.mp h
+    have e := reach_sound c facts hf _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) c' m
+    refine ⟨hgv, ?_⟩
+    rcases Bool.or_eq_true_iff.mp hv with hv | hv
+    · obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hv
+      exact ⟨_, (e _).mpr (hf _ (knownValue_mem hv)).2⟩
+    · obtain ⟨hi, hv⟩ := Option.isSome_iff_exists.mp hv
+      obtain ⟨n, _, hn⟩ := knownDefinedNat_sound hv hf
+      exact ⟨_, (e _).mpr hn⟩
   | neq _ | definedNat _ _ => simp [holdsSpec] at h
 
 theorem mem_foldl_insert {c : SCall} : ∀ (xs acc : List SCall), c ∈ xs.foldl (fun l c => insert c l) acc → c ∈ acc ∨ c ∈ xs
@@ -5093,6 +5113,11 @@ theorem callsIn_bounded {n : Nat} {f : SFact} (hb : f.bounded n) : ∀ c ∈ cal
     simp only [callsIn, List.mem_cons, List.mem_nil_iff, or_false] at m
     subst m
     exact hb.1
+  | number a =>
+    intro c m
+    simp only [callsIn, List.mem_cons, List.mem_nil_iff, or_false] at m
+    subst m
+    exact hb
   | neq _ | definedNat _ _ => intro c m; cases m
 
 theorem callsOf_bounded {n : Nat} {facts : List SFact} {goal : SFact} (hf : ∀ f ∈ facts, f.bounded n) (hg : goal.bounded n) :
@@ -5123,6 +5148,11 @@ theorem callsIn_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : SFact} (h
     simp only [callsIn, List.mem_cons, List.mem_nil_iff, or_false] at m
     subst m
     exact hv
+  | number a =>
+    intro c m
+    simp only [callsIn, List.mem_cons, List.mem_nil_iff, or_false] at m
+    subst m
+    exact hv
   | neq _ | definedNat _ _ => intro c m; cases m
 
 theorem SFact.holds_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : SFact} (h : f.holds ctx s0 ρ) :
@@ -5130,7 +5160,7 @@ theorem SFact.holds_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : SFact
   cases f with
   | same _ _ => exact ⟨h.1, h.2.1⟩
   | neq _ => trivial
-  | value _ _ | definedNat _ _ => exact h.1
+  | value _ _ | definedNat _ _ | number _ => exact h.1
 
 theorem callsOf_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List SFact} {goal : SFact}
     (hf : ∀ f ∈ facts, f.holds ctx s0 ρ) (hgv : goal.valid ctx s0 ρ) :
@@ -5153,7 +5183,7 @@ theorem carry_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
     goal.holds ctx s0 ρ := by
   unfold carry at h
   cases goal with
-  | same _ _ | neq _ | definedNat _ _ => simp only at h; exact (refuse_ok h).elim
+  | same _ _ | neq _ | definedNat _ _ | number _ => simp only at h; exact (refuse_ok h).elim
   | value c v =>
     cases hv : (heldValues s.spec)[k]? with
     | none => simp only [hv] at h; exact (refuse_ok h).elim

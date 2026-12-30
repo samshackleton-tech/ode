@@ -359,6 +359,7 @@ inductive SFact where
   | value (c : SCall) (v : Row)             -- the use has this value
   | neq (r : Row)                           -- this linear expression is not zero (`ev ρ r ≠ 0`)
   | definedNat (c : SCall) (hi : Option Nat) -- `c` evaluates to a Nat (and `< n` when `hi = some n`)
+  | number (c : SCall)                      -- the use has a value, a number
   deriving DecidableEq, Inhabited
 
 /-- Combine two optional strict upper bounds (`some x` means `< x`). -/
@@ -1592,6 +1593,7 @@ def knownValue : List SFact → SCall → Option Row
   | .same _ _ :: more, c => knownValue more c
   | .neq _ :: more, c => knownValue more c
   | .definedNat _ _ :: more, c => knownValue more c
+  | .number _ :: more, c => knownValue more c
 
 /-- Linear lower/upper bounds added when holding a fresh non-negative symbol `v` with optional strict upper bound `hi`. -/
 def holdBds (v : Nat) : Option Nat → List Row
@@ -2476,6 +2478,7 @@ def reachStep (seen : List SCall) : SFact → List SCall
   | .value .. => seen
   | .neq _ => seen
   | .definedNat _ _ => seen
+  | .number _ => seen
 
 /-- The uses that the facts say are the same as one of `seen` (stops as soon as a pass adds none). -/
 def reach (facts : List SFact) : Nat → List SCall → List SCall
@@ -2491,6 +2494,7 @@ def heldValues : List SFact → List (SCall × Row)
   | .same _ _ :: more => heldValues more
   | .neq _ :: more => heldValues more
   | .definedNat _ _ :: more => heldValues more
+  | .number _ :: more => heldValues more
 
 /-- Check that a slice `(k2, o, l)` covers the whole region `k1` (`k1 == k2`, `o = 0`, `l = regionLength`). -/
 def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V Unit :=
@@ -2559,6 +2563,7 @@ def findMutCallInSpec (facts : List Row) (f : String) (args : List SVal) : List 
     | some m => some m
     | none => findMutCallInSpec facts f args more
   | .neq _ :: more => findMutCallInSpec facts f args more
+  | .number _ :: more => findMutCallInSpec facts f args more
 
 /-- Find an already-witnessed `.mutCall` matching `f(args)` in what is known of memory, `s.spec`, or `s.mutBytes`. -/
 def findWitnessedMutCall (s : Sym) (f : String) (args : List SVal) : Option SVal :=
@@ -4357,12 +4362,14 @@ def openCall (ctx : Ctx) (s : Sym) (c : SCall) : V Sym := do
 def holdsSpec (facts : List SFact) : SFact → Bool
   | .same a b => (reach facts (facts.length + 1) [a]).contains b
   | .value c v => (reach facts (facts.length + 1) [c]).any fun c' => facts.contains (.value c' v)
+  | .number c => (reach facts (facts.length + 1) [c]).any fun c' => (knownValue facts c').isSome || (knownDefinedNat facts c').isSome
   | .neq _ => false
   | .definedNat _ _ => false
 
 def callsIn : SFact → List SCall
   | .same a b => [a, b]
   | .value c _ => [c]
+  | .number c => [c]
   | .neq _ => []
   | .definedNat _ _ => []
 
@@ -4485,31 +4492,35 @@ def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V 
 
 def MAX_DISJ_BRANCHES : Nat := 8
 
-/-- Show what an atomic assertion says of `s`. -/
-def establishAtom (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
+/-- What is to be shown for the facts of an assertion: of two uses that a contract promises to be equal, also that they have a value. -/
+def asked (promised : Bool) (facts : List SFact) : List SFact :=
+  if promised then facts ++ facts.filterMap fun | .same a _ => some (.number a) | _ => none else facts
+
+/-- Show what an atomic assertion says of `s`: one that a contract promises, or else one of a place. -/
+def establishAtom (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
   let (rows, facts, s) ← assertion ctx env s e
   each (entail s.facts) rows
-  fold (specGoal ctx SPEC_FUEL) s facts
+  fold (specGoal ctx SPEC_FUEL) s (asked promised facts)
 
 def ESTABLISH_SPLIT_DEPTH : Nat := 4
 
 /-- Show what an assertion (`Atom`, `&&`, `||`) says of `s`.
 For `||`, consumes `t left`, `t right`, or (while `fuel > 0`) `t split` + `k ROW`
 which proves the disjunction separately under `ROW ≥ 0` and `-1 - ROW ≥ 0`. -/
-def establishCore (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
+def establishCore (promised : Bool) (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
   match e with
   | .bin op a b =>
     if op == "&&" then do
-      let s1 ← establishCore fuel ctx env s a
-      establishCore fuel ctx env s1 b
+      let s1 ← establishCore promised fuel ctx env s a
+      establishCore promised fuel ctx env s1 b
     else if op == "||" then fun items =>
       match pop items with
       | .error msg => .error msg
       | .ok (some (.tag nm k), items1) =>
         if k == 0 && nm == "left" then
-          establishCore fuel ctx env s a items1
+          establishCore promised fuel ctx env s a items1
         else if k == 0 && nm == "right" then
-          establishCore fuel ctx env s b items1
+          establishCore promised fuel ctx env s b items1
         else if nm == "split" then
           match fuel with
           | 0 => .error "disjunctive split depth limit exceeded"
@@ -4518,9 +4529,9 @@ def establishCore (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sy
             | some (.know r) =>
               if r.coeff.length ≤ s.nvars then
                 let items2 := { items1 with next := items1.next + 1 }
-                match establishCore fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) items2 with
+                match establishCore promised fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) items2 with
                 | .ok (_, items3) =>
-                  match establishCore fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) items3 with
+                  match establishCore promised fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) items3 with
                   | .ok (_, items4) => .ok (s, items4)
                   | .error msg => .error msg
                 | .error msg => .error msg
@@ -4530,13 +4541,13 @@ def establishCore (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sy
           .error "expected `left`, `right`, or `split` for a disjunctive assertion"
       | .ok (some _, _) => .error "expected `left`, `right`, or `split` for a disjunctive assertion"
       | .ok (none, _) => .error "need disj\n"
-    else establishAtom ctx env s (.bin op a b)
-  | e => establishAtom ctx env s e
+    else establishAtom promised ctx env s (.bin op a b)
+  | e => establishAtom promised ctx env s e
 termination_by (fuel, sizeOf e)
 
 /-- Show what an assertion says of `s` (allowing up to `ESTABLISH_SPLIT_DEPTH` linear splits at `||`). -/
-def establish (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
-  establishCore ESTABLISH_SPLIT_DEPTH ctx env s e
+def establish (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
+  establishCore promised ESTABLISH_SPLIT_DEPTH ctx env s e
 
 /-- Take what an atomic assertion says as known, of the state `s`. -/
 def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
@@ -6058,7 +6069,7 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
       let _ ← specGoal ctx SPEC_FUEL s (.value c (s.reg rr))
       pure ()
     | _ => refuse "a function returns a number"
-  let _ ← fold (establish ctx (retPostEnv ctx.contract s)) s ctx.contract.postFacts
+  let _ ← fold (establish true ctx (retPostEnv ctx.contract s)) s ctx.contract.postFacts
   pure ()
 
 def RETURN_DEPTH : Nat := 8
@@ -7952,7 +7963,7 @@ def writtenMatches (first s : Sym) : Bool := (fallen s.facts s.mem first.mem).is
 
 /-- What the place says is so of this state. -/
 def placeShown (ctx : Ctx) (p : Place) (s : Sym) : V Sym := do
-  let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
+  let s1 ← fold (establish false ctx (placeEnv ctx p s)) s p.facts
   fold (arrayShown ctx p (placeEnv ctx p s)) s1 p.arrays
 
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
@@ -8245,7 +8256,7 @@ def runCheck (ctx : Ctx) (s : Sym) (c : Check) : V Unit :=
   if !(c.names.all fun nr => nr.2 < ctx.nreg) || !frameVarsPresent c.frameVars s then
     refuse s!"at the check {c.pc} a register or stack slot is out of range"
   else do
-    let _ ← fold (establish ctx (checkEnv ctx c s)) s c.facts
+    let _ ← fold (establish false ctx (checkEnv ctx c s)) s c.facts
     pure ()
 
 /-- Verify all non-generalizing `check` blocks attached to `pc`. -/

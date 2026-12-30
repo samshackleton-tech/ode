@@ -32,6 +32,7 @@ inductive PlaceCont where
   | arriveLoop (p : Place) (d : Row)
   | genLoop (fuel : Nat) (seen : List Seen) (p : Place) (origNext : Sym)
   | checkDone
+  | promisesDone
 
 /-- One pure continuation frame of the incremental verifier driver. -/
 inductive StepTask where
@@ -78,13 +79,14 @@ def contPhase : PlaceCont → String
   | .genJoin .. => "join-entry"
   | .arriveJoin .. => "join-merge"
   | .checkDone => "check"
+  | .promisesDone => "promise"
 
 /-- Finish a place check after all `p.facts` have been established: check lanes/cells, then go through what the
 place says is written. -/
 def stepFinishPlace (ctx : Ctx) (st : DriverState) (p : Place) (s : Sym) (cont : PlaceCont)
     (tail : List StepTask) : StepOut :=
   match cont with
-  | .checkDone => .next { st with stack := tail }
+  | .checkDone | .promisesDone => .next { st with stack := tail }
   | _ =>
   .next { st with stack := .written p s p.arrays cont :: tail }
 
@@ -352,6 +354,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                 let s := next.1
                 .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genLoop fuel seen p s) :: tail }
     | .placeFacts p env s rem cont =>
+      let promised := match cont with | .promisesDone => true | _ => false
+      let branchDone : PlaceCont := if promised then .promisesDone else .checkDone
       match rem with
       | [] => .next { st with stack := .finishPlace p s cont :: tail }
       | (e, splitDepth) :: rest =>
@@ -376,8 +380,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                     let it2 := { it1 with next := it1.next + 1 }
                     .next { st with
                       next := it2.next
-                      stack := .placeFacts p env { s with facts := r :: s.facts } [(e, depth)] .checkDone
-                               :: .placeFacts p env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } [(e, depth)] .checkDone
+                      stack := .placeFacts p env { s with facts := r :: s.facts } [(e, depth)] branchDone
+                               :: .placeFacts p env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } [(e, depth)] branchDone
                                :: .placeFacts p env s rest cont
                                :: tail }
                   else .err "split row references an unknown variable"
@@ -390,7 +394,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           let stepA : V (List SFact × Sym) := do
             let (rows, facts, s1) ← assertion ctx env s e
             each (entail s1.facts) rows
-            pure (facts, s1)
+            pure (asked promised facts, s1)
           match stepA it with
           | .error msg => .err msg
           | .ok ((facts, s1), it') =>
@@ -570,7 +574,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       let postTask : List StepTask :=
         if ctx.contract.postFacts.isEmpty then []
         else [.placeFacts { pc := pc, names := [], keep := [], facts := ctx.contract.postFacts, decreases := .num 0 }
-                (retPostEnv ctx.contract s) s (ctx.contract.postFacts.map (·, ESTABLISH_SPLIT_DEPTH)) .checkDone]
+                (retPostEnv ctx.contract s) s (ctx.contract.postFacts.map (·, ESTABLISH_SPLIT_DEPTH)) .promisesDone]
       match fin it with
       | .error msg => .err msg
       | .ok (none, it') =>
@@ -589,7 +593,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
     | .written p s [] cont =>
       match cont with
       | .arriveJoin _ => .next { st with next := it.next, stack := tail }
-      | .checkDone => .next { st with next := it.next, stack := tail }
+      | .checkDone | .promisesDone => .next { st with next := it.next, stack := tail }
       | .genJoin fuel base seen jstack p' first =>
         match assumeAtHead ctx "join place" p' (first.general ctx.nreg p') it with
         | .error (msg, kind) => .err msg (some s!"join-entry {kind} pc={p'.pc}")

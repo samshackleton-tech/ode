@@ -408,6 +408,62 @@ extern "C" fn check_hdr(src: []vartime u8) -> vartime u64 in 0..257
             self.assertIn("acc := acc + 1", diag)
             self.assertIn("line 16", diag)
 
+    def test_13_a_promised_equality_has_a_value(self):
+        """`f(x) == g(x)` is shown only where both have a value; that neither has one is no promise kept."""
+        def source(defs, says, param="u64"):
+            return f"""{defs}
+extern "C" fn a(x: {param}) -> u64
+    ensures result == 0
+    ensures {says}
+    stack(0)
+{{
+    return 0
+}}
+"""
+        minus, plus, thing = ("spec fn f(x: nat) -> nat { %s }" % e for e in ("5 - x", "5 + x", "[1, 2, 3][x]"))
+        refused = {
+            "the same use": source(minus, "f(x) == f(x)"),
+            "two definitions": source(minus + "\nspec fn g(x: nat) -> nat { 5 - x }", "f(x) == g(x)"),
+            "past the end": source(thing, "f(x) == f(x)"),
+            "beside what is so": source(minus, "x == x && f(x) == f(x)"),
+            "or what is not": source(minus, "x < x || f(x) == f(x)"),
+        }
+        shown = {
+            "a value for every x": source(plus, "f(x) == f(x)"),
+            "a value for each x that is allowed": source(minus, "f(x) == f(x)", "u64 in 0..6"),
+            "two definitions": source(plus + "\nspec fn g(x: nat) -> nat { f(x) }", "f(x) == g(x)"),
+            "or what is so": source(minus, "x == x || f(x) == f(x)"),
+            "a value that a loop worked out": """
+spec fn sum(n: nat) -> nat decreases n { if n == 0 { 0 } else { sum(n - 1) + 1 } }
+extern "C" fn a(n: vartime u64 in 0..100) -> vartime u64
+    ensures result <= 100
+    ensures sum(n) == sum(n)
+    stack(0)
+{
+    var s: vartime u64 := 0
+    for i in 0..n
+        invariant s == sum(i), s <= i
+    {
+        s := s + 1
+    }
+    return s
+}
+""",
+        }
+        for arch in TARGETS:
+            for name, src in refused.items():
+                with self.subTest(refused=name, arch=arch), self.assertRaises(ode_audit.PackProofError):
+                    _pack(src, arch)
+            for name, src in shown.items():
+                with self.subTest(shown=name, arch=arch):
+                    self.assertEqual(_pack(src, arch)["verdict"], "shown")
+        # Each verifier by itself, of a proof that says no more than that the two uses are the same one.
+        code = "fn a\nmachine x86-64\narg x number\nreturns (num 0)\npostfact (bin == (call f (name x)) (call f (name x)))\nstack 0\ni 0 5 .mov 32 (.reg .rax) (.imm 0)\ni 5 6 .ret\n"
+        for sign, proof, want in (("-", "for a\n", 1), ("-", "for a\nt open 0\n", 1), ("+", "for a\n", 1), ("+", "for a\nt open 0\n", 0)):
+            for r in _run_both_raw(code + f"def f x = (bin {sign} (num 5) (name x))\n", proof):
+                with self.subTest(sign=sign, proof=proof):
+                    self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

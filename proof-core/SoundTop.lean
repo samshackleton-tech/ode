@@ -939,7 +939,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
   obtain ⟨_, rB, hrb, h⟩ := V.bind_ok h
   obtain ⟨_, rO, hob, h⟩ := V.bind_ok h
   have hret_and_pf : (∀ e, ctx.contract.returns = some e → Value ctx.defs (ctx.contract.env s0) e (.int (st'.reg ctx.contract.retReg))) ∧
-      (∃ sPF itPF rPF, fold (establish ctx (retPostEnv ctx.contract sE)) sE ctx.contract.postFacts itPF = .ok (sPF, rPF)) := by
+      (∃ sPF itPF rPF, fold (establish true ctx (retPostEnv ctx.contract sE)) sE ctx.contract.postFacts itPF = .ok (sPF, rPF)) := by
     cases hret_opt : ctx.contract.returns with
     | none =>
       simp only [hret_opt] at h
@@ -2016,7 +2016,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           obtain ⟨g, mg, ρ'', c_pf⟩ := supposeMany_sound E (callPostEnv c s1 s') c.postFacts hsup
             (List.mem_singleton_self s') c'.holds c'.wf
             (callPostEnv_bounded c0.wf c'.wf c'.mono F.regs) (callPostEnv_valid c s1 s')
-            (fun e me => by rw [hpe]; exact hpost_m.2.2.2.2.2.2.2.2.2.2 e me)
+            (fun e me => by rw [hpe]; exact (hpost_m.2.2.2.2.2.2.2.2.2.2 e me).says)
           obtain ⟨g0m, mg0m, hg_shape⟩ := supposeMany_shape c.postFacts hsup mg
           have hg_shape' : g.shape = s'.shape := by rw [hg_shape, List.mem_singleton.mp mg0m]
           have c0' : Carried ctx s0 ρ s ρ'' g s2m :=
@@ -4392,8 +4392,8 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
         (List.mem_singleton_self s') ca'.holds cb'.holds ca'.wf
         (callPostEnv_bounded c0a.wf ca'.wf ca'.mono Fa.regs)
         (callPostEnv_valid c sk s') (callPostEnv_valid c sk s')
-        (fun e me => by rw [hpea]; exact (post_fields hpost2a rfl rfl rfl rfl).2.2.2.2.2.2.2.2.2.2 e me)
-        (fun e me => by rw [hpeb]; exact (post_fields hpost2b rfl rfl rfl rfl).2.2.2.2.2.2.2.2.2.2 e me)
+        (fun e me => by rw [hpea]; exact ((post_fields hpost2a rfl rfl rfl rfl).2.2.2.2.2.2.2.2.2.2 e me).says)
+        (fun e me => by rw [hpeb]; exact ((post_fields hpost2b rfl rfl rfl rfl).2.2.2.2.2.2.2.2.2.2 e me).says)
         hpfclean
         (fun x hx => by
           rw [hpea, hpeb]
@@ -5279,7 +5279,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         obtain ⟨g, mg, ρ'', c_pf⟩ := supposeMany_sound E (callPostEnv c sk s') c.postFacts hsup
           (List.mem_singleton_self s') c'.holds c'.wf
           (callPostEnv_bounded c0.wf c'.wf c'.mono F.regs) (callPostEnv_valid c sk s')
-          (fun e me => by rw [hpe]; exact hpost_m.2.2.2.2.2.2.2.2.2.2 e me)
+          (fun e me => by rw [hpe]; exact (hpost_m.2.2.2.2.2.2.2.2.2.2 e me).says)
         obtain ⟨g0m, mg0m, hg_shape⟩ := supposeMany_shape c.postFacts hsup mg
         have hg_shape' : g.shape = s'.shape := by rw [hg_shape, List.mem_singleton.mp mg0m]
         have c0' : Carried ctx s0 ρ s ρ'' g s2m :=

@@ -872,7 +872,7 @@ private theorem keptVecOf_mem {kv : List Nat} {m : Nat} {vec : List (Nat × List
 
 /-- What a place says is so of a state of the machine there. -/
 structure PlaceSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop where
-  facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
+  facts : ∀ e ∈ pl.facts, LineSays ctx.defs (placeVals ctx pl s0 st) e
   arrays : ∀ c ∈ pl.arrays, ArraySays ctx pl s0 st c
 
 /-- What a place says, where it is shown, is so. -/

@@ -227,7 +227,7 @@ fn check_return_body(
     if !ctx.fn_decl.post_facts.is_empty() {
         let penv = ret_post_env(ctx, st_r);
         for pf in &ctx.fn_decl.post_facts {
-            check_fact(ctx, pf, &penv, st_r, stream)?;
+            check_fact(ctx, pf, &penv, st_r, stream, true)?;
         }
     }
     Ok(())
@@ -393,7 +393,7 @@ fn explore(
                 let mut chk_st = st.clone();
                 let cenv = env_of(ctx, &chk.names, &chk.frame_vars, &chk_st, pc, "check")?;
                 for fct in &chk.facts {
-                    check_fact(ctx, fct, &cenv, &mut chk_st, stream)?;
+                    check_fact(ctx, fct, &cenv, &mut chk_st, stream, false)?;
                 }
             }
         }

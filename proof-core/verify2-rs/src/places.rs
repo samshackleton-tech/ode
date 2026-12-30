@@ -197,7 +197,7 @@ fn suppose_words(
 fn place_shown(ctx: &FnCtx<'_>, pl: &Place, st: &mut SymState, stream: &mut ProofStream<'_>, kind: &str) -> Result<HashMap<String, SpecVal>, String> {
     let env = place_env(ctx, pl, st, kind)?;
     for fact in &pl.facts {
-        check_fact(ctx, fact, &env, st, stream)?;
+        check_fact(ctx, fact, &env, st, stream, false)?;
     }
     pl.arrays.iter().try_for_each(|said| said.shown(ctx, pl.pc, &env, st, stream))?;
     Ok(env)

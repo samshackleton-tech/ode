@@ -192,6 +192,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
   let goalLine := match goal with
     | .value c _ => s!"m goal value {c.f} {idxOf c}\n"
     | .same a b => s!"m goal same {a.f} {idxOf a} {b.f} {idxOf b}\n"
+    | .number c => s!"m goal number {c.f} {idxOf c}\n"
     | .neq _ => ""
     | .definedNat _ _ => ""
   let callLines := calls.zipIdx.map fun (c, idx) =>

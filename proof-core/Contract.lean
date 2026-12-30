@@ -609,13 +609,13 @@ theorem EnsureW.holds_whole {e : EnsureW} (hp : e.part = none) {c : Contract} {d
   simp only [EnsureW.holds, EnsureW.first, EnsureW.size, hp, Nat.zero_add, Nat.add_zero, Nat.le_refl, true_and]
 
 /-- What an assertion (`fact …` or `postfact …`) says under concrete values `env`:
-conjunction `&&`, disjunction `||`, equality `==` (same value, or neither has one),
+conjunction `&&`, disjunction `||`, equality `==` (both have a value, and it is the same),
 or another comparison (`<=`, `<`, `>=`, `>`) between two numbers. -/
 def Asserts (defs : List Def) (env : List (String × Val)) : SExpr → Prop
   | .bin op a b =>
     if op == "&&" then Asserts defs env a ∧ Asserts defs env b
     else if op == "||" then Asserts defs env a ∨ Asserts defs env b
-    else if op == "==" then ∀ v, Value defs env a v ↔ Value defs env b v
+    else if op == "==" then ∃ v, Value defs env a v ∧ Value defs env b v
     else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
   | _ => False
 
