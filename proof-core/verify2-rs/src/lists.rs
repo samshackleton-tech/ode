@@ -412,7 +412,7 @@ fn gives_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, f: &str) -> bool {
 }
 
 /// The head of an expression, and what comes after it.
-fn parts(e: &SExpr) -> (&str, &[SExpr]) {
+pub(crate) fn parts(e: &SExpr) -> (&str, &[SExpr]) {
     match e.as_list() {
         Some([head, rest @ ..]) => (head.as_atom().unwrap_or(""), rest),
         _ => ("", &[]),

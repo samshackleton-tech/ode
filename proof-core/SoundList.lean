@@ -2361,6 +2361,54 @@ theorem mutEq_shape {ctx : Ctx} {s s' : Sym} {mv1 mv2 : SVal} {items rest : Item
           exact ((ih hrest).trans (readByte_shape (opener_shape DEEP) e2)).trans (readByte_shape (opener_shape DEEP) e1)
       exact hfold _ h
 
+theorem opened_shape {ctx : Ctx} {n : Nat} {s s' : Sym} {whole v : SVal} {e : SExpr} {items rest : Items}
+    (h : opened ctx n s whole e items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
+  cases whole with
+  | mutCall len f vs =>
+    simp only [opened] at h
+    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    | some d =>
+      simp only [hq] at h
+      obtain ⟨⟨r, s1⟩, _, h1, h⟩ := V.bind_ok h
+      cases r <;> (cases V.pure_ok h; exact evalMut_shape (.place true) MUT_FUEL h1)
+    | none => simp only [hq] at h; cases V.pure_ok h; rfl
+  | _ => cases V.pure_ok h; rfl
+
+/-- The array is the same bytes, whichever way it is said. -/
+theorem opened_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {n : Nat} {s s' : Sym} {whole v : SVal} {e : SExpr} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : opened ctx n s whole e items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : whole.bounded s.nvars) (hv : whole.valid ctx s0 ρ) (hl : mutValLen ctx whole = some n) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ v.bounded s'.nvars ∧ v.valid ctx s0 ρ' ∧ mutValLen ctx v = some n ∧ semv ctx s0 ρ' v = semv ctx s0 ρ whole := by
+  have same : ∀ {items : Items}, (pure (whole, s) : V (SVal × Sym)) items = .ok ((v, s'), rest) →
+      ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ v.bounded s'.nvars ∧ v.valid ctx s0 ρ' ∧ mutValLen ctx v = some n ∧ semv ctx s0 ρ' v = semv ctx s0 ρ whole := fun h => by
+    cases V.pure_ok h; exact ⟨ρ, Carried.here H wf, hb, hv, hl, rfl⟩
+  cases whole with
+  | mutCall len f vs =>
+    simp only [opened] at h
+    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    | some d =>
+      simp only [hq] at h
+      have hd : findDef ctx.defs f = some d := (Option.filter_eq_some_iff.mp hq).1
+      have hv' := hv
+      simp only [SVal.valid, hd] at hv'
+      obtain ⟨va, plen, bs, hbl, hbs, body⟩ := hv'
+      have sv : semv ctx s0 ρ (.mutCall len f vs) = .bytes bs := by simp only [semv, mutCallBytes_eq hd body]
+      have hln : len = n := by simpa only [mutValLen, Option.some.injEq] using hl
+      have hbz := EnvB.zip d.params vs (SVal.boundedList_iff.mp hb)
+      have body' : Value ctx.defs (semEnv ctx s0 ρ (d.params.zip vs)) d.body (.bytes bs) := by rw [semEnv_zip, ← semvList_eq]; exact body
+      obtain ⟨⟨r, s1⟩, _, h1, h⟩ := V.bind_ok h
+      obtain ⟨ρ1, c1, is⟩ := evalMut_sound E (.place true) MUT_FUEL h1 H wf hbz (EnvV.zip d.params vs (SVal.validList_iff.mp va)) (fun _ => ⟨bs, by omega, hbs, body'⟩)
+      cases r with
+      | inl w =>
+        cases V.pure_ok h
+        obtain ⟨b, v, l, val⟩ := is
+        rw [← semEnv_agree hbz c1.agree] at val
+        exact ⟨ρ1, c1, b, v, l, by rw [sv]; exact Value.unique val body'⟩
+      | inr _ =>
+        cases V.pure_ok h
+        exact ⟨ρ1, c1, SVal.bounded_mono c1.mono hb, (SVal.valid_agree hb c1.agree).mp hv, hl, (semv_agree hb c1.agree).symm⟩
+    | none => simp only [hq] at h; exact same h
+  | _ => exact same h
+
 theorem sameAt_shape {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {a : Area} {o : Int} {n : Nat} {e : SExpr}
     {res : Option (Bool × Option (List (String × SVal) × SExpr))} {items rest : Items}
     (h : sameAt ctx env s a o n e items = .ok ((res, s'), rest)) : s'.shape = s.shape := by
@@ -2369,16 +2417,18 @@ theorem sameAt_shape {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {a :
   | none => simp only [hba] at h; cases V.pure_ok h; rfl
   | some base =>
     simp only [hba] at h
+    obtain ⟨⟨_, s0⟩, _, e0, h⟩ := V.bind_ok h
     obtain ⟨⟨r, s1⟩, _, e1, h⟩ := V.bind_ok h
+    have to1 := (evalMut_shape _ MUT_FUEL e1).trans (opened_shape e0)
     cases r with
-    | inr _ => cases V.pure_ok h; exact evalMut_shape _ MUT_FUEL e1
+    | inr _ => cases V.pure_ok h; exact to1
     | inl _ =>
       cases hva : valueAtBytes ctx s1 a (Lin.const o) n false s1.mem with
-      | none => simp only [hva] at h; cases V.pure_ok h; exact evalMut_shape _ MUT_FUEL e1
+      | none => simp only [hva] at h; cases V.pure_ok h; exact to1
       | some triple =>
         simp only [hva] at h
         obtain ⟨_, _, h2, h⟩ := V.bind_ok h; cases V.pure_ok h
-        exact ((mutEq_shape h2).trans (valueAtBytes_shape hva)).trans (evalMut_shape _ MUT_FUEL e1)
+        exact ((mutEq_shape h2).trans (valueAtBytes_shape hva)).trans to1
 
 /-- Where the value that some bytes are known to be is shown to be that of an expression, they are its bytes; and where nothing of them may be kept out of the
 trace, none has a mark. Or the expression is a list in the end, and nothing is shown yet. -/
@@ -2396,9 +2446,12 @@ theorem sameAt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   | some base =>
     simp only [hba] at h
     obtain ⟨hvB, hbB, hmlB⟩ := baseAt_sound H.facts hba H.pieces.good wf.pieces
-    obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbB hvB hmlB
+    obtain ⟨⟨open_, s0'⟩, _, e0, h⟩ := V.bind_ok h
+    obtain ⟨ρ0, c0, hbO, hvO, hmlO, semO⟩ := opened_sound E e0 H wf hbB hvB hmlB
+    obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbO hvO hmlO
     obtain ⟨⟨r, s1⟩, _, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, is⟩ := evalMut_sound E (.spec _) MUT_FUEL e1 H wf hb hv ⟨habB, habV, habL⟩
+    obtain ⟨ρ1, c1', is⟩ := evalMut_sound E (.spec _) MUT_FUEL e1 c0.holds c0.wf (hb.mono c0.mono) (hv.agree hb c0.agree) ⟨habB, habV, habL⟩
+    have c1 := c0.then c1'
     cases r with
     | inr l =>
       obtain ⟨names, x⟩ := l
@@ -2417,8 +2470,18 @@ theorem sameAt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         obtain ⟨bsSpec, _, _, hsemSpec⟩ := SVal.mut_bytes hmlSpec hvSpec
         obtain ⟨ρ2, c2, hvAct, hbAct, hmlAct, bsAct, hsemAct, hlenAct, gAct⟩ :=
           valueAtBytes_sound hva c1.holds c1.wf (bounded_const _ _) c1.holds.pieces.good c1.wf.pieces
-        obtain ⟨ρ3, c3, same⟩ := mutEq_sound E h2 c2.holds c2.wf hbAct (SVal.bounded_mono c2.mono hbSpec) hvAct
-          ((SVal.valid_agree hbSpec c2.agree).mp hvSpec) hmlAct hsemAct hlenAct (by rw [← semv_agree hbSpec c2.agree, hsemSpec])
+        -- the array as it was opened is the same bytes
+        have c12 := c1'.then c2
+        have act : ∀ v, v = (if held = base then open_ else held) → v.bounded s2.nvars ∧ v.valid ctx s0 ρ2 ∧ mutValLen ctx v = some n ∧ semv ctx s0 ρ2 v = .bytes bsAct := fun v ev => by
+          split at ev
+          next eq =>
+            subst ev eq
+            exact ⟨SVal.bounded_mono c12.mono hbO, (SVal.valid_agree hbO c12.agree).mp hvO, hmlO, by
+              rw [← semv_agree hbO c12.agree, semO, semv_agree hbB (c0.then c12).agree]; exact hsemAct⟩
+          · subst ev; exact ⟨hbAct, hvAct, hmlAct, hsemAct⟩
+        obtain ⟨hbA, hvA, hmlA, hsemA⟩ := act _ rfl
+        obtain ⟨ρ3, c3, same⟩ := mutEq_sound E h2 c2.holds c2.wf hbA (SVal.bounded_mono c2.mono hbSpec) hvA
+          ((SVal.valid_agree hbSpec c2.agree).mp hvSpec) hmlA hsemA hlenAct (by rw [← semv_agree hbSpec c2.agree, hsemSpec])
         have hmemAct : ∀ k : Nat, k < n → bsAct[k]? = some (st.mem (a.addr ctx s0 (o + k))).val := fun k hk => by
           obtain ⟨p', e', ne', _, gp'⟩ := gAct k hk
           have hm : s2.mem = s1.mem := (valueAtBytes_mt hva).1
@@ -2434,7 +2497,7 @@ theorem sameAt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
           have := hmemAct k (hlenAct ▸ hk1); rw [List.getElem?_eq_getElem hk1] at this; injection this
         refine ⟨ρ3, (c1.then c2).then c3, by rw [← inMem, same, ← hsemSpec, semEnv_agree hb c1.agree]; exact hval, fun Mm q k hk => ?_⟩
         obtain ⟨p', e', _, q', _⟩ := gAct k hk
-        have hsh : s2.shape = s.shape := (valueAtBytes_shape hva).trans (evalMut_shape _ MUT_FUEL e1)
+        have hsh : s2.shape = s.shape := ((valueAtBytes_shape hva).trans (evalMut_shape _ MUT_FUEL e1)).trans (opened_shape e0)
         have Mm2 := MemMarksOk.carry hsh wf (c1.then c2).agree Mm
         have hm2 : s2.mem = s1.mem := (valueAtBytes_mt hva).1
         rw [ev_const] at e'; exact Mm2 _ _ p' (hm2 ▸ e') (q' q)

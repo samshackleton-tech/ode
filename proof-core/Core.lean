@@ -5235,16 +5235,47 @@ def valueAtBytes (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bo
         some (v, p.quiet && q, s)
       | _, _ => none
 
+/-- Is it, by its text, an array with some places replaced? -/
+def SExpr.isReplaced : SExpr → Bool
+  | .withx _ _ => true
+  | .letx _ _ rest => rest.isReplaced
+  | _ => false
+
+/-- Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? -/
+def comesTo (ctx : Ctx) (f : String) : Nat → SExpr → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    let rec go : SExpr → Bool
+      | .letx _ _ rest => go rest
+      | .ifx _ a b => go a || go b
+      | .call g _ => g == f || (!native g && (findDef ctx.defs g).any fun d => comesTo ctx f fuel d.body)
+      | _ => false
+    go e
+
+/-- An array that is known as what a definition gives, to be compared with `e`: where the definition replaces some places of an array and `e` does not come
+to it, it is that array with these places replaced. -/
+def opened (ctx : Ctx) (n : Nat) (s : Sym) (whole : SVal) (e : SExpr) : V (SVal × Sym) :=
+  match whole with
+  | .mutCall _ f vs =>
+    match (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    | some d => do
+      match ← evalMut ctx n (.place true) MUT_FUEL (d.params.zip vs) s d.body with
+      | (.inl v, s) => pure (v, s)
+      | (.inr _, s) => pure (whole, s)
+    | none => pure (whole, s)
+  | _ => pure (whole, s)
+
 /-- What an array holds at `a` from `o` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing, without splitting stored numbers into bytes. -/
 def sameAt (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (a : Area) (o : Int) (n : Nat) (e : SExpr) : V (Option (Bool × Option (List (String × SVal) × SExpr)) × Sym) :=
   match baseAt ctx s a (Lin.const o) n false s.mem with
   | none => pure (none, s)
-  | some base => do
+  | some whole => do
+    let (base, s) ← opened ctx n s whole e
     match ← evalMut ctx n (.spec (peelPuts base).1) MUT_FUEL env s e with
     | (.inr l, s) => pure (some (true, some l), s)
     | (.inl w, s) =>
       match valueAtBytes ctx s a (Lin.const o) n false s.mem with
-      | some (v, known, s) => do pure (some (known, none), ← mutEq ctx s v w)
+      | some (v, known, s) => do pure (some (known, none), ← mutEq ctx s (if v = whole then base else v) w)
       | none => pure (none, s)
 
 /-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is one value, and is compared at once

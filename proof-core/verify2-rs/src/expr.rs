@@ -3802,19 +3802,55 @@ fn mut_eq(
     Ok(())
 }
 
+/// Is it, by its text, an array with some places replaced? (`Core.SExpr.isReplaced`)
+fn is_replaced(e: &SExpr) -> bool {
+    match crate::lists::parts(e) {
+        ("with", _) => true,
+        ("let", [_, _, rest]) => is_replaced(rest),
+        _ => false,
+    }
+}
+
+/// Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? (`Core.comesTo`)
+fn comes_to(ctx: &FnCtx<'_>, f: &str, fuel: usize, e: &SExpr) -> bool {
+    fuel > 0
+        && match crate::lists::parts(e) {
+            ("let", [_, _, rest]) => comes_to(ctx, f, fuel, rest),
+            ("ifx", [_, a, b]) => comes_to(ctx, f, fuel, a) || comes_to(ctx, f, fuel, b),
+            ("call", [g, ..]) => {
+                let g = g.as_atom().unwrap_or("");
+                g == f || !is_native(g) && ctx.defs.get(g).is_some_and(|d| comes_to(ctx, f, fuel - 1, &d.body))
+            }
+            _ => false,
+        }
+}
+
+/// An array that is known as what a definition gives, to be compared with `e`: where the definition replaces some places of an array and `e` does not come to
+/// it, it is that array with these places replaced. (`Core.opened`)
+fn opened(ctx: &FnCtx<'_>, n: usize, st: &mut SymState, whole: &SpecVal, e: &SExpr, stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
+    let SpecVal::MutCall(_, f, vs) = whole else { return Ok(whole.clone()) };
+    let Some(d) = ctx.defs.get(f).filter(|d| is_replaced(&d.body) && !comes_to(ctx, f, DEEP, e)) else { return Ok(whole.clone()) };
+    let env: HashMap<String, SpecVal> = d.params.iter().cloned().zip(vs.iter().cloned()).collect();
+    match eval_mut(ctx, n, MutMode::Place(true), 200, &env, st, &d.body, stream)? {
+        Followed::Value(v) => Ok(v),
+        Followed::List(_) => Ok(whole.clone()),
+    }
+}
+
 /// What an array holds at `area` from `start` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing,
 /// without splitting stored numbers into bytes. (`Core.sameAt`)
 pub fn same_at<'e>(
     ctx: &'e FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, area: Area, start: &Int, n: usize, e: &'e SExpr, stream: &mut ProofStream<'_>,
 ) -> Result<Option<(bool, Option<NamedList<'e>>)>, String> {
     let lo = r_const(start.clone());
-    let Some(base) = base_at(ctx, &st.facts, area, &lo, n, false, &st.mem) else {
+    let Some(whole) = base_at(ctx, &st.facts, area, &lo, n, false, &st.mem) else {
         return Ok(None);
     };
+    let base = opened(ctx, n, st, &whole, e, stream)?;
     match eval_mut(ctx, n, MutMode::Spec(&peel_puts(&base).0), 200, env, st, e, stream)? {
         Followed::List(list) => Ok(Some((true, Some(list)))),
         Followed::Value(said) => match value_at_bytes(ctx, st, area, &lo, n, false, 0) {
-            Some((held, quiet)) => mut_eq(ctx, st, &held, &said, stream).map(|()| Some((quiet, None))),
+            Some((held, quiet)) => mut_eq(ctx, st, if held == whole { &base } else { &held }, &said, stream).map(|()| Some((quiet, None))),
             None => Ok(None),
         },
     }

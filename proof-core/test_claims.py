@@ -675,6 +675,11 @@ fn inc2(out o: [2]u32, x: u32)
   o[1] := x }
 """ + "".join(f"""spec fn passed{w}(a: [4]u{w}) -> [4]u{w} {{ [a[1], a[2], a[3], a[0] ^ a[1]] }}
 spec fn passed_often{w}(a: [4]u{w}, n: nat) -> [4]u{w} decreases n {{ if n == 0 {{ a }} else {{ passed{w}(passed_often{w}(a, n - 1)) }} }}
+spec fn sevens{w}(a: [8]u{w}, n: nat) -> [8]u{w} decreases n {{ if n == 0 {{ a }} else {{ sevens{w}(a, n - 1) with [n - 1: 7] }} }}
+spec fn with_seven{w}(a: [8]u{w}, i: nat) -> [8]u{w} {{ a with [i: 7] }}
+fn put_seven{w}(mut a: [8]u{w}, i: vartime u64 in 0..8)
+    ensures a == with_seven{w}(old(a), i)
+{{ a[i] := 7 }}
 """ for w in (8, 16, 64)) + """
 spec fn two16(a: [16]u64) -> [16]u64 {
     let b0 = a[0] +% a[1]
@@ -1138,6 +1143,10 @@ MEMORY |= {  # One step again and again, in an array of words.
 MEMORY |= {  # One value that is a list in the end, where the array was changed by single stores.
     f"one step again and again, in place and without a call, of {w} bits each": (f"mut b: [4]u{w}", f"ensures b == passed_often{w}(old(b), 5)",
         f"for i in 0..5 invariant b == passed_often{w}(old(b), i) {{ let x = b[0]\n let y = b[1]\n b[0] := y\n b[1] := b[2]\n b[2] := b[3]\n b[3] := x ^ y }}", ("b[3] := x ^ y", "b[3] := x"))
+    for w in (8, 16, 64)
+} | {
+    f"one element after another put by a call, of {w} bits each": (f"mut b: [8]u{w}, n: vartime u64 in 0..9", f"ensures b == sevens{w}(old(b), n)",
+        f"for i in 0..n invariant b == sevens{w}(old(b), i) {{ put_seven{w}(b, i) }}", (f"put_seven{w}(b, i)", f"put_seven{w}(b, 0)"))
     for w in (8, 16, 64)
 } | {
     "one step again and again, without a call, in an array of its own": ("out o: [4]u8, a: [4]u8", "ensures o == passed_often8(a, 5)",
