@@ -26,6 +26,7 @@ import ode_audit
 import ode_canon
 from delivered import File
 
+SHARED = ROOT / "examples" / "blake3"                         # any example may import the Lean files of this one
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}       # those of Lean itself
 
 
@@ -37,21 +38,25 @@ def _lean(*words, path=(), program="lean"):
 
 
 def compiled(source):
-    """Compiles a Lean file and what it imports from its own folder, and gives the folders in which Lean finds these. All that a file adds goes through
-    the kernel twice: as it is compiled, and by `leanchecker`, which does not run what the file says. What is compiled is kept under the hash of all that it
-    was made from, so nothing that is found there is out of date."""
-    folder, keys = Path(source).parent, {}
+    """Compiles a Lean file and what it imports from its own folder or from `SHARED`, and gives the folders in which Lean finds these. All that a file adds
+    goes through the kernel twice: as it is compiled, and by `leanchecker`, which does not run what the file says. What is compiled is kept under the hash of
+    all that it was made from, so nothing that is found there is out of date."""
+    keys = {}
+
+    def file(name):
+        own = Path(source).parent / f"{name}.lean"
+        return own if own.exists() else SHARED / f"{name}.lean"
 
     def imported(name):
-        return re.findall(r"(?m)^import (\w+)", (folder / f"{name}.lean").read_text(encoding="utf-8"))
+        return re.findall(r"(?m)^import (\w+)", file(name).read_text(encoding="utf-8"))
 
     def key(name):
         if name not in keys:
-            text = (folder / f"{name}.lean").read_text(encoding="utf-8")
-            parts = [(CORE / "lean-toolchain").read_bytes(), text.encode(), *((folder / f).read_bytes() for f in re.findall(r'include_str "(.*?)"', text))]
+            text = file(name).read_text(encoding="utf-8")
+            parts = [name.encode(), (CORE / "lean-toolchain").read_bytes(), text.encode(), *((file(name).parent / f).read_bytes() for f in re.findall(r'include_str "(.*?)"', text))]
             for m in imported(name):
                 trace = CORE / f".lake/build/lib/lean/{m}.trace"            # of `lake`: it has a hash of the module's text and of all that it imports
-                parts.append(key(m).encode() if (folder / f"{m}.lean").exists() else json.loads(trace.read_bytes())["depHash"].encode() if trace.exists() else m.encode())
+                parts.append(key(m).encode() if file(m).exists() else json.loads(trace.read_bytes())["depHash"].encode() if trace.exists() else m.encode())
             keys[name] = hashlib.sha256(b"".join(hashlib.sha256(p).digest() for p in parts)).hexdigest()[:32]
         return keys[name]
 
@@ -64,7 +69,7 @@ def compiled(source):
             if m in jobs: jobs[m].result()
         if (kept / keys[name] / f"{name}.olean").exists(): return
         with tempfile.TemporaryDirectory(dir=kept) as tmp:
-            for program, words in (("lean", ("-R", folder, "-o", Path(tmp) / f"{name}.olean", folder / f"{name}.lean")), ("leanchecker", (name,))):
+            for program, words in (("lean", ("-R", file(name).parent, "-o", Path(tmp) / f"{name}.olean", file(name))), ("leanchecker", (name,))):
                 r = _lean(*words, path=[tmp, *path], program=program)
                 if r.returncode or "declaration uses `sorry`" in r.stdout:
                     raise RuntimeError(f"{name}.lean: {r.stdout}{r.stderr}")

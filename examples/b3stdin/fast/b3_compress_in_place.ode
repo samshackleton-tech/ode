@@ -1,0 +1,19 @@
+// The compression of one block of BLAKE3, in place, for AArch64: with the arguments of `blake3_servil_hybrid_c1`, the kernel that BLAKE3-Servil calls for it.
+use base = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"  // b3_block.ode
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+
+// `packed` has the flags in its lowest byte and the length of the block in its fourth. The other two bytes are the flags that BLAKE3-Servil gives for the
+// first and the last of several blocks; for one block they are zero. `blocks` is 1. BLAKE3-Servil gives the addresses of `cv` and `block` once more, in two
+// further registers, which this function does not read.
+extern "C" fn compress_in_place(block: [64]u8, blocks: u64, mut cv: [8]u32, t: u64, packed: u64 in 0..4294967296)
+    ensures cv == base.block_cv(old(cv), block, t, packed >> 24, packed & 255)
+    stack(0)
+{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(t, (packed >> 24) + ((packed & 255) << 32))
+    base.rounds(v0, v1, v2, v3, block.u32x4(0), block.u32x4(16), block.u32x4(32), block.u32x4(48))
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}

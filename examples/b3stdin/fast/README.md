@@ -70,14 +70,21 @@ One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. 
 
 ## What Lean says
 
-`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes `b3stdinOutput` of its input. `FastBlakeModel.lean` defines that by the text of the specification, checks it on three published vectors, and shows that hashing in pieces of 128 KiB gives the same. In `FastB3Defs.lean`, Lean makes the definitions of the two contracts from their text ([how](../../../proof-core/README.md#prove-what-a-contract-means)), and `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that they give the same.
+`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes the hash of its input that [the specification of BLAKE3 in Lean](../../blake3/) gives, in hexadecimal. The proof uses a BLAKE3 on words and trees that is shown to give the same hash, and `FastBlakeModel.lean` shows that hashing in pieces of 128 KiB does too. In `FastB3Defs.lean`, Lean makes the definitions of the two contracts from their text ([how](../../../proof-core/README.md#prove-what-a-contract-means)), and `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that they give the same.
 
-Carol relies on Lean, on the tables that say what each instruction does, and on `accord-verify-lean` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
+Carol relies on [the specification](../../blake3/Blake3Spec.lean) for what BLAKE3 is, on Lean, on the tables that say what each instruction does, and on `accord-verify-lean` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
+
+## One kernel for BLAKE3-Servil
+
+BLAKE3-Servil, a library in Rust and assembly, has proofs in Lean about the Rust code of its `hash`. They end where that code calls the assembly. On AArch64 the smallest such call compresses one block in place, and the proofs assume of it what they call `C1`: the chaining value afterwards is that of the specification's `BLAKE3_COMPRESS`, for every chaining value, block, counter, length and flags.
+
+[b3_compress_in_place.ode](b3_compress_in_place.ode) is a function with the arguments of that call. Both verifiers show that it keeps its contract, `nyyuuu6vsxfvlqxsnxkeojpicplwbm6ftgzeevxcsepasil2bina`, with a proof of 135 bytes, and that its trace depends on nothing. `CompressExec.lean` proves that every object file with this contract that `accord-verify-lean` accepts does what `C1` says, in the registers and the memory of an AArch64 processor. The two proofs meet in the same file, the specification of BLAKE3 in Lean. Between them stays the step from a call in Rust to those registers, which neither proves.
 
 ## Test
 
 ```sh
 python3 examples/b3stdin/fast/test_b3stdin_fast.py
+python3 examples/b3stdin/fast/test_compress.py
 ```
 
-The test makes both programs, asks for both theorems, and changes one definition or one limit of a contract, in 110 ways: the theorems must fit none of the changed ones. On Linux it runs them on the 35 published vectors, on inputs around the limits of the pieces, on input that comes in small pieces, and with an output that is closed.
+The first makes both programs, asks for both theorems, and changes one definition or one limit of a contract, in 110 ways: the theorems must fit none of the changed ones. On Linux it runs them on the 35 published vectors, on inputs around the limits of the pieces, on input that comes in small pieces, and with an output that is closed. The second makes the kernel, asks for its theorem and, on AArch64, runs it with 2,000 random arguments.

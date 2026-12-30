@@ -1,22 +1,16 @@
 import InLean
+import Specified
 /-!
-Independent pure-Lean 4 model of multi-chunk Merkle-tree BLAKE3-256
-(`GateBlake3.blake3_256`), beside what the 39 definitions (`f0 .. f38`) in the
-contract of `b3_slice.ode` say.
+# What the contract of `b3_slice_256` says of a hash
 
-Key theorems:
-- `vector_blake3_empty`, `vector_blake3_abc`, `vector_blake3_seq65`:
-  official BLAKE3-256 test vectors checked inside the Lean 4 kernel (`rfl`),
-  covering empty input, single-block input, and multi-block chunking.
-- `b3SliceDigest_eq_blake3`: for any buffer `buf`, offset `off`, and length `n`
-  with `off + n ≤ buf.length` and `n ≤ 1048576` (up to 1 MiB = 1,024 chunks),
-  `b3SliceDigest buf off n = blake3_256 ((buf.drop off).take n)`.
+`b3SliceDigest_eq_blake3`: for a part of a buffer that lies in it, of at most 1 MiB, `b3SliceDigest` is the BLAKE3 hash of this part as it is specified
+(`Specified.blake3`). On the way stands `blake3Tree`, the same hash on lists of bytes like those of the contract, with a tree of any depth.
 -/
 namespace GateBlake3
 
 /-! ## Bytes and words
 
-These are the definitions that `blake3_256` uses. The contract has the same: `definitions_of` below compares them. -/
+These are the definitions that `blake3Tree` uses. The contract has the same: `definitions_of` below compares them. -/
 
 /-- The word of 32 bits at `off`, its lowest byte first. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
@@ -74,7 +68,7 @@ theorem colBytes_length (st msg : List Nat) : (colBytes st msg).length = 64 := b
 theorem diagBytes_length (st msg : List Nat) : (diagBytes st msg).length = 64 := by simp [diagBytes]
 theorem initStBytes_length (cv : List Nat) (t blen fl : Nat) : (initStBytes cv t blen fl).length = 64 := by simp [initStBytes]
 theorem xorOutBytes_length (st : List Nat) : (xorOutBytes st).length = 32 := by simp [xorOutBytes]
-/-! ## Depth-free official BLAKE3-256 Merkle tree specification -/
+/-! ## A tree of any depth -/
 
 /-- Greatest power of two strictly less than `n` (for `n > 1024`, computed by doubling from `1024`). -/
 def leftSplitGo (p n : Nat) : Nat :=
@@ -82,7 +76,7 @@ def leftSplitGo (p n : Nat) : Nat :=
 termination_by n - p
 decreasing_by omega
 
-/-- Official BLAKE3 split point: for any message of length `n > 1024`, the greatest
+/-- Where BLAKE3 splits: for any message of length `n > 1024`, the greatest
     power-of-two chunk multiple strictly less than `n`. -/
 def blake3Split (n : Nat) : Nat := leftSplitGo 1024 n
 
@@ -683,7 +677,7 @@ theorem chunkBytes_eq_chunkW (cv buf : List Nat) (base off rem t isRoot : Nat) :
     exact chunkBytes_eq_chunkW _ _ _ _ _ _ _
 termination_by rem
 
-/-- Official BLAKE3-256 binary Merkle tree over a standalone byte list `msg`,
+/-- The BLAKE3 tree over a byte list `msg`,
     with chunk counter `t` and root flag `isRoot ∈ {0, 1}`. -/
 def blake3Tree (msg : List Nat) (t isRoot : Nat) : List Nat :=
   if h : msg.length ≤ 1024 then
@@ -699,9 +693,235 @@ decreasing_by
   · simp [List.length_take]; omega
   · simp [List.length_drop]; omega
 
-/-- Official BLAKE3-256 digest (32 bytes) of an arbitrary byte list `msg`. -/
-def blake3_256 (msg : List Nat) : List Nat :=
-  blake3Tree msg 0 1
+/-! ## That tree gives the hash that is specified -/
+
+section
+open Blake3Words
+
+theorem little_bytes {a b c d : Nat} (ha : a < 256) (hb : b < 256) (hc : c < 256) (hd : d < 256) :
+    (word (a + 256 * b + 65536 * c + 16777216 * d)).val = a + 256 * b + 65536 * c + 16777216 * d := by
+  simp only [word]; omega
+
+/-- The state and the block of the proof, as the gate has them. -/
+def nat (b : Block) : W16 :=
+  ⟨b.a.x.val, b.a.y.val, b.a.z.val, b.a.w.val, b.b.x.val, b.b.y.val, b.b.z.val, b.b.w.val, b.c.x.val, b.c.y.val, b.c.z.val, b.c.w.val, b.d.x.val, b.d.y.val, b.d.z.val, b.d.w.val⟩
+
+theorem mix_eq (q : Quad) (u v : Word) : gQuad q.x.val q.y.val q.z.val q.w.val u.val v.val = ((q.mix u v).x.val, (q.mix u v).y.val, (q.mix u v).z.val, (q.mix u v).w.val) := by
+  have add (a b : Word) : add32 a.val b.val = (a + b).val := (Fin.val_add a b).symm
+  have x (a b : Word) : a.val ^^^ b.val = (xorW a b).val := rfl
+  have r16 (a : Word) : rotr16 a.val = (rotate a 16).val := rfl
+  have r12 (a : Word) : rotr12 a.val = (rotate a 12).val := rfl
+  have r8 (a : Word) : rotr8 a.val = (rotate a 8).val := rfl
+  have r7 (a : Word) : rotr7 a.val = (rotate a 7).val := rfl
+  simp only [gQuad, add, x, r16, r12, r8, r7]
+  rfl
+
+/-- After the columns the proof keeps the state by its columns. -/
+def byColumns (b : Block) : W16 :=
+  ⟨b.a.x.val, b.b.x.val, b.c.x.val, b.d.x.val, b.a.y.val, b.b.y.val, b.c.y.val, b.d.y.val, b.a.z.val, b.b.z.val, b.c.z.val, b.d.z.val, b.a.w.val, b.b.w.val, b.c.w.val, b.d.w.val⟩
+
+theorem round_eq (s m : Block) : roundW (nat s) (nat m) = nat (round s m) := by
+  have c : colW (nat s) (nat m) = byColumns (columns s m) := by
+    simp only [colW, nat]
+    rw [mix_eq ⟨s.a.x, s.b.x, s.c.x, s.d.x⟩, mix_eq ⟨s.a.y, s.b.y, s.c.y, s.d.y⟩, mix_eq ⟨s.a.z, s.b.z, s.c.z, s.d.z⟩, mix_eq ⟨s.a.w, s.b.w, s.c.w, s.d.w⟩]
+    rfl
+  have d (s : Block) : diagW (byColumns s) (nat m) = nat (diagonals s m) := by
+    simp only [diagW, nat, byColumns]
+    rw [mix_eq ⟨s.a.x, s.b.y, s.c.z, s.d.w⟩, mix_eq ⟨s.b.x, s.c.y, s.d.z, s.a.w⟩, mix_eq ⟨s.c.x, s.d.y, s.a.z, s.b.w⟩, mix_eq ⟨s.d.x, s.a.y, s.b.z, s.c.w⟩]
+    rfl
+  unfold roundW; rw [c, d]; rfl
+
+theorem rounds_eq (s m : Block) : rounds7W (nat s) (nat m) = nat (rounds 7 s m) := by
+  have go : ∀ k s m, rounds7W.go k (nat s) (nat m) = nat (rounds k s m) := fun k => by
+    induction k with
+    | zero => intro s m; rfl
+    | succ k ih => intro s m; rw [rounds7W.go, round_eq, show permW (nat m) = nat (permute m) from rfl, ih]; rfl
+  exact go 7 s m
+
+/-- The words of a block of the message. -/
+theorem block_words (msg : List Nat) (small : ∀ b ∈ msg, b < 256) (p n : Nat) : w16OfBytes (block64 msg p n) = nat (block msg p n) := by
+  have at_ : ∀ k, k < 64 → (block64 msg p n).getD k 0 = byteAt msg p n k ∧ byteAt msg p n k < 256 := fun k hk => by
+    refine ⟨?_, ?_⟩
+    · simp only [block64, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range hk, Option.map_some, Option.getD_some, sliceByte, byteAt]
+    · unfold byteAt; split
+      · cases e : msg[p + k]? with
+        | none => decide
+        | some b => exact small b (List.mem_of_getElem? e)
+      · decide
+  have w : ∀ k, k < 16 → rdU32 (block64 msg p n) (4 * k) = (little (byteAt msg p n) k).val := fun k hk => by
+    unfold little
+    rw [little_bytes (at_ _ (by omega)).2 (at_ _ (by omega)).2 (at_ _ (by omega)).2 (at_ _ (by omega)).2, ← (at_ (4 * k) (by omega)).1, ← (at_ (4 * k + 1) (by omega)).1, ← (at_ (4 * k + 2) (by omega)).1, ← (at_ (4 * k + 3) (by omega)).1]
+    simp only [rdU32, InLean.readLE, Nat.add_assoc, Nat.reduceAdd]
+    omega
+  unfold w16OfBytes nat block
+  rw [show rdU32 (block64 msg p n) 0 = _ from w 0 (by omega), show rdU32 (block64 msg p n) 4 = _ from w 1 (by omega), show rdU32 (block64 msg p n) 8 = _ from w 2 (by omega), show rdU32 (block64 msg p n) 12 = _ from w 3 (by omega),
+    show rdU32 (block64 msg p n) 16 = _ from w 4 (by omega), show rdU32 (block64 msg p n) 20 = _ from w 5 (by omega), show rdU32 (block64 msg p n) 24 = _ from w 6 (by omega), show rdU32 (block64 msg p n) 28 = _ from w 7 (by omega),
+    show rdU32 (block64 msg p n) 32 = _ from w 8 (by omega), show rdU32 (block64 msg p n) 36 = _ from w 9 (by omega), show rdU32 (block64 msg p n) 40 = _ from w 10 (by omega), show rdU32 (block64 msg p n) 44 = _ from w 11 (by omega),
+    show rdU32 (block64 msg p n) 48 = _ from w 12 (by omega), show rdU32 (block64 msg p n) 52 = _ from w 13 (by omega), show rdU32 (block64 msg p n) 56 = _ from w 14 (by omega), show rdU32 (block64 msg p n) 60 = _ from w 15 (by omega)]
+
+theorem word_bytes (x : Word) : x.val % 256 + 256 * (x.val / 256 % 256 + 256 * (x.val / 65536 % 256 + 256 * (x.val / 16777216 % 256 + 256 * 0))) = x.val := by
+  have := x.isLt; omega
+
+theorem rd (l : List Nat) (o : Nat) : rdU32 l o = l.getD o 0 + 256 * (l.getD (o + 1) 0 + 256 * (l.getD (o + 2) 0 + 256 * (l.getD (o + 3) 0 + 256 * 0))) := by
+  simp only [rdU32, InLean.readLE, Nat.add_assoc, Nat.reduceAdd]
+
+theorem cv_words (h : CV) :
+    rdU32 (serialize h) 0 = h.lo.x.val ∧ rdU32 (serialize h) 4 = h.lo.y.val ∧ rdU32 (serialize h) 8 = h.lo.z.val ∧ rdU32 (serialize h) 12 = h.lo.w.val ∧
+    rdU32 (serialize h) 16 = h.hi.x.val ∧ rdU32 (serialize h) 20 = h.hi.y.val ∧ rdU32 (serialize h) 24 = h.hi.z.val ∧ rdU32 (serialize h) 28 = h.hi.w.val :=
+  ⟨(rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _),
+    (rd _ _).trans (word_bytes _), (rd _ _).trans (word_bytes _)⟩
+
+theorem init_eq (h : CV) (t n fl : Nat) : initW (serialize h) t n fl = nat (start h t n fl) := by
+  obtain ⟨a, b, c, d, e, f, g, i⟩ := cv_words h
+  have m (x : Word) : x.val % 4294967296 = x.val := Nat.mod_eq_of_lt x.isLt
+  unfold initW
+  rw [a, b, c, d, e, f, g, i]
+  simp only [m]
+  rfl
+
+theorem out_eq (s : Block) (h : CV) : xorOutW (nat s) = serialize (finish s h).first := by
+  have u (x : Word) : u32Bytes x.val = [x.val % 256, x.val / 256 % 256, x.val / 65536 % 256, x.val / 16777216 % 256] := by
+    simp only [u32Bytes, byteOfU32, Nat.mod_mod]; rfl
+  have x (a b : Word) : a.val ^^^ b.val = (xorW a b).val := rfl
+  simp only [xorOutW, nat, x, u]
+  rfl
+
+theorem compress_eq (h : CV) (msg : List Nat) (m : Block) (e : w16OfBytes msg = nat m) (t n fl : Nat) :
+    compressW (serialize h) msg t n fl = serialize (compress h m t n fl).first := by
+  unfold compressW
+  rw [init_eq, e, rounds_eq, out_eq _ h]; rfl
+
+theorem parent_words (l r : CV) : w16OfBytes (cat64Bytes (serialize l) (serialize r)) = nat (parentBlock l r) := by
+  obtain ⟨a, b, c, d, e, f, g, i⟩ := cv_words l
+  obtain ⟨a', b', c', d', e', f', g', i'⟩ := cv_words r
+  have same : cat64Bytes (serialize l) (serialize r) = serialize l ++ serialize r := rfl
+  rw [same]
+  have left (o : Nat) (_ : o + 3 < 32) : rdU32 (serialize l ++ serialize r) o = rdU32 (serialize l) o := by
+    have g (k : Nat) (_ : k < 32) : (serialize l ++ serialize r).getD k 0 = (serialize l).getD k 0 := by
+      rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_append_left (show k < (serialize l).length from by simpa [serialize, CV.words, Quad.words])]
+    rw [rd, rd, g _ (by omega), g _ (by omega), g _ (by omega), g _ (by omega)]
+  have right (o : Nat) : rdU32 (serialize l ++ serialize r) (32 + o) = rdU32 (serialize r) o := by
+    have g (k : Nat) : (serialize l ++ serialize r).getD (32 + k) 0 = (serialize r).getD k 0 := by
+      have n : (serialize l).length = 32 := rfl
+      rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_append_right (by omega), n, Nat.add_sub_cancel_left]
+    rw [rd, rd, Nat.add_assoc, Nat.add_assoc, Nat.add_assoc, g, g, g, g]
+  unfold w16OfBytes
+  rw [left 0 (by omega), left 4 (by omega), left 8 (by omega), left 12 (by omega), left 16 (by omega), left 20 (by omega), left 24 (by omega), left 28 (by omega),
+    right 0, right 4, right 8, right 12, right 16, right 20, right 24, right 28]
+  rw [a, b, c, d, e, f, g, i, a', b', c', d', e', f', g', i']; rfl
+
+theorem iv_bytes : ivBytes = serialize iv := by decide
+
+/-- The rest of a chunk, from its block `j`. -/
+theorem chunk_eq (msg : List Nat) (small : ∀ b ∈ msg, b < 256) (pos t root : Nat) (r : Bool) (hr : root = if r then 1 else 0) (ht : t = pos / 1024) :
+    ∀ rem j, (j = 0 ∨ 0 < rem) →
+      chunkW (serialize (prior (operations msg) pos j)) msg pos (64 * j) rem t root = serialize ((operations msg).leaf pos (64 * j + rem) r) := by
+  intro rem
+  induction rem using Nat.strongRecOn with
+  | _ rem ih =>
+    intro j some_
+    rw [chunkW]
+    by_cases c : rem ≤ 64
+    · rw [dite_eq_left c]
+      have q : (64 * j + rem - 1) / 64 = j := by omega
+      dsimp only
+      rw [compress_eq _ _ _ (block_words msg small _ _)]
+      unfold Ops.leaf
+      dsimp only
+      rw [q, show 64 * j + rem - 64 * j = rem by omega]
+      show _ = serialize (compress _ (block msg (pos + 64 * j) rem) (pos / 1024) rem _).first
+      rw [ht]
+      congr 3
+      unfold rootFlag
+      subst hr
+      have z : (64 * j = 0) = (j = 0) := propext (by omega)
+      simp only [z]
+      by_cases z : j = 0 <;> cases r <;> simp [z]
+    · rw [dite_eq_right c]
+      dsimp only
+      have b : block64 msg (pos + 64 * j) rem = block64 msg (pos + 64 * j) 64 := by
+        refine List.map_congr_left fun i hi => ?_
+        have := List.mem_range.mp hi
+        unfold sliceByte; rw [ite_eq_left (by omega), ite_eq_left (by omega)]
+      have next : compressW (serialize (prior (operations msg) pos j)) (block64 msg (pos + 64 * j) rem) t 64 (if 64 * j = 0 then 1 else 0) = serialize (prior (operations msg) pos (j + 1)) := by
+        rw [b, compress_eq _ _ _ (block_words msg small _ _), ht]
+        have z : (64 * j = 0) = (j = 0) := propext (by omega)
+        simp only [z]; rfl
+      rw [next, show 64 * j + 64 = 64 * (j + 1) by omega, ih (rem - 64) (by omega) (j + 1) (Or.inr (by omega)), show 64 * (j + 1) + (rem - 64) = 64 * j + rem by omega]
+
+theorem split_eq (n : Nat) (big : 1024 < n) : blake3Split n = cut n := by
+  have go : ∀ m k, n - 1024 * 2 ^ k ≤ m → 1024 * 2 ^ k < n → ∃ q, leftSplitGo (1024 * 2 ^ k) n = 1024 * 2 ^ q := fun m => by
+    induction m with
+    | zero => intro k h1 h2; omega
+    | succ m ih =>
+      intro k h1 h2
+      have hp : 0 < 2 ^ k := Nat.two_pow_pos k
+      rw [leftSplitGo]
+      split
+      · rename_i h
+        rw [show 2 * (1024 * 2 ^ k) = 1024 * 2 ^ (k + 1) by rw [Nat.pow_succ]; omega] at h ⊢
+        exact ih (k + 1) (by rw [Nat.pow_succ]; omega) h.2
+      · exact ⟨k, rfl⟩
+  obtain ⟨q, hq⟩ := go n 0 (by omega) (by omega)
+  have b := blake3Split_bounds n big
+  unfold blake3Split at b ⊢
+  rw [show leftSplitGo 1024 n = 1024 * 2 ^ q from hq] at b ⊢
+  have := cut_of_pow_add (p := q) (r := n - 1024 * 2 ^ q) (by omega) (by omega)
+  rw [show 1024 * 2 ^ q + (n - 1024 * 2 ^ q) = n by omega] at this
+  exact this.symm
+
+theorem slice_eq (msg : List Nat) (pos n t root : Nat) : ∀ rem off cv, off + rem ≤ n → chunkW cv ((msg.drop pos).take n) 0 off rem t root = chunkW cv msg pos off rem t root := by
+  intro rem
+  induction rem using Nat.strongRecOn with
+  | _ rem ih =>
+    intro off cv h
+    have b : block64 ((msg.drop pos).take n) (0 + off) rem = block64 msg (pos + off) rem := by
+      refine List.map_congr_left fun i _ => ?_
+      unfold sliceByte
+      split
+      · rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_take, ite_eq_left (by omega), List.getElem?_drop]; congr 2; omega
+      · rfl
+    rw [chunkW, chunkW.eq_1 cv msg]
+    by_cases c : rem ≤ 64
+    · rw [dite_eq_left c, dite_eq_left c, b]
+    · rw [dite_eq_right c, dite_eq_right c, b]
+      exact ih (rem - 64) (by omega) (off + 64) _ (by omega)
+
+theorem tree_eq (msg : List Nat) (small : ∀ b ∈ msg, b < 256) : ∀ n i r, 1024 * i + n ≤ msg.length →
+    blake3Tree ((msg.drop (1024 * i)).take n) i (if r then 1 else 0) = serialize (serial (operations msg) (1024 * i) n r) := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i r h
+    have len : ((msg.drop (1024 * i)).take n).length = n := by rw [List.length_take, List.length_drop]; omega
+    rw [blake3Tree]
+    by_cases c : n ≤ 1024
+    · rw [dite_eq_left (by omega), len, slice_eq _ _ _ _ _ _ _ _ (by omega), iv_bytes, serial_small _ _ _ _ c]
+      have := chunk_eq msg small (1024 * i) i (if r then 1 else 0) r rfl (by omega) n 0 (Or.inl rfl)
+      rw [Nat.mul_zero, Nat.zero_add] at this
+      exact this
+    · rw [dite_eq_right (by omega)]
+      dsimp only
+      have b := blake3Split_bounds n (by omega)
+      rw [len]
+      obtain ⟨p, hp⟩ : ∃ p, blake3Split n = 1024 * p := ⟨2 ^ ((n - 1) / 1024).log2, split_eq n (by omega)⟩
+      have L := ih (1024 * p) (by omega) i false (by omega)
+      have R := ih (n - 1024 * p) (by omega) (i + p) false (by omega)
+      have l : ((msg.drop (1024 * i)).take n).take (1024 * p) = (msg.drop (1024 * i)).take (1024 * p) := by rw [List.take_take]; congr 1; omega
+      have r' : ((msg.drop (1024 * i)).take n).drop (1024 * p) = (msg.drop (1024 * (i + p))).take (n - 1024 * p) := by rw [List.drop_take, List.drop_drop]; congr 2; omega
+      rw [serial_split _ _ _ _ (by omega), ← split_eq n (by omega), hp, l, r', show 1024 * p / 1024 = p by omega]
+      rw [show (if false = true then 1 else 0) = 0 from rfl] at L R
+      rw [L, R, iv_bytes, compress_eq _ _ _ (parent_words _ _), show 1024 * (i + p) = 1024 * i + 1024 * p by omega]
+      cases r <;> rfl
+
+/-- The hash of a whole message. -/
+theorem blake3Tree_eq_blake3 (msg : List Nat) (small : ∀ b ∈ msg, b < 256) : blake3Tree msg 0 1 = Specified.blake3 msg := by
+  rw [Specified.blake3_eq msg small]
+  have := tree_eq msg small msg.length 0 true (by omega)
+  rw [Nat.mul_zero, List.drop_zero, List.take_length] at this
+  exact this
+
+end
 
 /-! ## The tree in the contract, which is of bounded depth -/
 
@@ -709,7 +929,7 @@ theorem splitChunks_le_512 (n : Nat) : splitChunks n ≤ 512 := by
   unfold splitChunks
   repeat (first | split | omega)
 
-/-! ## Length & equivalence proofs (`b3SliceDigest` = `blake3_256`) -/
+/-! ## What the contract says is that tree -/
 
 private theorem getD_drop_take (buf : List Nat) (off n k : Nat) (hk : k < n) :
     ((buf.drop off).take n).getD k 0 = buf.getD (off + k) 0 := by
@@ -907,12 +1127,13 @@ private theorem b3TreeNode_eq_blake3Tree :
         compressBytes_eq_compressW]
       simp
 
-theorem b3TreeRoot_eq_blake3 (buf : List Nat) (off n : Nat)
+theorem b3TreeRoot_eq_blake3 (buf : List Nat) (small : ∀ b ∈ buf, b < 256) (off n : Nat)
     (hlen : off + n ≤ buf.length) (hmax : n ≤ 1048576) :
-    b3TreeRoot buf off n = blake3_256 ((buf.drop off).take n) := by
+    b3TreeRoot buf off n = Specified.blake3 ((buf.drop off).take n) := by
+  rw [← blake3Tree_eq_blake3 _ fun b m => small b (List.mem_of_mem_drop (List.mem_of_mem_take m))]
   have hslen : ((buf.drop off).take n).length = n := by
     simp [List.length_take, List.length_drop]; omega
-  unfold b3TreeRoot blake3_256 blake3Tree
+  unfold b3TreeRoot blake3Tree
   by_cases h1024 : n ≤ 1024
   · simp only [h1024, hslen, ↓reduceIte, ↓reduceDIte]
     rw [chunkBytes_slice_eq ivBytes buf off n 0 n 0 1 (by omega), chunkBytes_eq_chunkW]
@@ -935,169 +1156,13 @@ theorem b3TreeRoot_eq_blake3 (buf : List Nat) (off n : Nat)
       compressBytes_eq_compressW]
     simp
 
-/-- Main mathematical soundness theorem for `b3_slice.ode`:
-    for any in-bounds slice `[off .. off + n)` of at most 1 MiB (1,024 chunks),
-    `b3SliceDigest buf off n` equals the official BLAKE3-256 digest of that slice. -/
-theorem b3SliceDigest_eq_blake3 (buf : List Nat) (off n : Nat)
+/-- **What `b3_slice.ode` writes**: for a part `[off .. off + n)` of the buffer, of at most 1 MiB, its BLAKE3 hash. -/
+theorem b3SliceDigest_eq_blake3 (buf : List Nat) (small : ∀ b ∈ buf, b < 256) (off n : Nat)
     (hlen : off + n ≤ buf.length) (hmax : n ≤ 1048576) :
-    b3SliceDigest buf off n = blake3_256 ((buf.drop off).take n) := by
+    b3SliceDigest buf off n = Specified.blake3 ((buf.drop off).take n) := by
   unfold b3SliceDigest
   have hc : off ≤ buf.length ∧ n ≤ buf.length - off ∧ n ≤ 1048576 := by omega
   simp only [hc, and_self, ↓reduceIte]
-  exact b3TreeRoot_eq_blake3 buf off n hlen hmax
-
-/-! ## Official BLAKE3-256 test vectors checked inside the Lean 4 kernel -/
-
-/-- Official BLAKE3("") test vector (0 bytes, single empty root block, flags = 11). -/
-theorem vector_blake3_empty :
-    blake3_256 [] =
-    [175, 19, 73, 185, 245, 249, 161, 166, 160, 64, 77, 234, 54, 220, 201, 73,
-     155, 203, 37, 201, 173, 193, 18, 183, 204, 154, 147, 202, 228, 31, 50, 98] := by
-  unfold blake3_256
-  rw [blake3Tree]
-  simp only [List.length_nil, Nat.zero_le, ↓reduceDIte]
-  rw [chunkW]
-  simp only [Nat.zero_le, ↓reduceDIte]
-  decide +kernel
-
-/-- Official BLAKE3("abc") test vector (3 bytes, single root block, flags = 11). -/
-theorem vector_blake3_abc :
-    blake3_256 [97, 98, 99] =
-    [100, 55, 179, 172, 56, 70, 81, 51, 255, 182, 59, 117, 39, 58, 141, 181,
-     72, 197, 88, 70, 93, 121, 219, 3, 253, 53, 156, 108, 213, 189, 157, 133] := by
-  unfold blake3_256
-  rw [blake3Tree]
-  simp only [List.length_cons, List.length_nil, show 3 ≤ 1024 by decide, ↓reduceDIte]
-  rw [chunkW]
-  simp only [show 3 ≤ 64 by decide, ↓reduceDIte]
-  decide +kernel
-
-/-- Official BLAKE3(0..65) test vector (65 bytes, 2-block root chunk: CHUNK_START=1 then CHUNK_END|ROOT=10). -/
-theorem vector_blake3_seq65 :
-    blake3_256 (List.range 65) =
-    [222, 30, 95, 160, 190, 112, 223, 109, 43, 232, 255, 253, 14, 153, 206, 170,
-     142, 182, 232, 201, 58, 99, 242, 216, 209, 195, 14, 203, 107, 38, 61, 238] := by
-  unfold blake3_256
-  rw [blake3Tree]
-  simp only [List.length_range, show 65 ≤ 1024 by decide, ↓reduceDIte]
-  rw [chunkW]
-  simp only [show ¬(65 ≤ 64) by decide, ↓reduceDIte, ↓reduceIte]
-  have hb0 : compressW ivBytes (block64 (List.range 65) (0 + 0) 65) 0 64 1 =
-      [255, 41, 55, 157, 219, 28, 242, 87, 125, 15, 90, 171, 78, 115, 143, 78,
-       159, 246, 108, 177, 92, 204, 140, 136, 172, 132, 29, 45, 7, 38, 111, 32] := by decide +kernel
-  rw [hb0, chunkW]
-  simp only [show 65 - 64 ≤ 64 by decide, ↓reduceDIte]
-  decide +kernel
-
-private theorem block64_replicate_zero (m off rem : Nat) :
-    block64 (List.replicate m 0) off rem = List.replicate 64 0 := by
-  apply List.ext_getElem
-  · simp [block64]
-  · intro i _ _
-    simp only [block64, List.getElem_map, List.getElem_range, List.getElem_replicate,
-      sliceByte, List.getD_eq_getElem?_getD, List.getElem?_replicate]
-    split
-    · split <;> rfl
-    · rfl
-
-private def zeroW : W16 := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
-
-private theorem w16OfBytes_replicate_zero :
-    w16OfBytes (List.replicate 64 0) = zeroW := by
-  decide +kernel
-
-private theorem compressW_zero64 (cv : List Nat) (t blen fl : Nat) :
-    compressW cv (List.replicate 64 0) t blen fl =
-      xorOutW (rounds7W (initW cv t blen fl) zeroW) := by
-  unfold compressW
-  rw [w16OfBytes_replicate_zero]
-
-private def z0b0  : List Nat := [146, 49, 165, 153, 243, 91, 151, 213, 100, 235, 95, 223, 168, 255, 80, 183, 56, 125, 243, 187, 167, 49, 208, 121, 162, 189, 252, 6, 44, 57, 23, 70]
-private def z0b1  : List Nat := [81, 223, 151, 235, 215, 63, 202, 12, 189, 181, 68, 100, 117, 18, 80, 38, 46, 16, 224, 136, 33, 89, 74, 149, 167, 51, 216, 80, 71, 43, 229, 56]
-private def z0b2  : List Nat := [201, 106, 215, 210, 89, 245, 29, 181, 160, 165, 136, 170, 13, 204, 177, 174, 252, 150, 237, 43, 226, 147, 73, 46, 229, 124, 185, 175, 61, 206, 63, 203]
-private def z0b3  : List Nat := [220, 49, 137, 88, 25, 235, 0, 239, 243, 206, 47, 229, 41, 236, 107, 98, 232, 34, 53, 175, 41, 163, 7, 156, 77, 105, 115, 232, 89, 212, 127, 41]
-private def z0b4  : List Nat := [211, 58, 116, 32, 3, 137, 44, 172, 225, 57, 87, 226, 170, 110, 98, 103, 142, 33, 125, 2, 209, 207, 171, 144, 61, 247, 73, 127, 21, 71, 163, 57]
-private def z0b5  : List Nat := [203, 142, 122, 209, 10, 177, 39, 138, 163, 37, 198, 15, 220, 128, 203, 8, 221, 104, 23, 252, 235, 175, 109, 141, 83, 13, 172, 244, 101, 211, 145, 175]
-private def z0b6  : List Nat := [85, 244, 3, 143, 190, 42, 138, 105, 200, 43, 200, 89, 33, 235, 19, 56, 62, 206, 58, 0, 239, 187, 85, 224, 148, 199, 222, 16, 154, 50, 160, 107]
-private def z0b7  : List Nat := [205, 204, 206, 216, 124, 113, 190, 29, 220, 231, 10, 81, 109, 78, 127, 233, 153, 219, 40, 163, 5, 221, 36, 236, 0, 13, 243, 185, 129, 79, 6, 190]
-private def z0b8  : List Nat := [31, 212, 98, 236, 235, 15, 130, 64, 96, 102, 173, 229, 11, 149, 27, 30, 100, 68, 224, 210, 155, 205, 82, 235, 234, 29, 175, 205, 113, 135, 230, 65]
-private def z0b9  : List Nat := [196, 46, 17, 182, 11, 73, 144, 183, 169, 141, 81, 65, 62, 69, 194, 176, 151, 95, 177, 105, 116, 74, 30, 20, 10, 226, 105, 229, 95, 155, 71, 98]
-private def z0b10 : List Nat := [124, 39, 221, 228, 100, 134, 233, 126, 216, 107, 128, 253, 13, 192, 6, 208, 105, 174, 239, 159, 194, 229, 159, 231, 222, 203, 242, 141, 33, 161, 94, 200]
-private def z0b11 : List Nat := [115, 251, 201, 59, 131, 142, 213, 3, 255, 129, 119, 38, 132, 245, 0, 110, 61, 221, 60, 229, 50, 132, 4, 206, 157, 208, 145, 196, 17, 138, 189, 120]
-private def z0b12 : List Nat := [51, 209, 63, 48, 21, 67, 5, 55, 99, 103, 78, 172, 118, 151, 17, 251, 190, 42, 42, 222, 90, 180, 12, 230, 184, 255, 30, 92, 208, 134, 23, 94]
-private def z0b13 : List Nat := [192, 240, 40, 109, 32, 99, 22, 237, 131, 144, 35, 46, 170, 0, 34, 101, 112, 55, 57, 216, 150, 182, 246, 186, 104, 235, 139, 68, 1, 37, 53, 41]
-private def z0b14 : List Nat := [77, 64, 188, 176, 234, 85, 193, 64, 70, 204, 178, 150, 106, 188, 44, 232, 63, 111, 244, 29, 49, 155, 53, 13, 160, 221, 30, 33, 40, 237, 158, 85]
-
-private theorem z0_h0  : xorOutW (rounds7W (initW ivBytes 0 64 1) zeroW) = z0b0  := by decide +kernel
-private theorem z0_h1  : xorOutW (rounds7W (initW z0b0    0 64 0) zeroW) = z0b1  := by decide +kernel
-private theorem z0_h2  : xorOutW (rounds7W (initW z0b1    0 64 0) zeroW) = z0b2  := by decide +kernel
-private theorem z0_h3  : xorOutW (rounds7W (initW z0b2    0 64 0) zeroW) = z0b3  := by decide +kernel
-private theorem z0_h4  : xorOutW (rounds7W (initW z0b3    0 64 0) zeroW) = z0b4  := by decide +kernel
-private theorem z0_h5  : xorOutW (rounds7W (initW z0b4    0 64 0) zeroW) = z0b5  := by decide +kernel
-private theorem z0_h6  : xorOutW (rounds7W (initW z0b5    0 64 0) zeroW) = z0b6  := by decide +kernel
-private theorem z0_h7  : xorOutW (rounds7W (initW z0b6    0 64 0) zeroW) = z0b7  := by decide +kernel
-private theorem z0_h8  : xorOutW (rounds7W (initW z0b7    0 64 0) zeroW) = z0b8  := by decide +kernel
-private theorem z0_h9  : xorOutW (rounds7W (initW z0b8    0 64 0) zeroW) = z0b9  := by decide +kernel
-private theorem z0_h10 : xorOutW (rounds7W (initW z0b9    0 64 0) zeroW) = z0b10 := by decide +kernel
-private theorem z0_h11 : xorOutW (rounds7W (initW z0b10   0 64 0) zeroW) = z0b11 := by decide +kernel
-private theorem z0_h12 : xorOutW (rounds7W (initW z0b11   0 64 0) zeroW) = z0b12 := by decide +kernel
-private theorem z0_h13 : xorOutW (rounds7W (initW z0b12   0 64 0) zeroW) = z0b13 := by decide +kernel
-private theorem z0_h14 : xorOutW (rounds7W (initW z0b13   0 64 0) zeroW) = z0b14 := by decide +kernel
-
-/-- Official BLAKE3(0^1025) test vector (1,025 zero bytes, 2-chunk Merkle tree:
-    16-block chunk 0 with t=0, 1-block chunk 1 with t=1, root parent merge flags = 12). -/
-theorem vector_blake3_zeros1025 :
-    blake3_256 (List.replicate 1025 0) =
-    [210, 190, 180, 157, 135, 229, 157, 177, 116, 203, 63, 241, 68, 15, 24, 153,
-     66, 41, 104, 223, 103, 13, 6, 15, 215, 206, 117, 158, 140, 193, 96, 231] := by
-  unfold blake3_256
-  rw [blake3Tree]
-  simp only [List.length_replicate, show ¬(1025 ≤ 1024) by decide, ↓reduceDIte]
-  have hsp : blake3Split 1025 = 1024 := by
-    rw [← splitChunks_eq_blake3Split 1025 (by decide) (by decide)]; decide
-  rw [hsp, List.take_replicate, List.drop_replicate]
-  have hleft : blake3Tree (List.replicate (min 1024 1025) 0) 0 0 =
-      [145, 113, 90, 214, 49, 200, 88, 35, 45, 82, 44, 194, 255, 103, 128, 82,
-       40, 140, 140, 84, 15, 198, 171, 108, 95, 165, 16, 76, 182, 62, 13, 57] := by
-    rw [blake3Tree]
-    simp only [List.length_replicate, show min 1024 1025 = 1024 by decide, show 1024 ≤ 1024 by decide, ↓reduceDIte]
-    have step : ∀ (cv cv' : List Nat) (off rem fl : Nat),
-        ¬(rem ≤ 64) →
-        (if off = 0 then 1 else 0) = fl →
-        xorOutW (rounds7W (initW cv 0 64 fl) zeroW) = cv' →
-        chunkW cv (List.replicate 1024 0) 0 off rem 0 0 =
-          chunkW cv' (List.replicate 1024 0) 0 (off + 64) (rem - 64) 0 0 := by
-      intro cv cv' off rem fl hgt hfl hc
-      rw [chunkW]; simp only [hgt, ↓reduceDIte]
-      rw [block64_replicate_zero, compressW_zero64, hfl, hc]
-    rw [step ivBytes z0b0  0   1024 1 (by decide) rfl z0_h0,
-        step z0b0    z0b1  64  960  0 (by decide) rfl z0_h1,
-        step z0b1    z0b2  128 896  0 (by decide) rfl z0_h2,
-        step z0b2    z0b3  192 832  0 (by decide) rfl z0_h3,
-        step z0b3    z0b4  256 768  0 (by decide) rfl z0_h4,
-        step z0b4    z0b5  320 704  0 (by decide) rfl z0_h5,
-        step z0b5    z0b6  384 640  0 (by decide) rfl z0_h6,
-        step z0b6    z0b7  448 576  0 (by decide) rfl z0_h7,
-        step z0b7    z0b8  512 512  0 (by decide) rfl z0_h8,
-        step z0b8    z0b9  576 448  0 (by decide) rfl z0_h9,
-        step z0b9    z0b10 640 384  0 (by decide) rfl z0_h10,
-        step z0b10   z0b11 704 320  0 (by decide) rfl z0_h11,
-        step z0b11   z0b12 768 256  0 (by decide) rfl z0_h12,
-        step z0b12   z0b13 832 192  0 (by decide) rfl z0_h13,
-        step z0b13   z0b14 896 128  0 (by decide) rfl z0_h14]
-    rw [chunkW]; simp only [show 64 ≤ 64 by decide, ↓reduceDIte]
-    rw [block64_replicate_zero, compressW_zero64]
-    decide +kernel
-  have hright : blake3Tree (List.replicate (1025 - 1024) 0) (0 + 1024 / 1024) 0 =
-      [187, 102, 169, 180, 37, 154, 36, 239, 250, 103, 251, 68, 131, 61, 204, 65,
-       239, 178, 162, 25, 69, 59, 48, 174, 82, 0, 18, 249, 169, 191, 103, 246] := by
-    rw [blake3Tree]
-    simp only [List.length_replicate, show 1025 - 1024 ≤ 1024 by decide, ↓reduceDIte]
-    rw [chunkW]
-    simp only [show 1025 - 1024 ≤ 64 by decide, ↓reduceDIte]
-    rw [block64_replicate_zero, compressW_zero64]
-    decide +kernel
-  rw [hleft, hright]
-  decide +kernel
+  exact b3TreeRoot_eq_blake3 buf small off n hlen hmax
 
 end GateBlake3

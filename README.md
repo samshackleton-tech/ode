@@ -7,7 +7,7 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
 ## Where to Start
 
 - **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations against one contract. See how five functions in machine code read the parts of a proof record and how Lean relates their answers to the mathematics of the verifier.
-- **[Fast BLAKE3](examples/b3stdin/fast/).** A complete Linux program, written in Ode, that prints the BLAKE3 hash of its standard input. It uses AVX-512 on x86-64 and NEON on AArch64. Both verifiers check all of its code, and a Lean proof connects its contract to a mathematical definition of BLAKE3.
+- **[Fast BLAKE3](examples/b3stdin/fast/).** A complete Linux program, written in Ode, that prints the BLAKE3 hash of its standard input. It uses AVX-512 on x86-64 and NEON on AArch64. Both verifiers check all of its code, and a Lean proof connects its contract to [the specification of BLAKE3](examples/blake3/).
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[RFC 8439 ChaCha20](examples/chacha20/).** The ChaCha20 block function written as a 10-round loop over `[16]u32`, verified on x86-64 and AArch64 and executed against the RFC 8439 test vectors.
 - **[FIPS 180-4 SHA-256](examples/sha256/).** The 64-round SHA-256 block compression function with an in-place 16-word rolling message schedule, verified on x86-64 and AArch64 and executed against FIPS 180-4 test vectors.

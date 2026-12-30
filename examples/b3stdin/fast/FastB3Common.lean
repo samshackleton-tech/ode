@@ -3,13 +3,13 @@ import FastB3Defs
 /-!
 # What both contracts say
 
-The definitions in a contract work on lists of bytes, the model (`FastBlakeModel.lean`) on structures of 32-bit words. Here is, for each definition that the
+The definitions in a contract work on lists of bytes, the proof (`Blake3Words.lean`) on structures of 32-bit words. Here is, for each definition that the
 two contracts share, what it is in the model: a block, a leaf of up to 1024 bytes, the table of subtrees, the tree over the whole message. The one thing that
 each contract does in its own way is to hash many chunks side by side. `Parts` says what that has to give.
 -/
 
 namespace Fast
-open FastBlakeModel
+open Blake3Words FastBlakeModel
 open InLean (readLE readLE_2 readLE_4 leBytes)
 
 attribute [-simp] List.getD_eq_getElem?_getD
@@ -225,7 +225,7 @@ theorem At.block (h : At msg p 64 s) : s = bytes (block msg p 64).words := by
   exact congrArg bytes (block_of fun j lt => h.word (b := 0) (by omega) lt (by omega) (by omega))
 
 /-- What is not there counts as zeros. -/
-theorem At.padded (h : At msg p n s) {b m r : Nat} (le : b + m ≤ n) (at_ : p + b = r) : padded s b m = bytes (FastBlakeModel.block msg r m).words := by
+theorem At.padded (h : At msg p n s) {b m r : Nat} (le : b + m ≤ n) (at_ : p + b = r) : padded s b m = bytes (Blake3Words.block msg r m).words := by
   have e : ∀ k, byte_at s b m k = byteAt msg r m k := fun k => by
     unfold byte_at byteAt; split
     · rw [h.same _ (by omega), ← List.getD_eq_getElem?_getD]; congr 1; omega
@@ -275,7 +275,7 @@ theorem leaf_at_eq {c : Nat} (h : At msg (1024 * c) n s) {b m r : Nat} (root : B
 
 /-- Words of zeros behind the first k. -/
 theorem At.zeros (h : At msg 0 n s) {k : Nat} (len : n = 4 * k) (le : k ≤ 16) :
-    bytes ((List.range 16).map fun j => if j < k then readLE (s.extract 0 (4 * k)) 4 (4 * j) else 0) = bytes (FastBlakeModel.block msg 0 n).words := by
+    bytes ((List.range 16).map fun j => if j < k then readLE (s.extract 0 (4 * k)) 4 (4 * j) else 0) = bytes (Blake3Words.block msg 0 n).words := by
   refine congrArg bytes (block_of fun j lt => ?_)
   have all : s.extract 0 (4 * k) = s := by rw [List.extract_eq_take_drop, List.drop_zero, List.take_of_length_le (by rw [h.length]; omega)]
   rw [all, block_getD h.small lt]
@@ -289,11 +289,11 @@ theorem At.zeros (h : At msg 0 n s) {k : Nat} (len : n = 4 * k) (le : k ≤ 16) 
   · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
 
 theorem small_eq (h : At msg 0 n s) (le : n ≤ 64) (all : n = msg.length) : small s = held (serial (operations msg) 0 n true) := by
-  have e : small s = chaining_value (held iv) (bytes (FastBlakeModel.block msg 0 n).words) 0 n 11 := by
+  have e : small s = chaining_value (held iv) (bytes (Blake3Words.block msg 0 n).words) 0 n 11 := by
     unfold small
     rw [h.length]
     extract_lets v0 v8
-    suffices v8 = bytes (FastBlakeModel.block msg 0 n).words by rw [this]; rfl
+    suffices v8 = bytes (Blake3Words.block msg 0 n).words by rw [this]; rfl
     unfold v8
     split
     · next e => exact e ▸ (h.cut (i := 0) (j := 64) rfl (by omega) rfl).block
@@ -547,7 +547,7 @@ theorem start_lane {h : CV} {t n fl : Nat} (ht : t < 2 ^ 64) : (h.words ++ [1779
 /-- What lane i has after j of the 16 blocks of the chunk number c i. -/
 abbrev chains (msg : List Nat) (c : Nat → Nat) (j : Nat) : Nat → CV := fun i => prior (operations msg) (1024 * c i) j
 /-- One block more, with these flags. -/
-abbrev next (msg : List Nat) (c : Nat → Nat) (j fl : Nat) : Nat → CV := fun i => (compress (chains msg c j i) (FastBlakeModel.block msg (1024 * c i + 64 * j) 64) (c i) 64 fl).first
+abbrev next (msg : List Nat) (c : Nat → Nat) (j fl : Nat) : Nat → CV := fun i => (compress (chains msg c j i) (Blake3Words.block msg (1024 * c i + 64 * j) 64) (c i) 64 fl).first
 abbrev leaves (msg : List Nat) (c : Nat → Nat) : Nat → CV := fun i => (operations msg).leaf (1024 * c i) 1024 false
 
 theorem next_chain {c : Nat → Nat} (j : Nat) : next msg c j (if j = 0 then 1 else 0) = chains msg c (j + 1) := by
@@ -569,19 +569,20 @@ theorem held_serialize (h : CV) : held h = serialize h := by
   show [w % 256, w / 256 % 256, w / 256 / 256 % 256, w / 256 / 256 / 256 % 256] = [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]
   rw [Nat.div_div_eq_div_mul, Nat.div_div_eq_div_mul]
 
-theorem hex_eq (h : CV) : hex64_nl (held h) = hex64Nl (serialize h) := by
-  refine List.map_congr_left fun i m => ?_
-  have lt := List.mem_range.mp m
+def hexDigit (n : Nat) : Nat := if n < 10 then 48 + n else 87 + n
+
+/-- Two hexadecimal digits for each byte, and a new line. -/
+def hexLine (d : List Nat) : List Nat := d.flatMap (fun b => [hexDigit (b / 16), hexDigit (b % 16)]) ++ [10]
+
+theorem hex_eq (h : CV) : hex64_nl (held h) = hexLine (serialize h) := by
   have digit {n : Nat} (hn : n < 16) : hex_digit n = hexDigit n := by unfold hex_digit hexDigit; split <;> exact Nat.mod_eq_of_lt (by omega)
-  have b : (serialize h).getD (i / 2) 0 < 256 := by
-    rw [List.getD_eq_getElem?_getD]
-    cases e : (serialize h)[i / 2]? with
-    | none => decide
-    | some b =>
-      have := List.mem_of_getElem? e
-      simp only [serialize, List.mem_flatMap, List.mem_cons, List.not_mem_nil, or_false] at this
-      obtain ⟨w, _, rfl | rfl | rfl | rfl⟩ := this <;> exact Nat.mod_lt _ (by decide)
-  rw [hex64_byte, held_serialize, digit (by omega), digit (by omega)]
-  simp only [beq_iff_eq]
+  have same : hex64_nl (serialize h) = (serialize h).flatMap (fun b => [hex_digit (b / 16), hex_digit (b % 16)]) ++ [10] := rfl
+  rw [held_serialize, same, hexLine]
+  rw [List.flatMap_def, List.flatMap_def]
+  refine congrArg (·.flatten ++ [10]) (List.map_congr_left fun b m => ?_)
+  have lt : b < 256 := by
+    simp only [serialize, List.mem_flatMap, List.mem_cons, List.not_mem_nil, or_false] at m
+    obtain ⟨w, _, rfl | rfl | rfl | rfl⟩ := m <;> exact Nat.mod_lt _ (by decide)
+  rw [digit (by omega), digit (by omega)]
 
 end Fast

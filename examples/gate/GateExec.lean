@@ -23,7 +23,7 @@ theorem gateExecVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     ∃ accordOff accordSz,
       GateElf.ValidElf64ETRel (inp.drop 52) (inp.take 52) accordOff accordSz ∧
       inp.take 52 = GateB32.rfc4648Lower32
-        (GateBlake3.blake3_256 (((inp.drop 52).drop accordOff).take accordSz)) := by
+        (Specified.blake3 (((inp.drop 52).drop accordOff).take accordSz)) := by
   unfold gateExecVerdict at h49
   split at h49
   · exact absurd h49 (by decide)

@@ -3,7 +3,7 @@ import FastB3Common
 /-! # AArch64: four chunks side by side -/
 
 namespace Fast
-open FastBlakeModel
+open Blake3Words FastBlakeModel
 open InLean (readLE leBytes)
 
 attribute [-simp] List.getD_eq_getElem?_getD
@@ -35,7 +35,7 @@ theorem group4_block_eq {cvs ms rs : List Nat} {hs : Nat → CV} {bs : Nat → B
   refine cvs_of rfl fun i hi j hj => ?_
   rw [show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega, getD_map hi, lane4_eq C B R hi (hc i hi), word_cv]
 
-theorem cols4_eq (h : At msg p 3136 s) {q : Nat → Nat} (e : ∀ i, i < 4 → q i = p + 1024 * i) : Blocks 4 (cols4 s) fun i => FastBlakeModel.block msg (q i) 64 := by
+theorem cols4_eq (h : At msg p 3136 s) {q : Nat → Nat} (e : ∀ i, i < 4 → q i = p + 1024 * i) : Blocks 4 (cols4 s) fun i => Blake3Words.block msg (q i) 64 := by
   unfold cols4
   refine blocks_of rfl fun i hi j hj => ?_
   rw [show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega]
@@ -152,8 +152,8 @@ theorem state_eq (k : Nat) : b3_state128 msg k = state128 side64 msg k := by
   | zero => rw [b3_state128, ite_eq_left rfl]; rfl
   | succ k ih => rw [b3_state128, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel, ih]; rfl
 
-theorem arm64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (b3_hash msg) = b3stdinOutput msg := by
+theorem arm64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (b3_hash msg) = hexLine (Specified.blake3 msg) := by
   rw [show b3_hash msg = hash side64 tail_cv msg by unfold b3_hash hash; rw [state_eq, state_eq]; rfl, hash_eq (parts lt) small lt]
-  exact hex_eq _
+  exact (hex_eq _).trans (congrArg hexLine (Specified.blake3_eq msg small)).symm
 
 end Fast

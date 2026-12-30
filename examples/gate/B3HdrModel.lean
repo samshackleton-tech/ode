@@ -3,7 +3,7 @@ import ElfModel
 
 /-!
 What the 29 definitions (`f0 .. f28`) in the contract of `b3_hdr.ode` say,
-and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.accord`
+and proof that `b3HdrBytes elf hdr` equals `Specified.blake3` on the `.accord`
 slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` whenever that slice is in bounds
 and at most `1048576` bytes.
 -/
@@ -970,13 +970,13 @@ theorem rd64Le_eq_rdU64 (hdr : List Nat) (o : Nat) :
     for any byte-bounded `elf` and 24-byte `elf_gate` descriptor `hdr` whose
     `.accord` slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` lies within `elf`
     and has length at most `1048576` bytes, `b3HdrBytes elf hdr` equals
-    `GateBlake3.blake3_256` of that slice. -/
+    `Specified.blake3` of that slice. -/
 theorem b3HdrBytes_eq_blake3 (elf hdr : List Nat)
     (helf : ∀ x ∈ elf, x < 256)
     (hlen : GateElf.rdU64 hdr 8 + GateElf.rdU64 hdr 16 ≤ elf.length)
     (hmax : GateElf.rdU64 hdr 16 ≤ 1048576) :
     b3HdrBytes elf hdr =
-      blake3_256 ((elf.drop (GateElf.rdU64 hdr 8)).take (GateElf.rdU64 hdr 16)) := by
+      Specified.blake3 ((elf.drop (GateElf.rdU64 hdr 8)).take (GateElf.rdU64 hdr 16)) := by
   have hoff : rd64Le hdr 8 = GateElf.rdU64 hdr 8 := rd64Le_eq_rdU64 hdr 8
   have hsz : rd64Le hdr 16 = GateElf.rdU64 hdr 16 := rd64Le_eq_rdU64 hdr 16
   have hfun : b3HdrW elf hdr = rootW elf (GateElf.rdU64 hdr 8) (GateElf.rdU64 hdr 16) := by
@@ -988,6 +988,6 @@ theorem b3HdrBytes_eq_blake3 (elf hdr : List Nat)
     · rfl
     · omega
   change words8Bytes (b3HdrW elf hdr) = _
-  rw [hfun, rootW_eq_b3TreeRoot elf helf, b3TreeRoot_eq_blake3 elf _ _ hlen hmax]
+  rw [hfun, rootW_eq_b3TreeRoot elf helf, b3TreeRoot_eq_blake3 elf helf _ _ hlen hmax]
 
 end GateB3Hdr

@@ -2,7 +2,7 @@
 
 Carol has an ID: the hash of the contract that she chose. Somebody sends her a file. Two small Linux programs, written in Ode, look at it before anything else does. `gate-check` reads the ID and, right after it, an object file; `exec-gate-check` reads the ID and a program. Each writes `1` or `0`. Lean proves what a `1` means:
 
-- The text of the contract in the file has this ID. That is the BLAKE3 hash of the text, in 52 letters and digits (`GateBlake3.blake3_256`, `GateB32.rfc4648Lower32`).
+- The text of the contract in the file has this ID. That is the BLAKE3 hash of the text, in 52 letters and digits (`Specified.blake3`, `GateB32.rfc4648Lower32`).
 - The file has one section of code and one contract, no hooks that run before or after the code and no symbol from elsewhere. If it is a program, no memory can be both written and run (`GateElf.ValidElf64ETRel`, `GateExecElf.ValidElf64ETExec`).
 
 A `1` does not say that the code keeps the contract, or that an object is fit to be linked: a linker looks at more than these programs do. GCC's, for example, takes the code from an LTO section if an object has one, and `gate-check` lets such a section through. `accord verify` says both, and refuses every file whose form is not exactly the one that Ode writes.
@@ -46,7 +46,7 @@ python3 examples/receipt.py $G/GateExec.lean $B gate-check
 
 ## What Lean says
 
-`examples/receipt.py` has both verifiers read the file and then asks Lean for a theorem about it. `Gate.lean` has one for each of three functions, and `composed_gate_sound` for somebody who calls all three. `GateExec.lean` and `ExecGateExec.lean` have one for each program. Behind them stands what each definition in the contracts comes to: `ElfModel.lean` and `ExecGateModel.lean` for the file, `Blake3Model.lean` and `B3HdrModel.lean` for the hash (by the text of the BLAKE3 specification, checked on four published vectors), `B32Model.lean` for the letters. These definitions are not copied by hand: `definitions_of` makes them from the text of the contracts, with the proof that they say the same ([how](../../proof-core/README.md#prove-what-a-contract-means)).
+`examples/receipt.py` has both verifiers read the file and then asks Lean for a theorem about it. `Gate.lean` has one for each of three functions, and `composed_gate_sound` for somebody who calls all three. `GateExec.lean` and `ExecGateExec.lean` have one for each program. Behind them stands what each definition in the contracts comes to: `ElfModel.lean` and `ExecGateModel.lean` for the file, `Blake3Model.lean` and `B3HdrModel.lean` for the hash, which is that of [the specification of BLAKE3 in Lean](../blake3/), `B32Model.lean` for the letters. These definitions are not copied by hand: `definitions_of` makes them from the text of the contracts, with the proof that they say the same ([how](../../proof-core/README.md#prove-what-a-contract-means)).
 
 ## Tests
 

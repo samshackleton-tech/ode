@@ -6,25 +6,24 @@ import FastB3X86
 # What the contracts of the fast `b3stdin` mean
 
 There are two, `carol_b3stdin_fast_x86_64.acc` and `carol_b3stdin_fast_arm64.acc`: each names the steps of its own code. Both mean the same: the program
-reads its whole input, of at most 2⁶⁴ − 1 bytes, writes its BLAKE3-256 hash in 64 hexadecimal digits and a new line
-(`FastBlakeModel.b3stdinOutput`, by the text of the specification of BLAKE3), and ends with the status 0; or it ends with another status after an error of
-the system.
+reads its whole input, of at most 2⁶⁴ − 1 bytes, writes its BLAKE3 hash (`Specified.blake3`, by the specification of BLAKE3 in Lean)
+in 64 hexadecimal digits and a new line (`Fast.hexLine`), and ends with the status 0; or it ends with another status after an error of the system.
 -/
 
 namespace FastB3Exec
-open Ode FastBlakeModel
+open Ode
 open InLean (Is cons_ nil_ name_)
+
+/-- What the program writes. -/
+def hash (input : List Nat) : List Nat := Fast.hexLine (Specified.blake3 input)
 
 theorem short {l : List Byte} (h : l.length ≤ 18446744073709551615) : (l.map (·.val)).length < 2 ^ 64 := by rw [List.length_map]; omega
 
-def x86_64 := Receipt.program FastX86.order FastX86.text (Receipt.Writes b3stdinOutput) fun most => Receipt.writes fun bytes value =>
+def x86_64 := Receipt.program FastX86.order FastX86.text (Receipt.Writes hash) fun most => Receipt.writes fun bytes value =>
   (Val.bytes_inj (Is.of_value (fun _ => FastX86.f21.said _ (cons_ (FastX86.f55.said _ (cons_ (name_ rfl) nil_)) nil_)) value)).trans (FastX86.x86_64 bytes (short (most _ rfl)))
-def arm64 := Receipt.program Fast.order Fast.text (Receipt.Writes b3stdinOutput) fun most => Receipt.writes fun bytes value =>
+def arm64 := Receipt.program Fast.order Fast.text (Receipt.Writes hash) fun most => Receipt.writes fun bytes value =>
   (Val.bytes_inj (Is.of_value (fun _ => Fast.f33.said _ (cons_ (Fast.f48.said _ (cons_ (name_ rfl) nil_)) nil_)) value)).trans (Fast.arm64 bytes (short (most _ rfl)))
 
 end FastB3Exec
 
-#print axioms FastBlakeModel.vector_blake3_0
-#print axioms FastBlakeModel.vector_blake3_abc
-#print axioms FastBlakeModel.vector_blake3_zeros1025
 receipts FastB3Exec.x86_64, FastB3Exec.arm64

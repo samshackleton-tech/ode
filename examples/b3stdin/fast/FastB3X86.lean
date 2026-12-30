@@ -5,7 +5,7 @@ import FastB3Common
 Lane i has not the chunk i but `reverse i`, its four bits read backwards. So the two halves of a subtree are always in lanes that one instruction joins. -/
 
 namespace FastX86
-open FastBlakeModel Fast
+open Blake3Words FastBlakeModel Fast
 open InLean (readLE leBytes)
 
 attribute [-simp] List.getD_eq_getElem?_getD
@@ -21,7 +21,7 @@ theorem finish_start (x : Block) (h : CV) (t n fl : Nat) : [x.words.getD 0 0 ^^^
     x.words.getD 7 0 ^^^ x.words.getD 15 0, x.words.getD 8 0 ^^^ (start h t n fl).words.getD 0 0, x.words.getD 9 0 ^^^ (start h t n fl).words.getD 1 0,
     x.words.getD 10 0 ^^^ (start h t n fl).words.getD 2 0, x.words.getD 11 0 ^^^ (start h t n fl).words.getD 3 0, x.words.getD 12 0 ^^^ (start h t n fl).words.getD 4 0,
     x.words.getD 13 0 ^^^ (start h t n fl).words.getD 5 0, x.words.getD 14 0 ^^^ (start h t n fl).words.getD 6 0, x.words.getD 15 0 ^^^ (start h t n fl).words.getD 7 0] =
-      (FastBlakeModel.finish x h).words := rfl
+      (Blake3Words.finish x h).words := rfl
 
 theorem lane16_eq {cvs ms rs : List Nat} {hs : Nat → CV} {bs : Nat → Block} {c : Nat → Nat} {n fl i : Nat} (C : Cvs 16 cvs hs) (B : Blocks 16 ms bs) (R : Rest 16 rs c n fl) (hi : i < 16)
     (hc : c i < 2 ^ 64) : lane16 cvs ms rs i = bytes (compress (hs i) (bs i) (c i) n fl).words := by
@@ -72,7 +72,7 @@ theorem Four.cut {ts a b c e : List Nat} {d d' i j m : Nat} (h : Four msg ts d n
   have := (h q hq).cut (q := 1024 * ts.getD q 0 + d') ij le (by omega)
   match q, hq with | 0, _ | 1, _ | 2, _ | 3, _ => exact this
 
-theorem columns_eq {ts a b c e : List Nat} {d : Nat} (F : Four msg ts d 3136 a b c e) : Blocks 16 (columns a b c e) fun i => FastBlakeModel.block msg (1024 * chunk ts i + d) 64 := by
+theorem columns_eq {ts a b c e : List Nat} {d : Nat} (F : Four msg ts d 3136 a b c e) : Blocks 16 (columns a b c e) fun i => Blake3Words.block msg (1024 * chunk ts i + d) 64 := by
   unfold columns
   refine blocks_of rfl fun i hi j hj => ?_
   have r := reverse_lt hi
@@ -122,9 +122,9 @@ def Numbers (t : List Nat) (first : Nat) : Prop :=
 variable {t : List Nat} {hs : Nat → Nat → CV} {first : Nat}
 
 theorem side_eq {d : Nat} (h : At msg (1024 * first + d) 31808 s) (C : Two t hs) (T : Numbers ct first) (hc : ∀ k, k < 2 → ∀ i, i < 16 → nth first k i < 2 ^ 64) (fl : Nat) {k : Nat} (hk : k < 2) :
-    Blocks 16 (side t s ct fl k) fun i => compress (hs k i) (FastBlakeModel.block msg (1024 * nth first k i + d) 64) (nth first k i) 64 fl := by
+    Blocks 16 (side t s ct fl k) fun i => compress (hs k i) (Blake3Words.block msg (1024 * nth first k i + d) 64) (nth first k i) 64 fl := by
   unfold side
-  refine group16_block_eq (hs := hs k) (bs := fun i => FastBlakeModel.block msg (1024 * nth first k i + d) 64) (cvs_of rfl fun i hi j hj => C k hk i hi j hj) (blocks_of rfl fun i hi j hj => ?_)
+  refine group16_block_eq (hs := hs k) (bs := fun i => Blake3Words.block msg (1024 * nth first k i + d) 64) (cvs_of rfl fun i hi j hj => C k hk i hi j hj) (blocks_of rfl fun i hi j hj => ?_)
     (rest_of (f := fun q => readLE ct 4 (4 * (32 * k + q))) (T k hk) 64 fl) (hc k hk)
   · have := reverse_lt hi
     rw [show (16 * j + i) % 16 = i by omega, show (16 * j + i) / 16 = j by omega]
@@ -343,8 +343,8 @@ theorem state_eq (k : Nat) : b3_state128 msg k = state128 side64 msg k := by
   | zero => rw [b3_state128, ite_eq_left rfl]; rfl
   | succ k ih => rw [b3_state128, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel, ih]; rfl
 
-theorem x86_64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (b3_hash msg) = b3stdinOutput msg := by
+theorem x86_64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (b3_hash msg) = hexLine (Specified.blake3 msg) := by
   rw [show b3_hash msg = Fast.hash side64 tail_cv msg by unfold b3_hash Fast.hash; rw [state_eq, state_eq]; rfl, hash_eq (parts lt) small lt]
-  exact hex_eq _
+  exact (hex_eq _).trans (congrArg hexLine (Specified.blake3_eq msg small)).symm
 
 end FastX86
