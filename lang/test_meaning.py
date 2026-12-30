@@ -399,9 +399,10 @@ class Conditions:
         near = lambda w: (self.r.choice(self.NEAR) * self.r.choice((1, 1, 1, 3)) + self.r.choice((-1, 0, 0, 1))) % (1 << w) if self.r.random() < .6 else self.r.randrange(12)
         return {**{x: near(int(t[1:])) for x, t in self.types.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
 
-    def meant(self, values):
-        """(may it be called with these, is what it says of the result true); None where that has no value."""
-        m = meaning.Meaning(self.text); d = m.contracts[0]
+    def meant(self, values, text=None):
+        """(may it be called with these, is what it says of the result true); None where that has no value. Of another text, in which the parameters may have other names, the same."""
+        m = meaning.Meaning(text or self.text); d = m.contracts[0]
+        if text: values = {**dict(zip((p.name for p in d.params), values.values())), "result": values["result"]}
         env = {**{p.name: (type_of(p.ty), values[p.name]) for p in d.params}, "result": (64, values["result"])}
         def true(e, env):
             try: return bool(m.value(e, env)[1])
@@ -410,7 +411,7 @@ class Conditions:
         for p in d.params:
             b = p.ty.base
             if isinstance(b, P.PredType): asked.append(true(b.pred, {b.var: env[p.name]}))
-            elif isinstance(b, P.IntType) and b.hi is not None: asked.append(b.lo.value <= values[p.name] < b.hi.value)
+            elif isinstance(b, P.IntType) and (b.lo or b.hi): asked.append((b.lo.value if b.lo else 0) <= values[p.name] < (b.hi.value if b.hi else 1 << 64))
         said = {k: [true(e, env) for c in d.contracts if c.kind == k for e in c.items] for k in ("requires", "ensures")}
         return tuple(None if None in all_of_it else all(all_of_it) for all_of_it in (asked + said["requires"], said["ensures"]))
 
@@ -427,6 +428,20 @@ class Conditions:
                 try: said = said and bool(spec.eval(ode.Numbers(), term(" ".join(of)), env))
                 except NO_VALUE: said = None
         return asked, said
+
+
+def renamed(text, r):
+    """The text with other names, among them those that a canonical text has; and where names have become alike, one hides the other. Some numbers have a name, and some clauses are one."""
+    ours, name = "a0 a1 a2 a3 v0 v1 v2 f0 f1 f2 C0 C1 C2 x".split(), r"(?<![\w.])[a-tv-z]\d*(?!\w)"
+    found = sorted(set(re.findall(name, text)))
+    new = dict(zip(found, r.sample([*ours, *(f"n{i}" for i in range(len(found)))], len(found)))) if r.random() < .5 else {n: r.choice(ours) if r.random() < .4 else n for n in found}
+    text = re.sub(name, lambda m: new[m[0]], text)
+    for const in r.sample(("C0", "C1", "a0", "v0"), r.randrange(3)):
+        if places := [m for m in re.finditer(r"(?<= )\d+(?=[ ,;)\n])", text) if text[:m.start()].count("{") and ">>" not in text[m.start() - 5:m.start()] and int(m[0]) < 1 << 64]:
+            m = r.choice(places)
+            text = f"const {const}: u64 = {m[0]}\n{text[:m.start()]}{const}{text[m.end():]}"
+    if r.random() < .5: text = re.sub(r"\n    (requires|ensures) ([^\n]*)\n    \1 ", r"\n    \1 \2, ", text)
+    return text.replace("[0..", "[..") if r.random() < .5 else text
 
 
 def replaced(text, r):
@@ -592,6 +607,28 @@ class TestMeaning(unittest.TestCase):
                 if asked: self.assertTrue(said == says or says is None and not said, f"{case.text}{values}\n{both[0]}")
                 seen[asks, says if asked else ""] += 1
         for what in ((True, True), (True, False), (False, "")): self.assertGreater(seen[what], 2000, seen)
+
+    def test_13_the_canonical_text_says_what_the_text_says(self):
+        """An ID is the hash of the canonical text, and the verifiers read that text alone. So to write a contract in the canonical way changes nothing that it says, whatever its names are."""
+        same = Counter()
+        for seed in range(4000):
+            r = random.Random(seed)
+            case = Conditions(r) if seed % 2 else None
+            text = renamed(case.text if case else Writer(seed, 1 + seed % 3).of_a_function(), r)
+            try: of, canonical = Function(text), ode_canon.canonicalize(text)["canonical"]
+            except (ValueError, ode.Err, RecursionError): continue                        # (names that have become alike can make a text that is no contract)
+            names = [p.name for p in of.d.params]
+            for _ in range(8):
+                if case: values = dict(zip(names, case.inputs().values())); values["result"] = r.randrange(300); said = [[x is True for x in case.meant(values, t)] for t in (text, canonical)]
+                else:
+                    values, there = of.inputs(r), Function(canonical)
+                    try: said = [of.meant(values)]
+                    except (NoValue, RecursionError): continue
+                    place = {f"a{i}": n for i, n in enumerate(names)}
+                    said.append({k if k == "result" else (place[k[0]], k[1]): v for k, v in there.meant(dict(zip(place, values.values()))).items()})
+                self.assertEqual(*said, f"seed {seed}, {values}\n{text}\n{canonical}")
+                same[bool(case)] += 1
+        self.assertGreater(min(same.values()), 10000, same)
 
     def test_04_the_contracts_in_this_repository(self):
         texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}

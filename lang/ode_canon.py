@@ -346,6 +346,7 @@ class _Canon2:
             vcount[0] += 1
             return f"v{vcount[0] - 1}"
         def go(e, env):
+            if isinstance(e, TypeRef): env = {}                     # (a type speaks of constants alone, and of the `x` in `{ x: T | P }`)
             if isinstance(e, IdentExpr):
                 if e.name in env:
                     return replace(e, name=env[e.name])
