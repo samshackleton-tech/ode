@@ -1218,10 +1218,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "bytes of the frame that are not known words" in reason:
         return "the proof has no matching 32-bit words for this vector read. Scalar slots are tracked separately."
-    if "a part of a list: not here yet" in reason:
+    if "a part of a list that is no array of bytes" in reason:
         return (
-            "hint: an `invariant` says what a range of an array is, `a[0..i] == f(...)[0..i]` (or `a[0..i] == [expr for j in 0..i]`); "
-            "other parts of a list can be said by a recursive `spec fn(..., i)`"
+            "hint: a part of an array that a definition gives has numbers for its ends, `f(...)[0..32]`; an `invariant` may say it up to its loop's variable, "
+            "`a[0..i] == f(...)[0..i]` (or `a[0..i] == [expr for j in 0..i]`), and a recursive `spec fn(..., i)` any other"
         )
     if "have initialized stack slots" in reason or "a stack slot is not initialized" in reason:
         if is_hl:

@@ -1191,54 +1191,6 @@ private theorem mutCall_semv_of_args {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     simp only [semv, mutCallBytes_eq hd hval]
     exact hval
 
-mutual
-private theorem findMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
-    {facts : List Row} {f : String} {args : List SVal} :
-    ∀ {act m : SVal}, findMutCallIn facts f args act = some m →
-      act.bounded nvars → act.valid ctx s0 ρ →
-      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
-        mutArgsPlainEq facts vs' args = true
-  | .mutCall n' f' vs', m, h, hb, hv => by
-    unfold findMutCallIn at h
-    by_cases hm : (f' == f && mutArgsPlainEq facts vs' args) = true
-    · simp only [hm, ↓reduceIte, Option.some.injEq] at h
-      subst h
-      simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      obtain ⟨rfl, ha⟩ := hm
-      exact ⟨n', vs', rfl, hb, hv, ha⟩
-    · simp only [hm, Bool.false_eq_true, ↓reduceIte] at h
-      have hvb : SVal.validList ctx s0 ρ vs' := by
-        simp only [SVal.valid] at hv
-        cases hfd : findDef ctx.defs f' with
-        | none => simp [hfd] at hv
-        | some d => simp only [hfd] at hv; exact hv.1
-      exact findMutCallInList_sound h hb hvb
-  | .put base _ _, m, h, hb, hv => by
-    unfold findMutCallIn at h
-    exact findMutCallIn_sound h hb.1 hv.1
-  | .lin _, _, h, _, _ | .region _, _, h, _, _ | .slice _ _ _, _, h, _, _
-  | .bool _, _, h, _, _ | .made _ _ _ _ _ _, _, h, _, _ | .inRun _, _, h, _, _ => by
-    simp [findMutCallIn] at h
-
-private theorem findMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
-    {facts : List Row} {f : String} {args : List SVal} :
-    ∀ {vs : List SVal} {m : SVal}, findMutCallInList facts f args vs = some m →
-      SVal.boundedList nvars vs → SVal.validList ctx s0 ρ vs →
-      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
-        mutArgsPlainEq facts vs' args = true
-  | [], _, h, _, _ => by simp [findMutCallInList] at h
-  | v :: more, m, h, hb, hv => by
-    unfold findMutCallInList at h
-    cases hf : findMutCallIn facts f args v with
-    | some m0 =>
-      simp only [hf, Option.some.injEq] at h
-      subst h
-      exact findMutCallIn_sound hf hb.1 hv.1
-    | none =>
-      simp only [hf] at h
-      exact findMutCallInList_sound h hb.2 hv.2
-end
-
 private theorem evalMutArg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     {actBase : SVal} {s s' : Sym} {res : SRes} {v : SVal} {items rest : Items}
     {env : List (String × Val)} {e : SExpr} {ρ : Nat → Int} {st : State}
@@ -1255,11 +1207,11 @@ private theorem evalMutArg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
     have hp := V.pure_ok h; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
     exact ⟨ρ, Carried.here H wf, sem, bd, rv⟩
   | tail c hi =>
-    cases hfm : findMutCallIn s.facts c.f c.args actBase with
+    cases hfm : findAnyMutCallIn s.facts c.f c.args actBase with
     | some m =>
       simp only [hfm] at h
       have hp := V.pure_ok h; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
-      obtain ⟨_, vs', rfl, hmB, hmV, ha⟩ := findMutCallIn_sound hfm habB habV
+      obtain ⟨_, vs', rfl, hmB, hmV, ha⟩ := findAnyMutCallIn_sound hfm habB habV
       have hcv := mutCall_semv_of_args hmV (mutArgsPlainEq_sound H.facts ha)
       exact ⟨ρ, Carried.here H wf, (sem.1 _).mpr hcv, hmB, hmV⟩
     | none =>
@@ -2251,7 +2203,7 @@ private theorem evalMutArg_shape {ctx : Ctx} {actBase : SVal} {s s' : Sym} {res 
   | list _ | bit _ => exact (refuse_ok h).elim
   | val _ => cases V.pure_ok h; rfl
   | tail c hi =>
-    cases hfm : findMutCallIn s.facts c.f c.args actBase with
+    cases hfm : findAnyMutCallIn s.facts c.f c.args actBase with
     | some _ => simp only [hfm] at h; cases V.pure_ok h; rfl
     | none => simp only [hfm] at h; exact argumentV_shape (opener_shape DEEP) h
 

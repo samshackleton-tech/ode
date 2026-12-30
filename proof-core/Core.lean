@@ -2718,6 +2718,7 @@ def findAnyMutCallIn (facts : List Row) (f : String) (args : List SVal) : SVal �
   | .mutCall n' f' vs' =>
     if f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
     else findAnyMutCallInList facts f args vs'
+  | .made _ vals _ _ _ _ => findAnyMutCallInList facts f args vals
   | .put base _ _ | .words base => findAnyMutCallIn facts f args base
   | _ => none
 
@@ -3151,6 +3152,14 @@ def listV (ctx : Ctx) (deeper : Deeper) (s : Sym) (c : SCall) : V (Option SVal �
             | _ => refuse "a list of things where a value is expected"
           else pure (none, s)
 
+/-- The bytes from `lo` to before `hi` of an array that is known as one value: a list made thing by thing, whose thing `x` is thing `lo + x` of it. -/
+def cutOut (ctx : Ctx) (v : SVal) (lo hi : Row) : V SVal :=
+  match mutValLen ctx v, Lin.isConst lo, Lin.isConst hi with
+  | some n, some a, some b =>
+    if 0 ≤ a ∧ a ≤ b ∧ b ≤ n then pure (.made ["a"] [v] "x" (.index (.name "a") (.bin "+" (.num a) (.name "x"))) (b - a).toNat 1)
+    else refuse "a part that is not within its list"
+  | _, _, _ => refuse "a part of a list that is no array of bytes, or between places that are no known numbers: not here yet"
+
 /-- A result as one of the things a definition is used with: a value, a list that a definition gives, or a number, which is
 held or found. -/
 def argumentV (ctx : Ctx) (deeper : Deeper) (s : Sym) : SRes → V (SVal × Sym)
@@ -3508,13 +3517,8 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     let (a, s) ← sevalWith ctx deeper false env s a
     let (i, s) ← sevalWith ctx deeper holdOk env s i
     let (o, s) ← numberVWith ctx deeper holdOk s i
-    match a with
-    | .val v => indexV ctx deeper s v o
-    | .tail c _ => do
-      match ← listV ctx deeper s c with
-      | (some v, s) => indexV ctx deeper s v o
-      | (none, _) => refuse "a byte of what is no run of bytes"
-    | _ => refuse "a byte of what is no run of bytes"
+    let (v, s) ← argumentV ctx deeper s a
+    indexV ctx deeper s v o
   | s, .call f args => do
     let (vs, s) ← sevalWith ctx deeper false env s args
     match vs with
@@ -3559,8 +3563,9 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     let (hi, s) ← sevalWith ctx deeper false env s hi
     let (lo, s) ← numberV ctx deeper s lo
     let (hi, s) ← numberV ctx deeper s hi
-    match a with
-    | .val (.region r) =>
+    let (v, s) ← argumentV ctx deeper s a
+    match v with
+    | .region r =>
       match ctx.contract.regions[r]? with
       | some (_, lenR) => do
         entail s.facts lo
@@ -3568,7 +3573,7 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
         entail s.facts (Lin.sub lenR.row hi)
         pure (.val (.slice r lo (Lin.sub hi lo)), s)
       | none => refuse "no such run of bytes"
-    | .val (.slice r off slen) =>
+    | .slice r off slen =>
       match ctx.contract.regions[r]? with
       | some _ => do
         entail s.facts off
@@ -3577,18 +3582,21 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
         entail s.facts (Lin.sub slen hi)
         pure (.val (.slice r (Lin.add off lo) (Lin.sub hi lo)), s)
       | none => refuse "no such run of bytes"
-    | _ => refuse "a part of a list: not here yet"
+    | v => do
+      let v ← cutOut ctx v lo hi
+      pure (.val v, s)
   | s, .withx a puts => do
     let (av, s) ← sevalWith ctx deeper false env s a
     let (pv, s) ← sevalWith ctx deeper false env s puts
-    match av, pv with
-    | .val mv, .list ps =>
+    let (mv, s) ← argumentV ctx deeper s av
+    match pv with
+    | .list ps =>
       match mutValLen ctx mv with
       | some n => do
         let mv' ← applyPuts s.facts n mv ps
         pure (.val mv', s)
       | none => refuse "a list with places replaced: expected a mutable byte run"
-    | _, _ => refuse "a list with places replaced: expected a mutable byte run"
+    | _ => refuse "a list with places replaced: expected a mutable byte run"
 termination_by _ e => sizeOf e
 
 /-- A use of a definition, opened once: a fact of what it is the same as, or of its value, plus any
@@ -5065,31 +5073,13 @@ def mutArgsEq (facts : List Row) : List SVal → List SVal → V Unit
   | _, _ => refuse "mutable byte-list call argument count differs"
 end
 
-mutual
-/-- Search an already-witnessed mutable byte-list `SVal` (`actBase`) for a nested `.mutCall`
-whose function name, length, and plain-equal arguments match `(n, f, args)`. -/
-def findMutCallIn (facts : List Row) (f : String) (args : List SVal) : SVal → Option SVal
-  | .mutCall n' f' vs' =>
-    if f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
-    else findMutCallInList facts f args vs'
-  | .put base _ _ => findMutCallIn facts f args base
-  | _ => none
-
-def findMutCallInList (facts : List Row) (f : String) (args : List SVal) : List SVal → Option SVal
-  | [] => none
-  | v :: more =>
-    match findMutCallIn facts f args v with
-    | some m => some m
-    | none => findMutCallInList facts f args more
-end
-
 /-- Resolve a single argument (or `let` RHS) inside a mutable byte-list specification expression:
 accepts values directly, reuses a plain-matching witnessed `.mutCall` of any length inside `actBase`
 without unfolding, or resolves a scalar call. -/
 def evalMutArg (ctx : Ctx) (actBase : SVal) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
   | .tail c hi =>
-    match findMutCallIn s.facts c.f c.args actBase with
+    match findAnyMutCallIn s.facts c.f c.args actBase with
     | some m => pure (m, s)
     | none => argumentV ctx (opener ctx DEEP) s (.tail c hi)
   | .list _ => refuse "a use of a definition inside another, whose value is not held"

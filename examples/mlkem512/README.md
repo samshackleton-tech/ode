@@ -27,9 +27,9 @@ code that samples the matrix branches on it, as other implementations do.
 
 | Function | Contract ID | What the trace may depend on |
 | --- | --- | --- |
-| `mlkem512_keygen(out ek_dk, d_seed, z_seed)` | `5yppioyeiwfkkkwllkkldz6v44x6zku7qycs3724dka7vbdpn6xa` | ρ, by `reveal rho_spec(d_seed)` |
-| `mlkem512_encaps(out ct_ss, ek, m)` | `6wo5tq27hr47bisvi4sc27f6lmhtauyjk2hhnipqafnzbvjzqkta` | `ek`, the public key |
-| `mlkem512_decaps(out ss, dk, ct)` | `6mf4urn4azzhl3i7otmnfndzwhqdublmgijxkzufsdfpv7ptthca` | ρ, by `reveal dk[1536..1568]` |
+| `mlkem512_keygen(out ek_dk, d_seed, z_seed)` | `ff4nzhbokm4sqvcq6334j3a6zg3rgesgub7s2vqb6gqvjomwlr6q` | ρ, by `reveal rho_spec(d_seed)` |
+| `mlkem512_encaps(out ct_ss, ek, m)` | `zwtlxh3ybvdfuw6357dwe6ieq2lmq2s3436uiivzqhgiz6kchkta` | `ek`, the public key |
+| `mlkem512_decaps(out ss, dk, ct)` | `vz4xukarokol6llb3wriyh7frsxv7govwao22japcqm6mk4szr3q` | ρ, by `reveal dk[1536..1568]` |
 
 ## Size and speed
 

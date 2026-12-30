@@ -463,6 +463,11 @@ spec fn middle(a: [8]u8) -> [2]u8 { let t = [a[4], a[5], a[6], a[7]]
   first_two(t) }
 spec fn digits() -> [5]u8 { [3, 1, 4, 1, 5] }
 spec fn masked(a: [8]u8, k: u8) -> [8]u8 { [a[j] ^ k for j in 0..8] }
+spec fn rolled8(a: [8]u8) -> [8]u8 { [a[7 - j] ^ 1 for j in 0..8] }
+spec fn rolled_end(a: [8]u8) -> [4]u8 {
+    let r = rolled8(a)
+    r[4..8]
+}
 spec fn turned_round(a: [4]u8) -> [4]u8 { [a[3 - j] for j in 0..4] }
 spec fn turned_often(a: [4]u8, n: nat) -> [4]u8 decreases n { if n == 0 { a } else { turned_round(turned_often(a, n - 1)) } }
 spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
@@ -752,6 +757,9 @@ fn do_turned_n(out o: [4]u8, a: [4]u8, n: vartime u64 in 0..8) ensures o == turn
     for i in 0..n invariant t == turned_often(a, i) { turn4(t) }
     copy4(out o, t)
 }
+fn half4(out o: [2]u8, b: [4]u8, off: vartime u64 in 0..3) ensures o == b[off..off + 2] {
+    for i in 0..2 invariant o[0..i] == b[off..off + 2][0..i] { o[i] := b[off + i] }
+}
 fn do_choose_rec(out o: [4]u8, a: [4]u8, k: vartime u64) ensures o == choose_rec(a, k) {
     if k == 0 { do_turned_n(out o, a, 1) } else { do_turned_n(out o, a, 2) }
 }
@@ -901,6 +909,16 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
         "var r: vartime u64 := 0\n for at in 0..32 step 8 invariant at == r * 8, r <= 4, o[0..r] == [nth(j, k) % 1000 for j in 0..4][0..r] { o.u64(at) := 3 * r + k\n r := r + 1 }", ("3 * r + k", "3 * r + k + r")),
     "a part of a list that has no value as a whole": ("a: []vartime u8, out b: [8]vartime u8", "-> vartime u64 requires a.len == 4 ensures b == padded(a), result == 0",
         "for i in 0..4 invariant b[0..i] == first8(a)[0..i] { b[i] := a[i] }\n unroll i in 4..8 { b[i] := 0 }\n return 0", ("result == 0", "result == nought(a)")),
+    "a part of what a definition gives": ("out o: [4]u8, a: [8]u8", "ensures o == rolled8(a)[2..6]", "unroll i in 0..4 { o[i] := a[5 - i] ^ 1 }", ("[2..6]", "[1..5]")),
+    "a part of what a definition gives, under a name": ("out o: [4]u8, a: [8]u8", "ensures o == rolled_end(a)", "unroll i in 0..4 { o[i] := a[3 - i] ^ 1 }", ("a[3 - i]", "a[i]")),
+    "a part of a part": ("out o: [4]u8, a: [8]u8", "ensures o == rolled8(a)[2..8][1..5]", "unroll i in 0..4 { o[i] := a[4 - i] ^ 1 }", ("[1..5]", "[2..6]")),
+    "a part given to a definition": ("out o: [4]u8, a: [8]u8", "ensures o == turned_round(rolled8(a)[0..4])", "unroll i in 0..4 { o[i] := a[4 + i] ^ 1 }", ("[0..4]", "[4..8]")),
+    "a part of what a definition that uses itself gives": ("out o: [2]u8, a: [4]u8, n: vartime u64 in 0..8", "ensures o == turned_often(a, n)[1..3]",
+        "var t: [4]u8\n do_turned_n(out t, a, n)\n o[0] := t[1]\n o[1] := t[2]", ("[1..3]", "[0..2]")),
+    "a part of an array with a place changed": ("out o: [2]u8, a: [4]u8, n: vartime u64 in 0..8", "ensures o == (turned_often(a, n) with [1: 7])[0..2]",
+        "var t: [4]u8\n do_turned_n(out t, a, n)\n o[0] := t[0]\n o[1] := 7", ("[1: 7]", "[2: 7]")),
+    "a part that a call copies": ("out o: [2]u8, a: [4]u8, n: vartime u64 in 0..8", "ensures o == turned_often(a, n)[2..4]",
+        "var t: [4]u8\n do_turned_n(out t, a, n)\n half4(out o, t, 2)", ("[2..4]", "[1..3]")),
     "a byte that is all of a number": ("x: u64 in 0..256", "-> u64 ensures result == x", "var t: [8]u8\n t.u64(0) := x\n return t[0]", ("in 0..256", "in 0..257")),
     "a place that arithmetic keeps within the array": (f"i: vartime u64, j: vartime u64, {FILLED}", "-> vartime u64 requires i <= j, j + 1 <= 16 ensures result == nth(i, k)",
         "var t: [16]vartime u8\n bytes(out t, k)\n return t[i]", ("j + 1 <= 16", "j <= 16")),

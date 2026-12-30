@@ -34,9 +34,9 @@ import ode_link
 
 KECCAK_SRC = ROOT / "examples/sha3/keccak_f1600.ode"
 KECCAK_CID = "nrhn2y7x4wsvwkjspolehoetb2ugssmjt7q5zaqfvpavi7ropvhq"
-KEYGEN_CID = "5yppioyeiwfkkkwllkkldz6v44x6zku7qycs3724dka7vbdpn6xa"
-ENCAPS_CID = "6wo5tq27hr47bisvi4sc27f6lmhtauyjk2hhnipqafnzbvjzqkta"
-DECAPS_CID = "6mf4urn4azzhl3i7otmnfndzwhqdublmgijxkzufsdfpv7ptthca"
+KEYGEN_CID = "ff4nzhbokm4sqvcq6334j3a6zg3rgesgub7s2vqb6gqvjomwlr6q"
+ENCAPS_CID = "zwtlxh3ybvdfuw6357dwe6ieq2lmq2s3436uiivzqhgiz6kchkta"
+DECAPS_CID = "vz4xukarokol6llb3wriyh7frsxv7govwao22japcqm6mk4szr3q"
 
 # Deterministic FIPS 203 ML-KEM-512 vectors certified against OpenSSL 4.1.1
 # (`openssl genpkey -algorithm ML-KEM-512 -pkeyopt hexseed:<d><z>` and

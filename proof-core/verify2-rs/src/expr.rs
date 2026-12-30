@@ -1174,6 +1174,7 @@ fn find_any_mut_call_in(
                 None
             }
         }
+        SpecVal::Made(list) => list.env.iter().find_map(|(_, v)| find_any_mut_call_in(facts, f, args, v)),
         SpecVal::Put(base, _, _) | SpecVal::Words(base) => find_any_mut_call_in(facts, f, args, base),
         _ => None,
     }
@@ -1261,6 +1262,21 @@ fn word_each(e: &SExpr) -> Option<(&SExpr, &str, usize)> {
 
 /// What a use of a definition gives, where that is a list: one that stands in memory, or that a definition was used with; one made thing by thing, every thing
 /// of which has a value; or one written out. (`Core.listV`)
+/// The bytes from `lo` to before `hi` of an array that is known as one value: a list made thing by thing, whose thing `x` is thing `lo + x` of it.
+fn cut_out(ctx: &FnCtx<'_>, v: &SpecVal, lo: &Row, hi: &Row) -> Result<SpecVal, String> {
+    let (Some(n), Some(a), Some(b)) = (ctx.mut_val_len(v), number(lo), number(hi)) else {
+        return Err("a part of a list that is no array of bytes, or between places that are no known numbers: not here yet".to_string());
+    };
+    if a.is_negative() || a > b || *b > Int::from(n) {
+        return Err("a part that is not within its list".to_string());
+    }
+    let count = (b - a).to_usize().ok_or("a part that is not within its list")?;
+    let node = |parts: &[&str]| SExpr::List(parts.iter().map(|p| SExpr::Atom(p.to_string())).collect());
+    let at = SExpr::List(vec![SExpr::Atom("bin".to_string()), SExpr::Atom("+".to_string()), node(&["num", &a.to_string()]), node(&["name", "x"])]);
+    let body = SExpr::List(vec![SExpr::Atom("index".to_string()), node(&["name", "a"]), at]);
+    Ok(SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body, count, elem: 1 })))
+}
+
 fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream: Option<&mut ProofStream<'_>>) -> Result<Option<SpecVal>, String> {
     if let Some(found) = find_witnessed_mut_call(st, f, args) {
         return Ok(Some(found));
@@ -1362,14 +1378,19 @@ pub fn bound_value(
 ) -> Result<SpecVal, String> {
     match eval_sexpr_mode(ctx, e, env, st, stream.as_deref_mut(), false)? {
         (SpecVal::Bool(_), _) => Err("a boolean value cannot be bound by `let`".to_string()),
-        (SpecVal::Bit(_), _) => Err("a bit condition where a value is expected".to_string()),
-        (call, hi) => match &call {
-            SpecVal::Call(f, args) => match list_v(ctx, st, f, args, stream.as_deref_mut())? {
-                Some(list) => Ok(list),
-                None => Ok(SpecVal::Row(as_num_with(ctx, call, hi, st, stream, 64, false)?)),
-            },
-            _ => Ok(call),
+        (v, hi) => argument_v(ctx, st, v, hi, stream),
+    }
+}
+
+/// A result as one of the things a definition is used with: a value, a list that a definition gives, or a number, which is held or found.
+fn argument_v(ctx: &FnCtx<'_>, st: &mut SymState, v: SpecVal, hi: Option<Int>, mut stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
+    match &v {
+        SpecVal::Call(f, args) => match list_v(ctx, st, f, args, stream.as_deref_mut())? {
+            Some(list) => Ok(list),
+            None => Ok(SpecVal::Row(as_num_with(ctx, v, hi, st, stream, 64, false)?)),
         },
+        SpecVal::Bit(_) => Err("a bit condition where a value is expected".to_string()),
+        _ => Ok(v),
     }
 }
 
@@ -1388,21 +1409,7 @@ pub fn eval_arguments(
     }
     let mut args = Vec::with_capacity(raw.len());
     for (v, hi) in raw.into_iter().rev() {
-        args.push(match v {
-            SpecVal::Call(ref cf, ref cargs) => {
-                if let Some(list) = list_v(ctx, st, cf, cargs, stream.as_deref_mut())? {
-                    list
-                } else {
-                    SpecVal::Row(as_num_with(
-                        ctx, v, hi, st, stream.as_deref_mut(), 64, false,
-                    )?)
-                }
-            }
-            SpecVal::Bit(_) => {
-                return Err("a bit condition where a value is expected".to_string());
-            }
-            other => other,
-        });
+        args.push(argument_v(ctx, st, v, hi, stream.as_deref_mut())?);
     }
     args.reverse();
     Ok(args)
@@ -1824,28 +1831,25 @@ pub(crate) fn eval_sexpr_mode(
             if items.len() != 3 {
                 return Err(format!("malformed index expr {e:?}"));
             }
-            let (bv, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let (bv, bv_hi) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
-            let list = match &bv {
-                SpecVal::Call(f, args) => list_v(ctx, st, f, args, stream.as_deref_mut())?.ok_or("a byte of what is no run of bytes")?,
-                _ => bv,
-            };
+            let list = argument_v(ctx, st, bv, bv_hi, stream.as_deref_mut())?;
             index_v(ctx, st, &list, &idx, stream.ok_or("reading an array needs a proof stream")?)
         }
         "slice" => {
             if items.len() != 4 {
                 return Err(format!("malformed slice expr {e:?}"));
             }
-            let (bv, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let (bv, bv_hi) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
             let (lo_raw, lo_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
             let (hi_raw, hi_byte) =
                 eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), false)?;
             let lo = as_num_with(ctx, lo_raw, lo_byte, st, stream.as_deref_mut(), 64, false)?;
             let hi = as_num_with(ctx, hi_raw, hi_byte, st, stream.as_deref_mut(), 64, false)?;
-            match bv {
+            match argument_v(ctx, st, bv, bv_hi, stream.as_deref_mut())? {
                 SpecVal::Buf(buf) if ctx.buf_len.contains_key(&buf) => {
                     if let Some(ref mut strm) = stream {
                         entail(&st.facts, &lo, strm)?;
@@ -1864,7 +1868,7 @@ pub(crate) fn eval_sexpr_mode(
                     }
                     Ok((SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)), None))
                 }
-                _ => Err(format!("slice on non-buffer {:?}", items[1])),
+                v => Ok((cut_out(ctx, &v, &lo, &hi)?, None)),
             }
         }
         "ifx" => {
@@ -1953,8 +1957,9 @@ pub(crate) fn eval_sexpr_mode(
             if items.len() < 2 {
                 return Err(format!("malformed with expr {e:?}"));
             }
-            let (base, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let (base, hi) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
             let ps = eval_arguments(ctx, &items[2..], env, st, stream.as_deref_mut())?;
+            let base = argument_v(ctx, st, base, hi, stream.as_deref_mut())?;
             let Some(n) = ctx.mut_val_len(&base) else {
                 return Err("a list with places replaced: expected a mutable byte run".to_string());
             };
@@ -3629,30 +3634,6 @@ pub(crate) fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
     (cur.clone(), puts)
 }
 
-fn find_mut_call_in(
-    facts: &FactList,
-    f: &str,
-    args: &[SpecVal],
-    act: &SpecVal,
-) -> Option<SpecVal> {
-    match act {
-        SpecVal::MutCall(_, f2, vs2) => {
-            if f2 == f && mut_args_plain_eq(facts, vs2, args) {
-                Some(act.clone())
-            } else {
-                for v in vs2 {
-                    if let Some(found) = find_mut_call_in(facts, f, args, v) {
-                        return Some(found);
-                    }
-                }
-                None
-            }
-        }
-        SpecVal::Put(base, _, _) => find_mut_call_in(facts, f, args, base),
-        _ => None,
-    }
-}
-
 fn eval_mut_arg(
     ctx: &FnCtx<'_>,
     _n: usize,
@@ -3664,7 +3645,7 @@ fn eval_mut_arg(
 ) -> Result<SpecVal, String> {
     match raw {
         SpecVal::Call(ref f, ref args) => {
-            if let Some(found) = find_mut_call_in(&st.facts, f, args, act_base) {
+            if let Some(found) = find_any_mut_call_in(&st.facts, f, args, act_base) {
                 return Ok(found);
             }
             if let Some(v) = list_v(ctx, st, f, args, Some(stream))? {

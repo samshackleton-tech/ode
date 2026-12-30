@@ -347,9 +347,6 @@ spec fn encode_comp1_spec(w: [256]u16) -> [32]u8 {
 
 // ---- Keys and ciphertexts, put together ----
 
-// The first or the second 32 bytes of what G gives.
-spec fn half_spec(b: [64]u8, off: nat) -> [32]u8 { [b[off + i] for i in 0..32] }
-
 spec fn pack_ek_spec(t0: [384]u8, t1: [384]u8, rho: [32]u8) -> [800]u8 {
     [if i < 384 { t0[i] } else if i < 768 { t1[i - 384] } else { rho[i - 768] } for i in 0..800]
 }
@@ -457,12 +454,12 @@ spec fn kg_pack_all_spec(ek: [800]u8, s0: [256]u16, s1: [256]u16, z_seed: [32]u8
 }
 
 // The first half of G(d || 2): the seed of the matrix, which is a part of the public key.
-spec fn rho_spec(d_seed: [32]u8) -> [32]u8 { half_spec(sha3_512_33_spec(d_seed, 2), 0) }
+spec fn rho_spec(d_seed: [32]u8) -> [32]u8 { sha3_512_33_spec(d_seed, 2)[0..32] }
 
 // Algorithm 16, with algorithm 13: the public key, then the private one, which is s, the public key, its hash and z.
 spec fn mlkem512_keygen_spec(d_seed: [32]u8, z_seed: [32]u8) -> [2432]u8 {
     let rho = rho_spec(d_seed)
-    let sigma = half_spec(sha3_512_33_spec(d_seed, 2), 32)
+    let sigma = sha3_512_33_spec(d_seed, 2)[32..64]
     let s0 = sample_cbd3_ntt_spec(sigma, 0)
     let s1 = sample_cbd3_ntt_spec(sigma, 1)
     let ek = kg_build_ek_spec(rho, sigma, s0, s1)
@@ -473,8 +470,8 @@ spec fn mlkem512_keygen_spec(d_seed: [32]u8, z_seed: [32]u8) -> [2432]u8 {
 spec fn mlkem512_encaps_spec(ek: [800]u8, m: [32]u8) -> [800]u8 {
     let h_ek = sha3_256_800_spec(ek)
     let kr = sha3_512_64_spec(m, h_ek)
-    let k_ss = half_spec(kr, 0)
-    let r_seed = half_spec(kr, 32)
+    let k_ss = kr[0..32]
+    let r_seed = kr[32..64]
     let ct = pke_encrypt_spec(ek[0..768], ek[768..800], m, r_seed)
     pack_ct_ss_spec(ct, k_ss)
 }
@@ -500,13 +497,13 @@ spec fn pke_decrypt_spec(dk: [1632]u8, ct: [768]u8) -> [32]u8 {
 
 // 1 where the ciphertext is the one that the message in it gives.
 spec fn decaps_ct_ok_spec(dk: [1632]u8, rho: [32]u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8) -> u64 {
-    let r_p = half_spec(kr, 32)
+    let r_p = kr[32..64]
     let ct_p = pke_encrypt_spec(dk[768..1536], rho, m_p, r_p)
     if ct_diff_steps_spec(ct, ct_p, 768) == 0 { 1 } else { 0 }
 }
 
 spec fn decaps_finish_spec(dk: [1632]u8, rho: [32]u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8) -> [32]u8 {
-    let k_p = half_spec(kr, 0)
+    let k_p = kr[0..32]
     let z = dk[1600..1632]
     let k_bar = shake256_800_32_spec(z, ct)
     let ok = decaps_ct_ok_spec(dk, rho, ct, m_p, kr)
@@ -1210,8 +1207,8 @@ fn encode_comp1(out o: [32]u8, w: [256]u16) ensures o == encode_comp1_spec(w) {
     }
 }
 
-fn half(out o: [32]u8, b: [64]u8, off: vartime u64 in 0..33) ensures o == half_spec(b, off) {
-    for i in 0..32 invariant o[0..i] == half_spec(b, off)[0..i] { o[i] := b[off + i] }
+fn half(out o: [32]u8, b: [64]u8, off: vartime u64 in 0..33) ensures o == b[off..off + 32] {
+    for i in 0..32 invariant o[0..i] == b[off..off + 32][0..i] { o[i] := b[off + i] }
 }
 fn slice384_768(out o: [384]u8, b: [768]u8, off: vartime u64 in 0..385) ensures o == b[off..off + 384] {
     for i in 0..384 invariant o[0..i] == b[off..off + 384][0..i] { o[i] := b[off + i] }
