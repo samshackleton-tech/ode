@@ -862,6 +862,11 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     v
 }
 
+/// Is the number seen at once to lie in `[0, 2^64)`? (`Core.inRangeFast`)
+pub fn in_range_fast(st: &SymState, r: &Row) -> bool {
+    (st.facts.plain(r) && st.facts.plain(&r_sub(&r_const_u64(M64_U64), r))) || row_word32_upper(st, r).is_some_and(|most| most <= Int::from(M64_U64))
+}
+
 pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     match (st.facts.const_of(x), st.facts.const_of(y)) {
         (Some(cx), Some(cy)) => return r_const(rem_floor_pos(&(cx * cy), &pow2(64))),
@@ -1164,13 +1169,8 @@ pub fn eval_table_expr(
                 let (a, b, mk) = eval2(st, stream)?;
                 let m64 = r_const_u64(M64_U64);
                 let raw = r_add(&a, &b);
-                if st.facts.plain(&raw) && st.facts.plain(&r_sub(&m64, &raw)) {
+                if in_range_fast(st, &raw) {
                     return Ok((TableVal::Row(raw), mk));
-                }
-                if let Some(ub) = row_word32_upper(st, &raw) {
-                    if ub <= Int::from(M64_U64) {
-                        return Ok((TableVal::Row(raw), mk));
-                    }
                 }
                 let res = r_add(&r_signed(&a), &r_signed(&b));
                 let plain_ok = st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res));
@@ -1193,18 +1193,11 @@ pub fn eval_table_expr(
                 let (a, b, mk) = eval2(st, stream)?;
                 let m64 = r_const_u64(M64_U64);
                 let raw = r_sub(&a, &b);
-                if st.facts.plain(&raw) && st.facts.plain(&r_sub(&m64, &raw)) {
+                if in_range_fast(st, &raw) {
                     return Ok((TableVal::Row(raw), mk));
                 }
-                if let Some(ub) = row_word32_upper(st, &raw) {
-                    if ub <= Int::from(M64_U64) {
-                        return Ok((TableVal::Row(raw), mk));
-                    }
-                }
                 let res = r_sub(&a, &r_signed(&b));
-                let plain_ok = (st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res)))
-                    || row_word32_upper(st, &res).is_some_and(|ub| ub <= Int::from(M64_U64));
-                if !plain_ok && matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
+                if !in_range_fast(st, &res) && matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
                     stream.pos += 1;
                     let wrapped = sym_low(&r_add(&r_sub(&a, &b), &r_const(pow2(64))), &pow2(64), st);
                     return Ok((TableVal::Row(wrapped), mk));
@@ -1253,8 +1246,7 @@ pub fn eval_table_expr(
                     return Ok((TableVal::Row(r_scale(&scale, &a)), mk));
                 }
                 if tag_s == "wrap" {
-                    let low_a = sym_low(&a, &lim, st);
-                    return Ok((TableVal::Row(r_scale(&scale, &low_a)), mk));
+                    return Ok((TableVal::Row(sym_low(&r_scale(&scale, &a), &pow2(64), st)), mk));
                 }
                 Err(format!("expected `exact` or `wrap` for shl64, got `{tag_s}`"))
             }

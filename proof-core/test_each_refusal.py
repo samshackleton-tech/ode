@@ -5413,16 +5413,6 @@ CASES = [
         "for accord_3lrech7wodpaaeixu5owqmhqvktiytrrciw45uphjbc3bl2nnfua\n",
         "disjoint a0 a1 1\nensuresw a0", "disjoint a0 a1 1\nhidden a1\nensuresw a0"),
     (
-        "a product of two 32-bit words: not here yet",
-        "a product of two 32-bit words: not here yet",
-        "fn f\n"
-        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
-        "i 2 3 .ret\n"
-        "arg a0 number\n"
-        "returns (bin % (name a0) (num 4294967296))\n",
-        "for f\n",
-        "(bin % (name a0) (num 4294967296))", "(bin *32 (bin % (name a0) (num 4294967296)) (bin % (name a0) (num 4294967296)))"),
-    (
         "a word moved or turned by what is no number",
         "a word moved or turned by what is no number",
         "fn f\n"

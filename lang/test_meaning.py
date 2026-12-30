@@ -471,6 +471,12 @@ def read(texts):
 PAIRS = (
     ("the width of a sum inside a cast", "(x: u64, y: u64) -> u32\n    ensures result == u32((x +% y) >> 40)",
      "let s: u64 = x +% y\n    return u32(s >> 40)", "return 0"),
+    ("a shift that wraps, as an operand", "(x: u64) -> u64\n    ensures result == x ^ u64(x << 13)", "return x ^ (x << 13)", "return x ^ (x << 12)"),
+    ("a shift of what has wrapped", "(x: u64) -> u64\n    ensures result == (x +% x) *% u64((x +% x) << 8)",
+     "let t: u64 = x +% x\n    let s: u64 = t << 8\n    return t *% s", "let t: u64 = x +% x\n    let s: u64 = x << 8\n    return t *% s"),
+    ("a product of two u32, compared", "(x: u32, y: u32) -> bool\n    ensures result == (x *% y < y)", "let t: u32 = x *% y\n    return t < y",
+     "let a: u64 = x\n    let b: u64 = y\n    let t: u64 = a *% b\n    return t < b"),
+    ("a difference that is seen not to wrap", "(x: u64, z: u64) -> u64\n    requires 3 <= x\n    ensures result == z | (x -% 3)", "return z | (x -% 3)", "return z | (x -% 2)"),
     ("a sum of u32 given as a u64", "(x: u32, y: u32) -> u64\n    ensures result == u64(x +% y)",
      "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
     ("the same without a cast", "(x: u32, y: u32) -> u64\n    ensures result == x +% y",
@@ -495,6 +501,8 @@ PAIRS = (
      "return x >>> 24", "return x >>> 25"),
     ("an array of u64 in an array", "(x: [2]u64, y: [2]u64) -> u64\n    ensures result == [x, y][1][0]", "return y[0]", "return y[0] & 255"),
     ("an array of u16 in a named array", "(x: [4]u16, y: [4]u16) -> u64\n    ensures result == of_two(x, y)", "return y[1]", "return (y[0] >> 8) & 255"),
+    ("a number that has wrapped, by its bytes", "(mut a: [8]u8, y: u64)\n    ensures a == old(a) with [" + ", ".join(f"{i}: (y +% y) / {256 ** i} % 256" for i in range(8)) + "]",
+     "a.u64(0) := y +% y", "a.u64(0) := y"),
 )
 DEFINITIONS = """\
 spec fn two(x: u32) -> [2]u32 { [x, x +% 1] }

@@ -249,11 +249,11 @@ theorem lowOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 < 
           exact (symSplit_sound H.facts H.known (show bounded x.coeff.length x from Nat.le_refl _) pos hsp).2.1
         | none =>
           simp only [hsp] at h
-          cases hd : divided s x m with
+          cases hd : divided s (wrapBy x m).2.1 (wrapBy x m).2.2 with
           | some q =>
             simp only [hd] at h
             injection h with h; subst h
-            rw [ev_var]; exact (divided_sound H pos hd).2
+            rw [ev_scale, ev_var, (divided_sound H (wrapBy_ev x pos ρ).2.1 hd).2]; exact wrapBy_rest x pos ρ
           | none =>
             simp only [hd] at h
             split at h

@@ -98,6 +98,11 @@ theorem bounded_tightenRow {n : Nat} {r : Row} (ha : bounded n r) : bounded n (t
   · simp [bounded, List.length_map]; exact ha
   · exact ha
 
+theorem bounded_wrapBy {n : Nat} {x : Row} {m : Int} (hx : bounded n x) : bounded n (wrapBy x m).2.1 := by
+  unfold wrapBy; split
+  · simp [bounded, List.length_map]; exact hx
+  · exact hx
+
 theorem bounded_primNeqRow {n : Nat} {r : Row} (ha : bounded n r) : bounded n (primNeqRow r) := by
   unfold primNeqRow; dsimp only; split
   · simp [bounded, List.length_map]; exact ha

@@ -857,9 +857,9 @@ theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           injection this with hp _
           injection hp with h1 h2
           subst h1 h2
-          obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
-          refine ⟨ρ', c, _, rfl, br, ?_⟩
-          simp [binop, semv, nr, ym, pos]
+          obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf (bounded_wrapBy (m := m) hx) (wrapBy_ev x pos ρ).2.1
+          refine ⟨ρ', c, _, rfl, bounded_scale _ br, ?_⟩
+          simp [binop, semv, nr, ym, pos, wrapBy_rest x pos ρ]
     next => exact (refuse_ok h).elim
 
 /-- A quotient: what `Sym.quotRem` gives is the quotient there is. -/
@@ -918,20 +918,6 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           refine ⟨ρ', c, _, rfl, bq, ?_⟩
           simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
-
-theorem isU64_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : isU64 s r items = .ok ((), rest)) :
-    0 ≤ ev ρ r ∧ ev ρ r < M64 := by
-  unfold isU64 at h
-  split at h
-  · next hw =>
-    rcases Bool.or_eq_true _ _ |>.mp hw with hw | hb
-    · have := isWord32_sound H hw; unfold W32i at this; unfold M64; omega
-    · exact knownBelow_sound H hb
-  · obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have g0 := entail_sound h1 ρ H.facts
-    have g1 := entail_sound h2 ρ H.facts
-    simp only [ev_sub, ev_const] at g1
-    unfold M64 at *; omega
 
 theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : sxor s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -5364,7 +5350,7 @@ private theorem sdivMod_shape {quot : Bool} {kind : String} {s s' : Sym} {x y : 
         simp only [hx] at h
         cases hs : symSplit s.facts s.known x m with
         | some qr => simp only [hs] at h; cases V.pure_ok h; rfl
-        | none => simp only [hs] at h; cases V.pure_ok h; exact quotRem_shape s x m
+        | none => simp only [hs] at h; cases V.pure_ok h; exact quotRem_shape s _ _
     · simp only [hm, ↓reduceIte] at h; exact (refuse_ok h).elim
 
 private theorem sxor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}

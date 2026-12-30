@@ -1815,6 +1815,14 @@ def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
     | some u => decide (u ≤ hi)
     | none => false)
 
+/-- A remainder by 2^64 is a wrap, and what all of `x` has in common with 2^64 is taken out of it, `(g * b) % (g * n) = g * (b % n)`: so what a
+contract says as `u64(b << 13)` or `b *% 8192` and what the machine shifts are one number. (`g`, `b`, `n`; by any other `m` nothing is taken out.) -/
+def wrapBy (x : Row) (m : Int) : Int × Row × Int :=
+  if m == M64 && x.constant % 2 == 0 && x.coeff.all (· % 2 == 0) then       -- (else they have none in common: asked first, as most have not)
+    let g : Int := (Nat.gcd (Nat.gcd (coeffGcd x.coeff) x.constant.natAbs) M64 : Nat)
+    (g, ⟨x.coeff.map (· / g), x.constant / g⟩, m / g)
+  else (1, x, m)
+
 /-- The remainder of a number by a divisor above zero: worked out where every multiple in the number is a
 multiple of the divisor (so where the number is one of the table's); the number itself where it is seen at
 once to be below the divisor; exact split where the non-multiple remainder is seen below the divisor;
@@ -1825,7 +1833,9 @@ def symLow (s : Sym) (x : Row) (m : Int) : Row × Sym :=
   else if rowBoundedBy s.facts x (m - 1) then (x, s)
   else match symSplit s.facts s.known x m with
     | some (_, r) => (r, s)
-    | none => ((symDivide s x m).2.1, (symDivide s x m).2.2)
+    | none =>
+      let w := wrapBy x m
+      (Lin.scale w.1 (symDivide s w.2.1 w.2.2).2.1, (symDivide s w.2.1 w.2.2).2.2)
 
 /-- The quotient likewise. -/
 def symQuot (s : Sym) (x : Row) (m : Int) : Row × Sym :=
@@ -2388,7 +2398,7 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
       if 0 ≤ k ∧ k < 64 then do
         let kept ← if k ≤ 32 && isWord32Row s x then pure true else staysBelow s.facts x (2 ^ (64 - k.toNat))
         if kept then pure (.lin (Lin.scale (2 ^ k.toNat) x), s)
-        else let d := symLow s x (2 ^ (64 - k.toNat)); pure (.lin (Lin.scale (2 ^ k.toNat) d.1), d.2)
+        else let d := symLow s (Lin.scale (2 ^ k.toNat) x) M64; pure (.lin d.1, d.2)
       else refuse "a shift by 64 or more"
     | none => refuse "a shift by what is no number of the table: not here yet"
   else if f == "shr64" then
@@ -2548,8 +2558,9 @@ def sdivMod (quot : Bool) (kind : String) (s : Sym) (x y : Row) : V (SRes × Sym
         match symSplit s.facts s.known x m with
         | some (q, r) => pure (.val (.lin (if quot then q else r)), s)
         | none =>
-          let qr := s.quotRem x m
-          pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
+          let w := if quot then (1, x, m) else wrapBy x m
+          let qr := s.quotRem w.2.1 w.2.2
+          pure (.val (.lin (if quot then qr.1 else Lin.scale w.1 qr.2.1)), qr.2.2)
     else refuse s!"a {kind} by a number that is not above zero"
   | none => refuse s!"a {kind} by what is no number of the specification: not here yet"
 
@@ -3249,9 +3260,11 @@ def modOp (s : Sym) (op : String) (a b : Row) : V (Row × Sym) :=
     match Lin.isConst a, Lin.isConst b with
     | some k, _ => pure (symLow s (Lin.scale k b) W32i)
     | none, some k => pure (symLow s (Lin.scale k a) W32i)
-    | none, none => refuse "a product of two 32-bit words: not here yet"
+    | none, none => V.bind (isU64 s a) fun _ => V.bind (isU64 s b) fun _ =>       -- (the low half of the product that the machine makes)
+      pure (symLow (symMul64Known s a b).2 (symMul64Known s a b).1 W32i)
   else if op == "+64" then pure (symLow s (Lin.add a b) M64)
   else if op == "-64" then
+    if inRangeFast s (Lin.sub a b) then pure (Lin.sub a b, s) else
     let (a', s) := symLow s a M64
     let (b', s) := symLow s b M64
     pure (symLow s (Lin.sub (Lin.add a' (Lin.const M64)) b') M64)
@@ -5353,8 +5366,9 @@ def lowOf (s : Sym) (x : Row) (m : Int) : Option Row :=
     match symSplit s.facts s.known x m with
     | some (_, rem) => some rem
     | none =>
-      match divided s x m with
-      | some q => some (Lin.var (q + 1))
+      let w := wrapBy x m
+      match divided s w.2.1 w.2.2 with
+      | some q => some (Lin.scale w.1 (Lin.var (q + 1)))
       | none =>
         -- a multiple of the divisor and a number seen at once to lie from 0 to below the divisor: that number
         if within s.facts (Lin.rest x m) m then some (Lin.rest x m)

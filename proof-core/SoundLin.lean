@@ -757,6 +757,32 @@ theorem tightenRow_holds_iff (r : Row) (ρ : Nat → Int) :
       omega
   next => exact Iff.rfl
 
+/-- What `wrapBy` takes out: a number `g` above zero, of which both the number and the divisor are multiples. -/
+theorem wrapBy_ev (x : Row) {m : Int} (pos : 0 < m) (ρ : Nat → Int) :
+    0 < (wrapBy x m).1 ∧ 0 < (wrapBy x m).2.2 ∧ (wrapBy x m).1 * ev ρ (wrapBy x m).2.1 = ev ρ x ∧ (wrapBy x m).1 * (wrapBy x m).2.2 = m := by
+  unfold wrapBy
+  by_cases hm : (m == M64 && x.constant % 2 == 0 && x.coeff.all (· % 2 == 0)) = true
+  · simp only [hm, ↓reduceIte]
+    have e : m = (M64 : Nat) := beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hm).1).1
+    generalize hg : Nat.gcd (Nat.gcd (coeffGcd x.coeff) x.constant.natAbs) M64 = g
+    have g0 : (0 : Int) < (g : Int) := by rw [← hg]; exact Int.ofNat_lt.mpr (Nat.gcd_pos_of_pos_right _ (by decide))
+    have dl : (g : Int) ∣ (Nat.gcd (coeffGcd x.coeff) x.constant.natAbs : Nat) := by rw [← hg]; exact Int.ofNat_dvd.mpr (Nat.gcd_dvd_left _ _)
+    have dm : (g : Int) ∣ m := by rw [e, ← hg]; exact Int.ofNat_dvd.mpr (Nat.gcd_dvd_right _ _)
+    have dc : ∀ c ∈ x.coeff, (g : Int) ∣ c := fun c hc =>
+      Int.dvd_trans dl (Int.dvd_trans (Int.ofNat_dvd.mpr (Nat.gcd_dvd_left _ _)) (dvd_coeffGcd_mem hc))
+    have dk : (g : Int) ∣ x.constant := Int.dvd_trans dl (Int.ofNat_dvd_left.mpr (Nat.gcd_dvd_right _ _))
+    have hmul : (g : Int) * (m / g) = m := Int.mul_ediv_cancel' dm
+    refine ⟨g0, Int.ediv_pos_of_pos_of_dvd pos (Int.le_of_lt g0) dm, ?_, hmul⟩
+    show (g : Int) * (Arithmetic.dot (x.coeff.map (fun c => c / (g : Int))) ρ + x.constant / g) = Arithmetic.dot x.coeff ρ + x.constant
+    rw [Int.mul_add, dot_map_ediv_mul dc ρ, Int.mul_ediv_cancel' dk]
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨by decide, pos, Int.one_mul _, Int.one_mul _⟩
+
+/-- So `g` times the remainder of what is left is the remainder. -/
+theorem wrapBy_rest (x : Row) {m : Int} (pos : 0 < m) (ρ : Nat → Int) : (wrapBy x m).1 * (ev ρ (wrapBy x m).2.1 % (wrapBy x m).2.2) = ev ρ x % m := by
+  obtain ⟨g0, _, ex, em⟩ := wrapBy_ev x pos ρ
+  rw [← Int.mul_emod_mul_of_pos _ _ g0, ex, em]
+
 theorem primNeqRow_ev_mul (r : Row) (ρ : Nat → Int) :
     ∃ g : Int, 0 < g ∧ g * ev ρ (primNeqRow r) = ev ρ r := by
   unfold primNeqRow

@@ -631,16 +631,17 @@ def derive_divmod(system, limit=4000, stats=None):
 
     # Step 1.5: nested Euclidean division quotient-matching (`X = d*q1 + r1`, `X = (k*d)*q2 + r2`,
     # `q1 = k*q1p + r1p` with `0 <= r1 < d`, `0 <= r2 < k*d`, `0 <= r1p < k` => `q1p == q2` via 2 GCD cuts).
+    # `X` is one unknown or a sum of multiples (a number that has wrapped can be `2^k * r`): the terms above zero are its key.
     have_s = set(rows)
     divs_by_x = {}
     for f in rows:
-        if f.k != 0 or len(f.c) != 3 or (-f) not in have_s:
+        if f.k != 0 or not 3 <= len(f.c) <= 12 or (-f) not in have_s:
             continue
-        pos1 = [v for v, a in f.c if a == 1]
+        x = tuple((v, a) for v, a in f.c if a > 0)
         neg1 = [v for v, a in f.c if a == -1]
         big = [(v, -a) for v, a in f.c if a <= -2]
-        if len(pos1) == 1 and len(neg1) == 1 and len(big) == 1:
-            x, r, (q, d) = pos1[0], neg1[0], big[0]
+        if x and len(neg1) == 1 and len(big) == 1:
+            r, (q, d) = neg1[0], big[0]
             if r in lb and r in ub and lb[r][0] >= 0 and ub[r][0] <= d - 1:
                 divs_by_x.setdefault(x, []).append((d, q, r, f, -f))
 
@@ -654,7 +655,7 @@ def derive_divmod(system, limit=4000, stats=None):
         if len(dlist) < 2:
             continue
         for d, q1, r1, p1, n1 in dlist:
-            sub = divs_by_x.get(q1)
+            sub = divs_by_x.get(((q1, 1),))
             if not sub:
                 continue
             for D, q2, r2, p2, n2 in dlist:

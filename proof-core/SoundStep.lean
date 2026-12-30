@@ -1684,8 +1684,10 @@ theorem symLow_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
           exact ⟨ρ, Carried.here H wf, hr, br⟩
         | none =>
           simp only [symLow, hk, hw, hp, hs, Bool.false_eq_true, ↓reduceIte]
-          obtain ⟨ρ', c, _, hr, _, br⟩ := symDivide_sound (ctx := ctx) (s0 := s0) H wf hx pos x0
-          exact ⟨ρ', c, hr, br⟩
+          obtain ⟨g0, n0, ex, _⟩ := wrapBy_ev x pos ρ
+          have b0 : 0 ≤ ev ρ (wrapBy x m).2.1 := Int.nonneg_of_mul_nonneg_right (by rw [ex]; exact x0) g0
+          obtain ⟨ρ', c, _, hr, _, br⟩ := symDivide_sound (ctx := ctx) (s0 := s0) H wf (bounded_wrapBy hx) n0 b0
+          exact ⟨ρ', c, by rw [ev_scale, hr]; exact wrapBy_rest x pos ρ, bounded_scale _ br⟩
 
 theorem symQuot_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x) (pos : 0 < m) (x0 : 0 ≤ ev ρ x) :
@@ -3332,17 +3334,16 @@ theorem symPrim_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : 
                     refine ⟨ρ, Carried.here H wf, (xa <<< k.toNat) % M64, by simp [prim], Nat.mod_lt _ (by decide), ?_, bounded_scale _ hx3⟩
                     rw [ev_scale, ← hx2, Nat.shiftLeft_eq, Nat.mod_eq_of_lt lt, Int.natCast_mul, cast, Int.mul_comm]
                   | false =>
-                    -- else: so many doublings of the remainder by 2^(64 - k)
+                    -- else: so many doublings, wrapped
                     simp only [Bool.false_eq_true, if_false] at h
                     have := V.pure_ok h
                     injection this with hp _
                     injection hp with h1 h2
                     subst h1 h2
-                    have pos : (0 : Int) < 2 ^ (64 - k.toNat) := Int.pow_pos (by decide)
-                    obtain ⟨ρ', hc, er, br⟩ := symLow_sound (ctx := ctx) (s0 := s0) (m := 2 ^ (64 - k.toNat)) H wf hx3 pos (by rw [← hx2]; omega)
-                    refine ⟨ρ', hc, (xa <<< k.toNat) % M64, by simp [prim], Nat.mod_lt _ (by decide), ?_, bounded_scale _ br⟩
-                    rw [ev_scale, er, ← hx2, Nat.shiftLeft_eq, ← full, Nat.mul_mod_mul_right, Int.natCast_mul, cast, Int.natCast_emod, castm,
-                      Int.mul_comm]
+                    have ek : ev ρ (Lin.scale (2 ^ k.toNat) x) = ((xa * 2 ^ k.toNat : Nat) : Int) := by rw [ev_scale, ← hx2, Int.natCast_mul, cast, Int.mul_comm]
+                    obtain ⟨ρ', hc, er, br⟩ := symLow_sound (ctx := ctx) (s0 := s0) (m := (M64 : Int)) H wf (bounded_scale (2 ^ k.toNat) hx3) (by decide) (by rw [ek]; omega)
+                    refine ⟨ρ', hc, (xa <<< k.toNat) % M64, by simp [prim], Nat.mod_lt _ (by decide), ?_, br⟩
+                    rw [er, ek, Nat.shiftLeft_eq, Int.natCast_emod]
               next => exact (refuse_ok h).elim
           next hc5 =>
             split at h
@@ -4190,7 +4191,7 @@ theorem symLow_shape (s : Sym) (x : Row) (m : Int) : (symLow s x m).2.shape = s.
     · split; · rfl
       · split
         · rfl
-        · exact symDivide_shape s x m
+        · exact symDivide_shape s _ _
 
 theorem symQuot_shape (s : Sym) (x : Row) (m : Int) : (symQuot s x m).2.shape = s.shape := by
   unfold symQuot; split; · rfl

@@ -190,6 +190,20 @@ theorem low_mod {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s
   refine ⟨ρ', c, b, ?_⟩
   rw [v, ← e, Int.natCast_emod, Int.toNat_of_nonneg x0]
 
+theorem isU64_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : isU64 s r items = .ok ((), rest)) :
+    0 ≤ ev ρ r ∧ ev ρ r < M64 := by
+  unfold isU64 at h
+  split at h
+  · next hw =>
+    rcases Bool.or_eq_true _ _ |>.mp hw with hw | hb
+    · have := isWord32_sound H hw; unfold W32i at this; unfold M64; omega
+    · exact knownBelow_sound H hb
+  · obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
+    have g0 := entail_sound h1 ρ H.facts
+    have g1 := entail_sound h2 ρ H.facts
+    simp only [ev_sub, ev_const] at g1
+    unfold M64 at *; omega
+
 theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {a b : Row}
     (ba : bounded s.nvars a) (bb : bounded s.nvars b)
     {r : Row × Sym} {items rest : Items} (h : modOp s op a b items = .ok (r, rest)) :
@@ -245,7 +259,17 @@ theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 
       have := V.pure_ok h; injection this with e _; subst e
       refine ⟨(ev ρ a).toNat * (ev ρ b).toNat % W32, by rw [Nat.mul_comm]; exact times ba (Int.toNat_of_nonneg a0).symm (by rw [← ev_isConst hk, Int.toNat_of_nonneg b0]), ?_⟩
       unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
-    · exact (refuse_ok h).elim
+    · obtain ⟨_, _, ha, h⟩ := V.bind_ok h
+      obtain ⟨_, _, hb, h⟩ := V.bind_ok h
+      have ⟨_, a1⟩ := isU64_sound H ha
+      have ⟨_, b1⟩ := isU64_sound H hb
+      have := V.pure_ok h; injection this with e _; subst e
+      obtain ⟨ρ1, c1, _, e1, bp⟩ := symMul64Known_sound H wf (ev ρ a).toNat (ev ρ b).toNat ⟨by omega, by omega, ba⟩ ⟨by omega, by omega, bb⟩
+      have p0 : 0 ≤ ev ρ1 (symMul64Known s a b).1 := by rw [← e1]; exact Int.natCast_nonneg _
+      obtain ⟨ρ2, c2, bl, el⟩ := low_mod c1.holds c1.wf bp p0 (by decide : 0 < W32) (w := (ev ρ a).toNat * (ev ρ b).toNat % W32) (by
+        rw [← e1, Int.toNat_natCast]; exact Nat.mod_mod_of_dvd _ (by decide))
+      refine ⟨_, ⟨ρ2, c1.then c2, bl, el⟩, ?_⟩
+      unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   split at h
   · next h1 h2 h3 hop =>
     have hop' : op = "+64" := by simpa using hop
@@ -258,6 +282,13 @@ theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 
   · next h1 h2 h3 h4 hop =>
     have hop' : op = "-64" := by simpa using hop
     subst hop'
+    split at h
+    · next hr =>
+      have := V.pure_ok h; injection this with e _; subst e
+      have ⟨r0, r1⟩ := inRangeFast_sound H hr
+      refine ⟨((ev ρ a).toNat + (M64 - 1) * (ev ρ b).toNat) % M64, ⟨ρ, Carried.here H wf, bounded_sub ba bb, ?_⟩, ?_⟩
+      · rw [ev_sub] at r0 r1 ⊢; unfold M64 at *; omega
+      · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
     have := V.pure_ok h; injection this with e _; subst e
     obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < M64) a0
     have bb1 := bounded_mono c1.mono bb
@@ -374,9 +405,14 @@ theorem modOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items 
   · vsplit at h
     · cases V.pure_ok h; exact symLow_shape _ _ _
     · cases V.pure_ok h; exact symLow_shape _ _ _
-    · exact (refuse_ok h).elim
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      cases V.pure_ok h; exact (symLow_shape _ _ _).trans (symMul64Known_shape _ _ _)
   split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
-  split at h; · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
+  split at h
+  · split at h
+    · cases V.pure_ok h; rfl
+    · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
   exact (refuse_ok h).elim
 
 theorem wordTurn_shape {s : Sym} {op : String} {a n : Row} {x : Row × Sym} {items rest : Items} (h : wordTurn s op a n items = .ok (x, rest)) :

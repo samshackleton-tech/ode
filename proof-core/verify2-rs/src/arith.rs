@@ -241,6 +241,18 @@ pub fn r_prim_neq(r: &Row) -> Row {
     }
 }
 
+/// A remainder by 2^64 is a wrap, and what all of `x` has in common with 2^64 is taken out of it, `(g * b) % (g * n) = g * (b % n)`: so what a
+/// contract says as `u64(b << 13)` or `b *% 8192` and what the machine shifts are one number. (`g`, `b`, `n`; `Core.wrapBy`)
+pub fn wrap_by(x: &Row, m: &Int) -> (Int, Row, Int) {
+    let g = if *m == pow2(64) { coeff_gcd(x).gcd(&x.c.abs()).gcd(m) } else { Int::one() };
+    if g.is_one() {
+        return (g, x.clone(), m.clone());
+    }
+    let left = Row { c: &x.c / &g, v: x.v.iter().map(|(i, k)| (*i, k / &g)).collect() };
+    let n = m / &g;
+    (g, left, n)
+}
+
 /// Match `Core.lean:signed`: signed displacement constants (`>= 3 * 2^62`) wrap below 0.
 pub fn r_signed(r: &Row) -> Row {
     if r.v.is_empty() {

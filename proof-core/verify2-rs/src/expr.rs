@@ -9,7 +9,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes_rows_in, r_scale, r_scale_i64,
-    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
+    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, wrap_by, FactList, Int, Row, M64_U64,
     W32_U64,
 };
 use crate::lists::{each_of, in_order, is_each, is_written, no_each_or_rec, Each, BYTES};
@@ -21,7 +21,7 @@ use crate::state::{
     FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, product_ceiling, sym_and_scalar, sym_mul64_known,
+    and_bit_known, in_range_fast, is_bit, known_bin, known_bin_eq, or_bit_known, product_ceiling, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known, turned, val_of_term,
 };
 use crate::word::{WordBinOp, WordNode, WordShiftOp, WordSum, WordTab};
@@ -239,7 +239,8 @@ pub fn sym_low(x: &Row, m: &Int, st: &mut SymState) -> Row {
     if let Some((_, r)) = sym_split(&st.facts, x, m, &st.word32_vars) {
         return r;
     }
-    quot_rem(x, m, st, true).1
+    let (g, x, m) = wrap_by(x, m);
+    r_scale(&g, &quot_rem(&x, &m, st, true).1)
 }
 
 pub fn sym_quot(x: &Row, m: &Int, st: &mut SymState) -> Row {
@@ -1439,8 +1440,18 @@ fn mod_op(st: &mut SymState, op: &str, a: &Row, b: &Row, stream: &mut ProofStrea
         }
         "*32" if number(a).is_some() => Ok(sym_low(&r_scale(&a.c, b), &w32, st)),
         "*32" if number(b).is_some() => Ok(sym_low(&r_scale(&b.c, a), &w32, st)),
-        "*32" => Err("a product of two 32-bit words: not here yet".to_string()),
+        "*32" => {
+            for r in [a, b] {
+                if !is_word32(st, r) && !known_below(st, r, &m64) {
+                    entail(&st.facts, r, stream)?;
+                    entail(&st.facts, &r_sub(&r_const_u64(M64_U64), r), stream)?;
+                }
+            }
+            let product = sym_mul64_known(st, a, b); // (the low half of the product that the machine makes)
+            Ok(sym_low(&product, &w32, st))
+        }
         "+64" => Ok(sym_low(&r_add(a, b), &m64, st)),
+        "-64" if in_range_fast(st, &r_sub(a, b)) => Ok(r_sub(a, b)),
         "-64" => {
             let a1 = sym_low(a, &m64, st);
             let b1 = sym_low(b, &m64, st);
@@ -1645,9 +1656,10 @@ pub(crate) fn eval_sexpr_mode(
                             return Ok((SpecVal::Row(if bop == "%" { rem } else { q }), None));
                         }
                     }
-                    let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
-                    let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
-                    SpecVal::Row(if bop == "%" { rem } else { q })
+                    let (g, x, m) = if bop == "%" { wrap_by(&lv, &rv.c) } else { (Int::one(), lv, rv.c.clone()) };
+                    let nn = (x.v.is_empty() && !x.c.is_negative()) || st.facts.contains_exact(&x);
+                    let (q, rem) = quot_rem(&x, &m, st, nn);
+                    SpecVal::Row(if bop == "%" { r_scale(&g, &rem) } else { q })
                 }
                 "^" | "&" | "|" | "*%" | "*" => {
                     // each lies in [0, 2^64): of a word or bounded byte sum that is known (`Core.isU64`)
@@ -2485,8 +2497,9 @@ pub fn w_low_of(st: &SymState, r: &Row, m: &Int) -> Option<Row> {
     if let Some((_, rem)) = sym_split(&st.facts, r, m, &st.word32_vars) {
         return Some(rem);
     }
-    if let Some((_, rem)) = st.divided(r, m) {
-        return Some(rem);
+    let (g, left, n) = wrap_by(r, m);
+    if let Some((_, rem)) = st.divided(&left, &n) {
+        return Some(r_scale(&g, &rem));
     }
     if known_below(st, r, m) {
         return Some(r.clone());
