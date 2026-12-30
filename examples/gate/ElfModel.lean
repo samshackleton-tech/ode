@@ -20,15 +20,15 @@ These are the definitions that `ValidElf64ETRel` uses. The contract has the same
 
 /-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
-  b.getD off 0 + 256 * b.getD (off + 1) 0
+  InLean.readLE b 2 off
 
 /-- The number of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
-  rdU16 b off + 65536 * rdU16 b (off + 2)
+  InLean.readLE b 4 off
 
 /-- The number of 64 bits at `off`. -/
 def rdU64 (b : List Nat) (off : Nat) : Nat :=
-  rdU32 b off + 4294967296 * rdU32 b (off + 4)
+  InLean.readLE b 8 off
 
 /-- Where the name that begins at `pos` ends: at the first byte that is 0, or at `lim` if there is none before. -/
 def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
@@ -108,7 +108,7 @@ def sym0Ok (elf : List Nat) (sym_off : Nat) : Nat :=
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/vdx3bfbo3v3ybuq3bmltu4nytp7trxojftmnr3dg3h4ohjbla5zq.acc") "f2 rdU16 f14 rdU32 f18 rdU64 f3 cstrEnd f12 isRodataName f11 isProofName f0 isAccordName f5 isTextName f15 secIsKind f17 findSecKind f24 elfAccordHdrStage f31 hdrCheckTbl f32 hdrOk f33 elfAccordHdrOff f7 relaTypeOk f21 relaEntryOk f25 allRelaEntriesOk f26 relaSecOkOne f27 allRelasOk f13 countNonlocalSyms f1 eqCidAt f6 isOdeCidName f22 symOkOne f23 allSymsOk f20 sym0Ok f29 elfSymsRelasStage f16 countSecKind f4 isHookShort f8 isArrayTail f9 isHookArray f10 isHookName f19 secCheckBody f28 secOkOne f30 allSecsOk f34 elfSecsStage f35 elfHdrStage f36 elfGateOk f37 elfGateByte f38 elfGateOut"
+definitions_of (include_str "orders/lftpk2cw4ai2s4u6urvyx3eqgjip56roxfibwrckwdodbxjr7vjq.acc") "f20 rdU16 f1 rdU32 f13 rdU64 f3 cstrEnd f12 isRodataName f11 isProofName f0 isAccordName f5 isTextName f26 secIsKind f31 findSecKind f32 elfAccordHdrStage f17 hdrCheckTbl f23 hdrOk f33 elfAccordHdrOff f7 relaTypeOk f14 relaEntryOk f16 allRelaEntriesOk f28 relaSecOkOne f29 allRelasOk f25 countNonlocalSyms f2 eqCidAt f6 isOdeCidName f21 symOkOne f22 allSymsOk f24 sym0Ok f30 elfSymsRelasStage f27 countSecKind f4 isHookShort f8 isArrayTail f9 isHookArray f10 isHookName f15 secCheckBody f18 secOkOne f19 allSecsOk f34 elfSecsStage f35 elfHdrStage f36 elfGateOk f37 elfGateByte f38 elfGateOut"
 
 /-! ## Little-endian unsigned integer readers -/
 
@@ -738,7 +738,7 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
       unfold elfGateByte; dsimp only
       have hnc : ¬(elfGateOk elf want = 0 ∨ elfAccordHdrOff elf = 0 ∨ elfAccordHdrOff elf + 40 > elf.length) := by omega
       simp only [hnc, show off + k ≠ 0 by omega, show ¬(off + k < 8) by omega, ↓reduceIte]
-    unfold rdU64 rdU32 rdU16
+    simp only [rdU64, InLean.readLE_8, InLean.readLE_4, InLean.readLE_2]
     have e0 := hgb 0 (by decide)
     have e1 := hgb 1 (by decide)
     have e2 := hgb 2 (by decide)

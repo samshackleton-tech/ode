@@ -1269,7 +1269,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
     (m' : Marks) (tr' : List (Nat × Nat)) (rip' : Nat) :
     Holds ctx s0 ρ (setSelectReg s d v q')
       { setReg st d (st.reg r) with marks := m', trace := tr', rip := rip' } := by
-  refine ⟨H.entry, ?_, ?_, H.zf, H.cf, H.facts, H.bytes, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.mutBytes⟩
+  refine ⟨H.entry, ?_, ?_, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
   · intro x hx
     simp only [setSelectReg, setReg]
     by_cases hxd : x = d
@@ -2474,11 +2474,10 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     obtain ⟨mz, mi⟩ := List.mem_filter.mp mz
     have ho : ctx.contract.outs[w]? = some (nm, r, n) := List.mem_zipIdx_iff_getElem?.mp mz
     exact ⟨nm, r, n, w, ho, List.contains_iff_mem.mp mi, rfl⟩
-  refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f m, (fun _ _ _ m => nomatch m),
-      (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q hq o n b hb all => ?_⟩, fun _ _ => rfl,
-      (fun _ _ _ m => nomatch m)⟩,
-    ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f m, (fun _ _ _ m => nomatch m), (fun _ m => nomatch m),
-      ⟨fun i n h => (noTerm h).elim, fun j r h => (noTerm h).elim, fun x ids h => (nomatch h), fun j a n h => (noTerm h).elim⟩, (fun _ m => nomatch m), fun q hq => ?_, (fun _ _ _ m => nomatch m)⟩⟩
+  refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f m, (fun _ _ _ _ m => nomatch m),
+      (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q hq o n b hb all => ?_⟩, fun _ _ => rfl⟩,
+    ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f m, (fun _ _ _ _ m => nomatch m), (fun _ m => nomatch m),
+      ⟨fun i n h => (noTerm h).elim, fun j r h => (noTerm h).elim, fun x ids h => (nomatch h), fun j a n h => (noTerm h).elim⟩, (fun _ m => nomatch m), fun q hq => ?_⟩⟩
   · obtain ⟨mq, area, h1, h2⟩ := newest_mem hq
     obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays mq
     rw [Piece.ev_hi] at h2; dsimp only at area h1 h2; subst area
@@ -2749,17 +2748,17 @@ theorem verify_all_sound (world : List Program) (defs : List Def) (fns : List Fn
 /-! ## Two-run lockstep trace and result soundness (`verify_all_trace`, `verify_all_result`) -/
 
 mutual
-  theorem markOf_bytes (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.bytes = s1.bytes) (hf : s1'.facts = s1.facts) :
+  theorem markOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) :
       ∀ (e : Expr), markOf ctx bind s s1' e = markOf ctx bind s s1 e
     | .number _ => rfl
     | .lane _ _ => rfl
     | .name _ => rfl
     | .call f args => by
-      simp only [markOf, marksOf_bytes ctx bind s s1 s1' hb hf args, publicLoad, hb, hf]
-  theorem marksOf_bytes (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.bytes = s1.bytes) (hf : s1'.facts = s1.facts) :
+      simp only [markOf, marksOf_spans ctx bind s s1 s1' hb hf args, publicLoad, hasSpan, hb, hf]
+  theorem marksOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) :
       ∀ (es : List Expr), marksOf ctx bind s s1' es = marksOf ctx bind s s1 es
     | [] => rfl
-    | e :: es => by simp only [marksOf, markOf_bytes ctx bind s s1 s1' hb hf e, marksOf_bytes ctx bind s s1 s1' hb hf es]
+    | e :: es => by simp only [marksOf, markOf_spans ctx bind s s1 s1' hb hf e, marksOf_spans ctx bind s s1 s1' hb hf es]
 end
 
 theorem FlagValEq.mono {n : Nat} {ρa ρa' ρb ρb' : Nat → Int} {f : Flag}
@@ -3063,7 +3062,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             dsimp only at hp
             have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
             have hmv_sa : markOf ctx bind s sa v = some false := by
-              rw [← markOf_bytes ctx bind s sa { sa with zf := .equal x y } rfl rfl v]; exact hmv
+              rw [← markOf_spans ctx bind s sa { sa with zf := .equal x y } rfl rfl v]; exact hmv
             obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
               symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inl rfl)
             have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "zf") v) = some { sta with zf := xa != 0 } := by
@@ -3091,7 +3090,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             dsimp only at hp
             have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
             have hmv_sa : markOf ctx bind s sa v = some false := by
-              rw [← markOf_bytes ctx bind s sa { sa with zf := .below x y } rfl rfl v]; exact hmv
+              rw [← markOf_spans ctx bind s sa { sa with zf := .below x y } rfl rfl v]; exact hmv
             obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
               symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inr rfl)
             have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "zf") v) = some { sta with zf := xa != 0 } := by
@@ -3177,7 +3176,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               dsimp only at hp
               have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
               have hmv_sa : markOf ctx bind s sa v = some false := by
-                rw [← markOf_bytes ctx bind s sa { sa with cf := .equal x y } rfl rfl v]; exact hmv
+                rw [← markOf_spans ctx bind s sa { sa with cf := .equal x y } rfl rfl v]; exact hmv
               obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
                 symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inl rfl)
               have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "cf") v) = some { sta with cf := xa != 0 } := by
@@ -3205,7 +3204,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               dsimp only at hp
               have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
               have hmv_sa : markOf ctx bind s sa v = some false := by
-                rw [← markOf_bytes ctx bind s sa { sa with cf := .below x y } rfl rfl v]; exact hmv
+                rw [← markOf_spans ctx bind s sa { sa with cf := .below x y } rfl rfl v]; exact hmv
               obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
                 symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inr rfl)
               have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "cf") v) = some { sta with cf := xa != 0 } := by

@@ -47,11 +47,15 @@ theorem Tab.put {t : List Nat} (ht : Tab t) {i : Nat} (hi : i < 1024) (v : Nat) 
     · exact Nat.mod_lt _ (by decide)
     · exact ht.byte k⟩
 
+/-- Word i of a table, byte for byte. -/
+theorem at_is (t : List Nat) (i : Nat) : words.at t i = t.getD (8 * i) 0 + 256 * t.getD (8 * i + 1) 0 + 65536 * t.getD (8 * i + 2) 0 + 16777216 * t.getD (8 * i + 3) 0 + 4294967296 * t.getD (8 * i + 4) 0
+    + 1099511627776 * t.getD (8 * i + 5) 0 + 281474976710656 * t.getD (8 * i + 6) 0 + 72057594037927936 * t.getD (8 * i + 7) 0 := by
+  simp only [words.at, InLean.readLE_8, InLean.readLE_4, InLean.readLE_2, Nat.add_assoc, Nat.reduceAdd]; omega
+
 /-- Word j of a table in which word i has been set to v. -/
 theorem at_put {t : List Nat} (ht : Tab t) {i : Nat} (hi : i < 1024) (v j : Nat) :
     words.at (words.put t i v) j = if j = i then v % 18446744073709551616 else words.at t j := by
-  unfold words.at
-  simp only [get_put ht hi]
+  simp only [at_is, get_put ht hi]
   by_cases e : j = i
   · subst e
     simp
@@ -61,10 +65,9 @@ theorem at_put {t : List Nat} (ht : Tab t) {i : Nat} (hi : i < 1024) (v j : Nat)
 
 theorem at_lt {t : List Nat} (ht : Tab t) (i : Nat) : words.at t i < 18446744073709551616 := by
   have h := ht.byte
-  unfold words.at
+  rw [at_is]
   have h0 := h (8 * i); have h1 := h (8 * i + 1); have h2 := h (8 * i + 2); have h3 := h (8 * i + 3)
   have h4 := h (8 * i + 4); have h5 := h (8 * i + 5); have h6 := h (8 * i + 6); have h7 := h (8 * i + 7)
-  dsimp only
   omega
 
 /-! ## Facts -/
@@ -157,15 +160,14 @@ theorem tab_clear : Tab words.clear :=
 
 theorem at_clear (i : Nat) : words.at words.clear i = 0 := by
   have : ∀ k, words.clear.getD k 0 = 0 := by intro k; unfold words.clear words.zero; rw [get_range]; split <;> rfl
-  simp only [words.at, this]
+  simp only [at_is, this]
 
 theorem at_nothing {y : Nat} (hy : y < 1024) : words.at facts.nothing y = 9223372036854775808 := by
   have get : ∀ k, k < 8192 → facts.nothing.getD k 0 = if k % 8 = 7 then 128 else 0 := by
     intro k hk
     unfold facts.nothing facts.far
     rw [get_range, ite_eq_left hk]
-  unfold words.at
-  simp only [get (8 * y) (by omega), get (8 * y + 1) (by omega), get (8 * y + 2) (by omega), get (8 * y + 3) (by omega),
+  simp only [at_is, get (8 * y) (by omega), get (8 * y + 1) (by omega), get (8 * y + 2) (by omega), get (8 * y + 3) (by omega),
     get (8 * y + 4) (by omega), get (8 * y + 5) (by omega), get (8 * y + 6) (by omega), get (8 * y + 7) (by omega)]
   have h : ∀ a, a < 8 → (8 * y + a) % 8 = a := by intro a ha; omega
   simp [h]

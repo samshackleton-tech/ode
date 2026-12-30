@@ -10,7 +10,8 @@ use crate::arith::{
     r_scale, r_sub, r_var, FactList, Int, RefuteStep, Row,
 };
 use crate::calls::{callee_arg_regs, callee_keeps_set};
-use crate::exec_read::{closed_defs, ExecSpec, OWN_BUILTINS};
+use crate::exec_read::{closed_defs, ExecSpec};
+use crate::expr::is_native;
 use crate::parser::{
     decimal, lookup_row, offset, parse_proof_str, parse_sexpr, record,
     resolve_proof_group, sparse_row, ArgKind, DefDecl, FnDecl, SExpr, Statement,
@@ -428,7 +429,7 @@ fn is_identity_byte_def(defs: &HashMap<String, DefDecl>, id_fn: &str, sz: usize)
             };
             if sexpr_as_name(&body_items[2]) != Some(p.as_str())
                 || sexpr_as_name(&body_items[3]) != Some(i)
-                || OWN_BUILTINS.contains(&g)
+                || is_native(g)
             {
                 return false;
             }
@@ -672,7 +673,7 @@ fn apply_fold(
         || !sexpr_only_bound(&d.params, &d.body)
         || !all_distinct_str(&d.params)
         || d.params.iter().any(|p| is_sym_or_stdin(p))
-        || OWN_BUILTINS.contains(&def_name)
+        || is_native(def_name)
     {
         return Err("exec-verify: `efold` invalid definition shape".to_string());
     }
@@ -1564,7 +1565,7 @@ fn step_call(
             let g = items[1].as_atom()?;
             let src_nm = sexpr_as_name(&items[2])?;
             if is_identity_byte_def(defs, g, *out_sz)
-                && !OWN_BUILTINS.contains(&g)
+                && !is_native(g)
                 && c.args
                     .iter()
                     .any(|a| a.name == src_nm && matches!(a.kind, ArgKind::BytesConst(m) if m == *out_sz))

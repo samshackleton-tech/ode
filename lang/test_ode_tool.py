@@ -768,7 +768,7 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
 
     def test_declarative_filter_exec_and_canon_to_exec(self):
         # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
-        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka.acc'
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'jx7ucugaeruoonzgg4dkrvn6gtzivrlhobtkszhjj3ix63ylkajq.acc'
         decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)

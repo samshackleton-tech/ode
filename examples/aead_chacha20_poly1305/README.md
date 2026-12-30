@@ -6,7 +6,7 @@ hash-addressed composition from two independent cryptographic suppliers:
 
 1. Bob proves `aead_seal` and `aead_open` against only two contract hashes:
    - ChaCha20 block function: `cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq` (`examples/chacha20/chacha20.ode`)
-   - Poly1305 one-time authenticator: `ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia` (`examples/poly1305/poly1305.ode`)
+   - Poly1305 one-time authenticator: `bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa` (`examples/poly1305/poly1305.ode`)
    Neither supplier's compiled code need exist when Bob proves the AEAD layer.
 2. Each supplier independently compiles and proves its own object.
 3. `accord link` joins all three proof-carrying objects with no re-proving into
@@ -19,9 +19,9 @@ Both x86-64 and AArch64 satisfy the same canonical contracts, with zero
 associated data, ciphertext, plaintext, or tag comparison outcome):
 
 - `aead_seal(out pkt: [130]u8, key: [8]u32, nonce: [3]u32, aad: [12]u8, pt: [114]u8)`:
-  `lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala`
+  `3kra455ba6snzx5yafkhpv5evocgsugu2qukpgn5y7eueoa7fuia`
 - `aead_open(out pt: [114]u8, key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> bool`:
-  `dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a`
+  `enfiwciikgirancnoaalnic2ysnvkwh2qnknigcv6zftgvxe6b7a`
   (returns `true` iff the Poly1305 tag matches, and branchlessly zeroes all
   114 output bytes otherwise)
 - Stack bound: `1024` bytes; processor extensions needed: none

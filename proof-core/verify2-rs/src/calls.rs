@@ -7,7 +7,7 @@ use std::rc::Rc;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, rem_floor_pos,
+    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, r_var_idx, rem_floor_pos,
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
@@ -716,7 +716,7 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
                             if is_word32_row(st, r) {
                                 Some(SpecVal::Row(r.clone()))
                             } else {
-                                st.div_cache.get(&(r.clone(), Int::from(W32_U64))).map(|(_, rem)| SpecVal::Row(rem.clone()))
+                                st.divided(r, &Int::from(W32_U64)).map(|(_, rem)| SpecVal::Row(rem))
                             }
                         }
                         _ => None,
@@ -1464,9 +1464,15 @@ fn assume_result(
     let reg = callee_ret_reg(ctx.is_arm, c);
     let rv = st.regs[&reg].clone();
     st.facts.extend_rows(c.ret_range.rows(&rv));
+    // a number that has a name already, or is a constant, is what the register holds from here on; of any other the two are equal (`Core.Sym.returned`)
     if let Some(expr) = &c.returns {
         let val = eval_sexpr_assume(ctx, expr, cenv, st, Some(stream))?;
         let equal = match val {
+            SpecVal::Row(row) if row.v.is_empty() || r_var_idx(&row).is_some() => {
+                st.facts.extend_rows(c.ret_range.rows(&row));
+                st.regs.insert(reg, row);
+                None
+            }
             SpecVal::Row(row) => Some(row),
             used @ SpecVal::Call(..) => {
                 // of a use of a definition the proof says whether it is held (in the result's own row) or opened

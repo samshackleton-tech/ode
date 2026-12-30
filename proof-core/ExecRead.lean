@@ -591,10 +591,6 @@ def element (t : Ty) : Option Ty := if t.isArr && t.elem.isArr then some t.elem 
 abbrev Scope := List (String × Ty)
 abbrev Defs := List (String × (List Ty × Ty))
 
-/-- `a.u16(i)`, `a.u32(i)`, `a.u64(i)`: how many bytes each reads. -/
-def viewOf : String → Option Nat
-  | ".u16" => some 2 | ".u32" => some 4 | ".u64" => some 8 | _ => none
-
 def isTest (op : String) : Bool := ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains op
 
 def lengthOf (lo hi : OExpr) : Option Nat :=
@@ -636,7 +632,7 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
       match args with
       | [a] => typeOf ds sc a
       | _ => .other
-    else if let some n := viewOf f then .int (8 * n)
+    else if viewWidth f != 0 then .int (8 * viewWidth f)
     else if f == "u8" then .int 8 else if f == "u16" then .int 16 else if f == "u32" then .int 32 else if f == "u64" then .int 64
     else match ds.lookup f with
       | some sig => sig.2
@@ -669,32 +665,23 @@ def fresh (sc : Scope) (k : Nat) : String :=
     | n + 1, nm => if names.contains nm then go n (nm ++ "_") else nm
   go sc.length s!"v_{names.eraseDups.length + k}"
 
-/-- The number that `n` bytes of `x` make, from byte `i` on, the low byte first. -/
-def bytesAt (sc : Scope) (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
-  let (base, bound) := match x with | .name _ => (x, none) | _ => (.name (fresh sc 0), some (fresh sc 0))
-  let place (j : Nat) : SExpr := match i with
-    | .num k => .num (k + j)
-    | _ => if j == 0 then i else .bin "+" i (.num j)
-  let sum := (List.range (n - 1)).foldl (fun s j => .bin "+" s (.bin "*" (.num (256 ^ (j + 1) : Nat)) (.index base (place (j + 1)))))
-    (.index base (place 0))
-  match bound with | some v => .letx v x sum | none => sum
-
 /-- Element `i` of an array held as its bytes, `n` for each. -/
-def elementOf (sc : Scope) (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
-  bytesAt sc x n (match i with | .num k => .num (n * k) | _ => .bin "*" (.num n) i)
+def elementOf (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
+  .call s!".u{8 * n}" (.cons x (.cons (match i with | .num k => .num (n * k) | _ => .bin "*" (.num n) i) .nil))
 
-/-- Update elements of a byte-packed array (`n` bytes per element) in place via `with`. -/
+/-- An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left when what the
+bytes before it leave is divided by 256, as the verifier takes a number in memory apart. -/
 def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
   let step := fun (acc : List (String × SExpr) × List SExpr) (kv : SExpr × SExpr) =>
     let (lets, out) := acc
     let (k, v) := kv
-    let (lets, v) := match v with
+    let name := fun (lets : List (String × SExpr)) (v : SExpr) => match v with
       | .num _ | .name _ => (lets, v)
       | _ => let nm := fresh sc lets.length; (lets ++ [(nm, v)], .name nm)
-    let new := (List.range n).flatMap fun j =>
-      [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)),
-       .bin "%" (.bin "/" v (.num (256 ^ j : Nat))) (.num 256)]
-    (lets, out ++ new)
+    let (lets, _, out) := (List.range n).foldl (fun (lets, v, out) j =>
+      let (lets, v) := name lets (if j = 0 then v else .bin "/" v (.num 256))
+      (lets, v, out ++ [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)), .bin "%" v (.num 256)])) (lets, v, out)
+    (lets, out)
   let (lets, out) := puts.foldl step ([], [])
   lets.foldr (fun (nm, v) acc => .letx nm v acc) (.withx x (mkArgs out))
 
@@ -825,7 +812,7 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
     let x ← lower ds sc none e
     let idx ← lower ds sc none i
     match packWidth (typeOf ds sc e) with
-    | some n => return elementOf sc x n idx
+    | some n => return elementOf x n idx
     | none => adaptArr want t (.index x idx)
   | .slice e lo hi => do
     let u := typeOf ds sc e
@@ -912,10 +899,10 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
           else do return .call "le_bytes" (.cons (← lower ds sc none w) (.cons (← lower ds sc (some (.list .nat none)) xs) .nil))
         adaptArr want (.arr (.int 8) none) res
       | _ => .error "exec-accord: `le_bytes` expects 2 arguments"
-    else if let some n := viewOf f then
+    else if viewWidth f != 0 then
       match args with
       | [a, i] =>
-        if (typeOf ds sc a).isArr && (typeOf ds sc a).elem == .int 8 then return bytesAt sc (← lower ds sc none a) n (← lower ds sc none i)
+        if (typeOf ds sc a).isArr && (typeOf ds sc a).elem == .int 8 then return .call f (.cons (← lower ds sc none a) (.cons (← lower ds sc none i) .nil))
         else throw s!"exec-accord: `{f}` reads an array of bytes"
       | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else match ds.lookup f with

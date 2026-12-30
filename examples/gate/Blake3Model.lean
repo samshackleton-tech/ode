@@ -1,7 +1,7 @@
 import InLean
 /-!
 Independent pure-Lean 4 model of multi-chunk Merkle-tree BLAKE3-256
-(`GateBlake3.blake3_256`), beside what the 40 definitions (`f0 .. f39`) in the
+(`GateBlake3.blake3_256`), beside what the 39 definitions (`f0 .. f38`) in the
 contract of `b3_slice.ode` say.
 
 Key theorems:
@@ -18,13 +18,9 @@ namespace GateBlake3
 
 These are the definitions that `blake3_256` uses. The contract has the same: `definitions_of` below compares them. -/
 
-/-- The number of 16 bits at `off`, its lowest byte first. -/
-def rdU16 (b : List Nat) (off : Nat) : Nat :=
-  b.getD off 0 + 256 * b.getD (off + 1) 0
-
-/-- The word of 32 bits at `off`. -/
+/-- The word of 32 bits at `off`, its lowest byte first. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
-  rdU16 b off + 65536 * rdU16 b (off + 2)
+  InLean.readLE b 4 off
 
 /-- Byte `j` of a word. -/
 def byteOfU32 (w j : Nat) : Nat :=
@@ -70,7 +66,7 @@ def block64 (buf : List Nat) (off rem : Nat) : List Nat :=
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/brrlorooyhwj4qejsapwmhd4w7uygpd7gb2sfdlmax7tquuruxua.acc") "f3 zero32Byte f4 zero32Bytes f6 xorOutByte f7 xorOutBytes f8 byteOfU32 f13 add32 f17 rotr16 f9 rotr12 f2 rotr8 f1 rotr7 f18 gWord f0 rdU16 f19 rdU32 f30 diagWord f31 diagByte f32 diagBytes f23 colWord f24 colByte f25 colBytes f33 roundBytes f10 permIdx f11 permByte f12 permBytes f34 rounds7 f14 ivWord f20 initStWord f21 initStByte f22 initStBytes f35 compressBytes f15 ivByte f16 ivBytes f28 cat64Byte f29 cat64Bytes f5 splitChunks f26 sliceByte f27 block64 f36 chunkBytes f37 b3TreeNode f38 b3TreeRoot f39 b3SliceDigest"
+definitions_of (include_str "orders/kdaty63cfqvsvlbegfmhxsljuwfsvapdbufnlqavu6wmxbz6o34q.acc") "f3 zero32Byte f4 zero32Bytes f6 xorOutByte f7 xorOutBytes f8 byteOfU32 f13 add32 f20 rotr16 f9 rotr12 f2 rotr8 f1 rotr7 f21 gWord f0 rdU32 f23 diagWord f25 diagByte f26 diagBytes f22 colWord f24 colByte f31 colBytes f32 roundBytes f10 permIdx f11 permByte f12 permBytes f33 rounds7 f14 ivWord f17 initStWord f18 initStByte f19 initStBytes f34 compressBytes f15 ivByte f16 ivBytes f29 cat64Byte f30 cat64Bytes f5 splitChunks f27 sliceByte f28 block64 f35 chunkBytes f36 b3TreeNode f37 b3TreeRoot f38 b3SliceDigest"
 
 /-! ## How long each of these is -/
 
@@ -362,7 +358,7 @@ private theorem word_valid (s : W16) (hs : s.Valid) : ∀ k, k < 16 → s.word k
 
 private theorem rdU32_bytesOfW16 (s : W16) (hs : s.Valid) (k : Nat) (hk : k < 16) :
     rdU32 (bytesOfW16 s) (4 * k) = s.word k := by
-  unfold rdU32 rdU16
+  simp only [rdU32, InLean.readLE_4, InLean.readLE_2]
   rw [getD_bytesOfW16 s (4 * k) (by omega),
       getD_bytesOfW16 s (4 * k + 1) (by omega),
       getD_bytesOfW16 s (4 * k + 2) (by omega),
@@ -398,7 +394,7 @@ private theorem getD_permBytes (msg : List Nat) (j : Nat) (hj : j < 64) :
 
 private theorem rdU32_permBytes (msg : List Nat) (k : Nat) (hk : k < 16) :
     rdU32 (permBytes msg) (4 * k) = rdU32 msg (4 * permIdx k) := by
-  unfold rdU32 rdU16
+  simp only [rdU32, InLean.readLE_4, InLean.readLE_2]
   rw [getD_permBytes msg (4 * k) (by omega),
       getD_permBytes msg (4 * k + 1) (by omega),
       getD_permBytes msg (4 * k + 2) (by omega),
@@ -962,7 +958,7 @@ theorem vector_blake3_empty :
   simp only [List.length_nil, Nat.zero_le, ↓reduceDIte]
   rw [chunkW]
   simp only [Nat.zero_le, ↓reduceDIte]
-  decide
+  decide +kernel
 
 /-- Official BLAKE3("abc") test vector (3 bytes, single root block, flags = 11). -/
 theorem vector_blake3_abc :
@@ -974,7 +970,7 @@ theorem vector_blake3_abc :
   simp only [List.length_cons, List.length_nil, show 3 ≤ 1024 by decide, ↓reduceDIte]
   rw [chunkW]
   simp only [show 3 ≤ 64 by decide, ↓reduceDIte]
-  decide
+  decide +kernel
 
 /-- Official BLAKE3(0..65) test vector (65 bytes, 2-block root chunk: CHUNK_START=1 then CHUNK_END|ROOT=10). -/
 theorem vector_blake3_seq65 :
@@ -988,10 +984,10 @@ theorem vector_blake3_seq65 :
   simp only [show ¬(65 ≤ 64) by decide, ↓reduceDIte, ↓reduceIte]
   have hb0 : compressW ivBytes (block64 (List.range 65) (0 + 0) 65) 0 64 1 =
       [255, 41, 55, 157, 219, 28, 242, 87, 125, 15, 90, 171, 78, 115, 143, 78,
-       159, 246, 108, 177, 92, 204, 140, 136, 172, 132, 29, 45, 7, 38, 111, 32] := by decide
+       159, 246, 108, 177, 92, 204, 140, 136, 172, 132, 29, 45, 7, 38, 111, 32] := by decide +kernel
   rw [hb0, chunkW]
   simp only [show 65 - 64 ≤ 64 by decide, ↓reduceDIte]
-  decide
+  decide +kernel
 
 private theorem block64_replicate_zero (m off rem : Nat) :
     block64 (List.replicate m 0) off rem = List.replicate 64 0 := by
@@ -1008,7 +1004,7 @@ private def zeroW : W16 := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 private theorem w16OfBytes_replicate_zero :
     w16OfBytes (List.replicate 64 0) = zeroW := by
-  decide
+  decide +kernel
 
 private theorem compressW_zero64 (cv : List Nat) (t blen fl : Nat) :
     compressW cv (List.replicate 64 0) t blen fl =
@@ -1032,21 +1028,21 @@ private def z0b12 : List Nat := [51, 209, 63, 48, 21, 67, 5, 55, 99, 103, 78, 17
 private def z0b13 : List Nat := [192, 240, 40, 109, 32, 99, 22, 237, 131, 144, 35, 46, 170, 0, 34, 101, 112, 55, 57, 216, 150, 182, 246, 186, 104, 235, 139, 68, 1, 37, 53, 41]
 private def z0b14 : List Nat := [77, 64, 188, 176, 234, 85, 193, 64, 70, 204, 178, 150, 106, 188, 44, 232, 63, 111, 244, 29, 49, 155, 53, 13, 160, 221, 30, 33, 40, 237, 158, 85]
 
-private theorem z0_h0  : xorOutW (rounds7W (initW ivBytes 0 64 1) zeroW) = z0b0  := by decide
-private theorem z0_h1  : xorOutW (rounds7W (initW z0b0    0 64 0) zeroW) = z0b1  := by decide
-private theorem z0_h2  : xorOutW (rounds7W (initW z0b1    0 64 0) zeroW) = z0b2  := by decide
-private theorem z0_h3  : xorOutW (rounds7W (initW z0b2    0 64 0) zeroW) = z0b3  := by decide
-private theorem z0_h4  : xorOutW (rounds7W (initW z0b3    0 64 0) zeroW) = z0b4  := by decide
-private theorem z0_h5  : xorOutW (rounds7W (initW z0b4    0 64 0) zeroW) = z0b5  := by decide
-private theorem z0_h6  : xorOutW (rounds7W (initW z0b5    0 64 0) zeroW) = z0b6  := by decide
-private theorem z0_h7  : xorOutW (rounds7W (initW z0b6    0 64 0) zeroW) = z0b7  := by decide
-private theorem z0_h8  : xorOutW (rounds7W (initW z0b7    0 64 0) zeroW) = z0b8  := by decide
-private theorem z0_h9  : xorOutW (rounds7W (initW z0b8    0 64 0) zeroW) = z0b9  := by decide
-private theorem z0_h10 : xorOutW (rounds7W (initW z0b9    0 64 0) zeroW) = z0b10 := by decide
-private theorem z0_h11 : xorOutW (rounds7W (initW z0b10   0 64 0) zeroW) = z0b11 := by decide
-private theorem z0_h12 : xorOutW (rounds7W (initW z0b11   0 64 0) zeroW) = z0b12 := by decide
-private theorem z0_h13 : xorOutW (rounds7W (initW z0b12   0 64 0) zeroW) = z0b13 := by decide
-private theorem z0_h14 : xorOutW (rounds7W (initW z0b13   0 64 0) zeroW) = z0b14 := by decide
+private theorem z0_h0  : xorOutW (rounds7W (initW ivBytes 0 64 1) zeroW) = z0b0  := by decide +kernel
+private theorem z0_h1  : xorOutW (rounds7W (initW z0b0    0 64 0) zeroW) = z0b1  := by decide +kernel
+private theorem z0_h2  : xorOutW (rounds7W (initW z0b1    0 64 0) zeroW) = z0b2  := by decide +kernel
+private theorem z0_h3  : xorOutW (rounds7W (initW z0b2    0 64 0) zeroW) = z0b3  := by decide +kernel
+private theorem z0_h4  : xorOutW (rounds7W (initW z0b3    0 64 0) zeroW) = z0b4  := by decide +kernel
+private theorem z0_h5  : xorOutW (rounds7W (initW z0b4    0 64 0) zeroW) = z0b5  := by decide +kernel
+private theorem z0_h6  : xorOutW (rounds7W (initW z0b5    0 64 0) zeroW) = z0b6  := by decide +kernel
+private theorem z0_h7  : xorOutW (rounds7W (initW z0b6    0 64 0) zeroW) = z0b7  := by decide +kernel
+private theorem z0_h8  : xorOutW (rounds7W (initW z0b7    0 64 0) zeroW) = z0b8  := by decide +kernel
+private theorem z0_h9  : xorOutW (rounds7W (initW z0b8    0 64 0) zeroW) = z0b9  := by decide +kernel
+private theorem z0_h10 : xorOutW (rounds7W (initW z0b9    0 64 0) zeroW) = z0b10 := by decide +kernel
+private theorem z0_h11 : xorOutW (rounds7W (initW z0b10   0 64 0) zeroW) = z0b11 := by decide +kernel
+private theorem z0_h12 : xorOutW (rounds7W (initW z0b11   0 64 0) zeroW) = z0b12 := by decide +kernel
+private theorem z0_h13 : xorOutW (rounds7W (initW z0b12   0 64 0) zeroW) = z0b13 := by decide +kernel
+private theorem z0_h14 : xorOutW (rounds7W (initW z0b13   0 64 0) zeroW) = z0b14 := by decide +kernel
 
 /-- Official BLAKE3(0^1025) test vector (1,025 zero bytes, 2-chunk Merkle tree:
     16-block chunk 0 with t=0, 1-block chunk 1 with t=1, root parent merge flags = 12). -/
@@ -1091,7 +1087,7 @@ theorem vector_blake3_zeros1025 :
         step z0b13   z0b14 896 128  0 (by decide) rfl z0_h14]
     rw [chunkW]; simp only [show 64 ≤ 64 by decide, ↓reduceDIte]
     rw [block64_replicate_zero, compressW_zero64]
-    decide
+    decide +kernel
   have hright : blake3Tree (List.replicate (1025 - 1024) 0) (0 + 1024 / 1024) 0 =
       [187, 102, 169, 180, 37, 154, 36, 239, 250, 103, 251, 68, 131, 61, 204, 65,
        239, 178, 162, 25, 69, 59, 48, 174, 82, 0, 18, 249, 169, 191, 103, 246] := by
@@ -1100,8 +1096,8 @@ theorem vector_blake3_zeros1025 :
     rw [chunkW]
     simp only [show 1025 - 1024 ≤ 64 by decide, ↓reduceDIte]
     rw [block64_replicate_zero, compressW_zero64]
-    decide
+    decide +kernel
   rw [hleft, hright]
-  decide
+  decide +kernel
 
 end GateBlake3

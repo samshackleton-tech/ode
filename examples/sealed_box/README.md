@@ -27,8 +27,8 @@ keys, derived keys, nonces, nor plaintext bytes may show in the execution trace
 
 Both x86-64 and AArch64 targets satisfy the same canonical contracts:
 
-- `seal_box` contract ID: `jmq6eimfxlk5lrjygz4l4wosq4ynmhwrg7cbkbpt5nf27vmkutqa`
-- `open_box` contract ID: `i3wpg65o6u4lpvl6c5b4i4obq6xaosprwzlv7u7ptj6zdwllpz5q`
+- `seal_box` contract ID: `wuaim7a4fq4mxdax72kt5daiz5f57gbazu7ji6bjrp7prtfu3tza`
+- `open_box` contract ID: `h2dezoh4udicsq2hwxufcsn3bxpip24etxm73bqqneg6oingj36a`
 - Trace policy: `nothing`; stack bound: `5120` bytes; extensions needed: none
 
 Each row below gives the total linked function count, linked machine-code size,

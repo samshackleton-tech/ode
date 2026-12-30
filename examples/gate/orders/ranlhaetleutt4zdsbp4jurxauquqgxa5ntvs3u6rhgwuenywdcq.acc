@@ -49,14 +49,14 @@ spec fn f9(a0: nat, a1: nat) -> nat
     if a0 == 0 { a1 } else { f9(a0 - 1, f7(a1)) }
 }
 
-spec fn f10(a0: []u8, a1: nat) -> nat
-{
-    a0[a1] + 256 * a0[a1 + 1] + 65536 * a0[a1 + 2] + 16777216 * a0[a1 + 3]
-}
-
-spec fn f11(a0: nat) -> nat
+spec fn f10(a0: nat) -> nat
 {
     a0 / 4096 + a0 % 4096 * 1048576
+}
+
+spec fn f11(a0: [24]u8, a1: nat) -> nat
+{
+    a0.u64(a1)
 }
 
 spec fn f12(a0: nat, a1: nat) -> nat
@@ -85,7 +85,7 @@ spec fn f15(a0: nat, a1: nat, a2: nat, a3: nat) -> u32
     let v6 = f12(f12(v0, v1), v4)
     let v7 = f14(v3 ^ v6)
     let v8 = f12(v2, v7)
-    let v9 = f11(v1 ^ v8)
+    let v9 = f10(v1 ^ v8)
     let v10 = f12(f12(v6, v9), v5)
     let v11 = f2(v7 ^ v10)
     let v12 = f12(v8, v11)
@@ -151,25 +151,20 @@ spec fn f26(a0: []u8, a1: nat, a2: nat, a3: nat) -> nat
     if a2 <= 1024 { f24(a0, a1, a2, 0, 1, a3) } else { let v0 = f6(a2); let v1 = 1024 * v0; let v2 = a2 - v1; f21(f16(0), f16(1), f16(2), f16(3), f16(4), f16(5), f16(6), f16(7), f25(a0, a1, v1, 589824, 0), f25(a0, a1, v1, 589824, 1), f25(a0, a1, v1, 589824, 2), f25(a0, a1, v1, 589824, 3), f25(a0, a1, v1, 589824, 4), f25(a0, a1, v1, 589824, 5), f25(a0, a1, v1, 589824, 6), f25(a0, a1, v1, 589824, 7), f25(a0, a1 + v1, v2, 589824 + v0, 0), f25(a0, a1 + v1, v2, 589824 + v0, 1), f25(a0, a1 + v1, v2, 589824 + v0, 2), f25(a0, a1 + v1, v2, 589824 + v0, 3), f25(a0, a1 + v1, v2, 589824 + v0, 4), f25(a0, a1 + v1, v2, 589824 + v0, 5), f25(a0, a1 + v1, v2, 589824 + v0, 6), f25(a0, a1 + v1, v2, 589824 + v0, 7), 0, 64, 12, a3) }
 }
 
-spec fn f27(a0: [24]u8, a1: nat) -> nat
+spec fn f27(a0: []u8, a1: [24]u8, a2: nat) -> nat
 {
-    f10(a0, a1) + 4294967296 * f10(a0, a1 + 4)
-}
-
-spec fn f28(a0: []u8, a1: [24]u8, a2: nat) -> nat
-{
-    let v0 = f27(a1, 8)
-    let v1 = f27(a1, 16)
+    let v0 = f11(a1, 8)
+    let v1 = f11(a1, 16)
     if v0 <= a0.len && v1 <= a0.len - v0 && v1 <= 1048576 { f26(a0, v0, v1, a2) } else { 0 }
 }
 
-spec fn f29(a0: []u8, a1: [24]u8) -> [32]u8
+spec fn f28(a0: []u8, a1: [24]u8) -> [32]u8
 {
-    le_bytes(4, [f28(a0, a1, v0) for v0 in 0..8])
+    le_bytes(4, [f27(a0, a1, v0) for v0 in 0..8])
 }
 
 contract (out a0: [32]vartime u8, a1: []vartime u8, a2: [24]vartime u8) {
     requires a1.len <= 8388608
-    ensures a0 == f29(a1, a2)
+    ensures a0 == f28(a1, a2)
     stack(8192)
 }

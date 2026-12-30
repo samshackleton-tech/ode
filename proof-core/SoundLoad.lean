@@ -94,12 +94,8 @@ theorem symLoad_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} {v : EV
       vsplit at h
       · obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
         have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
-        show s1.shape = s.shape; exact readByte_shape e1
-      · vsplit at h
-        · obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
-          have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
-          show s1.shape = s.shape; exact readBytes_shape size e1
-        · exact (refuse_ok h).elim
+        show s1.shape = s.shape; exact readSpan_shape e1
+      · exact (refuse_ok h).elim
     | out w o =>
       dsimp only at h
       vsplit at h
@@ -790,94 +786,37 @@ theorem symLoad_sound {p : Program} (E : Setting ctx p s0) : LoadOk E := by
       have hmem := List.mem_of_getElem? hreg
       have hbl := regions_lt hmem
       split at h
-      next hsize =>
-        subst hsize
+      next hsz =>
         obtain ⟨⟨v0, s1⟩, r1, e1, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with h1 h2
-        subst h1 h2
+        have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
         have hbo : bounded s.nvars o := by
           rw [ho]; exact bounded_sub hb (bounded_var (Nat.lt_of_lt_of_le hbl.1 wf.regs))
-        obtain ⟨ρ', c1, bv, base', len', hreg', g1, g2, g3⟩ := readByte_sound E e1 H wf hbo
-        rw [hreg] at hreg'
-        injection hreg' with hreg'
-        injection hreg' with hb1 hb2
-        subst hb1 hb2
+        obtain ⟨ρ', c1, bv, base', len', hreg', g1, g2, g3⟩ := readSpan_sound E e1 H wf hbo
+        rw [hreg] at hreg'; injection hreg' with hreg'; injection hreg' with hb1 hb2; subst hb1 hb2
+        have hpos : 0 < size := by rcases hsz with rfl | rfl | rfl | rfl <;> decide
+        have hle8 : size ≤ 8 := by rcases hsz with rfl | rfl | rfl | rfl <;> decide
         have eo : ev ρ' o = ev ρ addr - s0.reg base := by
           rw [← ev_agree hbo c1.agree, ho, ev_sub, ev_var, H.entry base hbl.1]
         obtain ⟨hfit, hapart⟩ := E.regionAt hmem
         unfold M64 at hfit
         have hadr : a = s0.reg base + (ev ρ' o).toNat := by omega
-        have hmem0 : st.mem a = s0.mem a := by
-          apply c1.holds.mem
-          · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]
-            omega
-          · exact E.region_notOut hmem (by omega) (by omega)
-        have hbyte := E.byte hmem (ev ρ' o).toNat (by omega)
-        rw [← hadr] at hbyte
-        have hbf := regBoundFacts_sound E hreg (o := o) (v := v0) (size := 1) bv (by rw [g3]; simp [load])
+        have hmem_eq : load st.mem a size = load s0.mem a size :=
+          load_congr _ _ _ _ fun x hx1 hx2 => by
+            apply c1.holds.mem
+            · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+            · exact E.region_notOut hmem (by omega) (by omega)
+        have hbf := regBoundFacts_sound E hreg (o := o) (v := v0) (size := size) bv g3
         have c1' := carried_addFacts c1 hbf.1 hbf.2
-        refine ⟨ρ', c1', ?_, ?_, ?_, bv⟩
-        · simp only [allowed, Bool.and_true, Contract.perm, Bool.or_eq_true]
+        refine ⟨ρ', c1', allowed_of _ _ _ (fun x x1 x2 => ?_), ?_, ?_, bv⟩
+        · simp only [Contract.perm, Bool.or_eq_true]
           left; right
           exact List.any_eq_true.mpr ⟨(base, len), hmem, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-        · simp only [load]; unfold M64; omega
-        · rw [g3, ← hadr]; simp only [load, hmem0]; omega
-      next hne1 =>
-        split at h
-        next hsz =>
-          obtain ⟨⟨v0, s1⟩, r1, e1, h⟩ := V.bind_ok h
-          have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
-          have hbo : bounded s.nvars o := by
-            rw [ho]; exact bounded_sub hb (bounded_var (Nat.lt_of_lt_of_le hbl.1 wf.regs))
-          obtain ⟨ρ', c1, bv, hbounds, hloadn, _⟩ := readBytes_sound E hreg size e1 H wf hbo
-          have hpos : 0 < size := by rcases hsz with rfl | rfl | rfl <;> decide
-          have hle8 : size ≤ 8 := by rcases hsz with rfl | rfl | rfl <;> decide
-          have hb0 := hbounds 0 hpos
-          have eo : ev ρ' o = ev ρ addr - s0.reg base := by
-            rw [← ev_agree hbo c1.agree, ho, ev_sub, ev_var, H.entry base hbl.1]
-          obtain ⟨hfit, hapart⟩ := E.regionAt hmem
-          unfold M64 at hfit
-          have hadr : a = s0.reg base + (ev ρ' o).toNat := by omega
-          have hmem_eq : load st.mem a size = load s0.mem a size := by
-            have hstep : ∀ (n : Nat) (k : Nat), (∀ j, j < n → a + k + j < s0.reg base + len.val s0 ∧ s0.reg base ≤ a + k + j) →
-                load st.mem (a + k) n = load s0.mem (a + k) n := by
-              intro n
-              induction n with
-              | zero => intro _ _; rfl
-              | succ m ih =>
-                intro k hkj
-                simp only [load]
-                have h0 := hkj 0 (by omega)
-                have hm0 : st.mem (a + k) = s0.mem (a + k) := by
-                  apply c1.holds.mem
-                  · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-                  · exact E.region_notOut hmem (by omega) (by omega)
-                rw [hm0]
-                have hnext := ih (k + 1) (fun j hj => by
-                  have := hkj (j + 1) (by omega)
-                  have heq : a + (k + 1) + j = a + k + (j + 1) := by omega
-                  rw [heq]; exact this)
-                have ha1 : a + k + 1 = a + (k + 1) := by omega
-                rw [ha1, hnext]
-            have := hstep size 0 (fun j hj => by
-              have hbj := hbounds j hj
-              omega)
-            simpa using this
-          have hbf := regBoundFacts_sound E hreg (o := o) (v := v0) (size := size) bv (hloadn hpos)
-          have c1' := carried_addFacts c1 hbf.1 hbf.2
-          refine ⟨ρ', c1', allowed_of _ _ _ (fun x x1 x2 => ?_), ?_, ?_, bv⟩
-          · have hbj := hbounds (x - a) (by omega)
-            simp only [Contract.perm, Bool.or_eq_true]
-            left; right
-            exact List.any_eq_true.mpr ⟨(base, len), hmem, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-          · have lt := load_lt st.mem a size
-            have le : 256 ^ size ≤ 256 ^ 8 := Nat.pow_le_pow_right (by decide) hle8
-            have e8 : (256 : Nat) ^ 8 = 2 ^ 64 := by decide
-            unfold M64; omega
-          · rw [hmem_eq, hadr, hloadn hpos]
-        next => exact (refuse_ok h).elim
+        · have lt := load_lt st.mem a size
+          have le : 256 ^ size ≤ 256 ^ 8 := Nat.pow_le_pow_right (by decide) hle8
+          have e8 : (256 : Nat) ^ 8 = 2 ^ 64 := by decide
+          unfold M64; omega
+        · rw [hmem_eq, hadr, g3]
+      next => exact (refuse_ok h).elim
 
 /-! ## A store -/
 

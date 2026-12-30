@@ -194,12 +194,6 @@ section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
 variable {look : Tab} [Looks look s.terms]
 
-/-- A division the facts held already say: the unknowns are the quotient and the remainder. -/
-theorem divided_spec (H : Holds ctx s0 ρ s st) {x : Row} {m : Int} (pos : 0 < m) {q : Nat} (hd : divided s x m = some q) :
-    ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m := by
-  exact H.known _ (divided_known hd) pos
-
-
 /-- A row is the row with its number's remainder in that number's place, and a multiple of the divisor. -/
 theorem ev_rest (ρ : Nat → Int) (x : Row) (m : Int) : ev ρ x = ev ρ (Lin.rest x m) + m * (x.constant / m) := by
   simp only [ev, Lin.rest]
@@ -259,7 +253,7 @@ theorem lowOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 < 
           | some q =>
             simp only [hd] at h
             injection h with h; subst h
-            rw [ev_var]; exact (divided_spec H pos hd).2
+            rw [ev_var]; exact (divided_sound H pos hd).2
           | none =>
             simp only [hd] at h
             split at h
@@ -287,7 +281,7 @@ theorem quotOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 <
     | some q =>
       simp only [hd] at h
       injection h with h; subst h
-      rw [ev_var]; exact (divided_spec H pos hd).1
+      rw [ev_var]; exact (divided_sound H pos hd).1
     | none =>
       simp only [hd] at h
       split at h
@@ -303,7 +297,7 @@ theorem highOf_sound (H : Holds ctx s0 ρ s st) {x q : Row} (h : highOf s x = so
     · next v hv =>
       injection h0 with h0; subst h0
       obtain ⟨k, hd, rfl⟩ := Option.map_eq_some_iff.mp hv
-      rw [ev_var]; exact (divided_spec H (by decide) hd).1
+      rw [ev_var]; exact (divided_sound H (by decide) hd).1
     · exact quotOf_sound H (by decide) h0
   unfold highOf at h
   split at h
@@ -1748,23 +1742,30 @@ theorem load4_lt (mem : Nat → Byte) (a : Nat) : load mem a 4 < W32 := by
   have h3 : (mem (a + 1 + 1 + 1)).val < 256 := (mem (a + 1 + 1 + 1)).isLt
   simp only [load, W32]; omega
 
+private theorem spanVar_sound (H : Holds ctx s0 ρ s st) {r off w v : Nat}
+    (h : spanVar ctx s r off w = some v) :
+    ρ v = (load s0.mem (s0.reg r + off) w : Int) := by
+  unfold spanVar at h
+  obtain ⟨⟨v', src, o, w'⟩, hf, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hm := List.mem_of_find?_eq_some hf
+  have hp := List.find?_some hf
+  cases src with
+  | region j =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    obtain ⟨⟨rfl, rfl⟩, hreg⟩ := hp
+    obtain ⟨n, f, hs, _, _, _, hv⟩ := H.spans v' (.region j) (Lin.const off) w' hm
+    obtain ⟨base, len, hr, rfl, rfl⟩ := hs
+    rw [hr] at hreg
+    have hb : base = r := by simpa using hreg
+    rw [ev_const, Int.toNat_natCast, hb, loadN_shift] at hv
+    exact hv
+  | _ => simp at hp
+
 private theorem byteVar_sound (H : Holds ctx s0 ρ s st) {r off v : Nat}
     (h : byteVar ctx s r off = some v) :
     ρ v = (s0.mem (s0.reg r + off)).val := by
-  unfold byteVar at h
-  cases hf : s.bytes.find? (fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r) with
-  | none => simp [hf] at h
-  | some p =>
-    rcases p with ⟨v', j, o⟩
-    simp only [hf, Option.map_some, Option.some.injEq] at h; subst h
-    have hm := List.mem_of_find?_eq_some hf
-    have hp := List.find?_some hf
-    simp only [Bool.and_eq_true, beq_iff_eq] at hp
-    obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v' j o hm
-    rw [hr] at hp
-    have hb : base = r := by simpa using hp.2
-    rw [hp.1, ev_const, hb] at hv
-    simpa using hv
+  have := spanVar_sound H h
+  simpa [load] using this
 
 theorem inputWordId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r k i : Nat}
     (h : inputWordId ctx look s r k = some i) :
@@ -1809,6 +1810,16 @@ theorem inputWordId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r k i : Na
         · cases hhi
       | none =>
         simp only [hhi] at h
+        cases hsp : (spanVar ctx s r (4 * k) 4).bind (fun v => atomId look s (Lin.var v)) with
+        | some i' =>
+          simp only [hsp, Option.some.injEq] at h; subst h
+          obtain ⟨v, hsv, hat⟩ := Option.bind_eq_some_iff.mp hsp
+          have hrv := spanVar_sound H hsv
+          have hlt := load4_lt s0.mem (s0.reg r + 4 * k)
+          rw [atomId_sound H wf hat, ev_var, hrv]
+          simp only [inpOf]; unfold W32 at hlt; unfold W32i; omega
+        | none =>
+        simp only [hsp] at h
         cases hb0 : byteVar ctx s r (4 * k) with
         | none => simp [hb0] at h
         | some b0 =>
@@ -1953,19 +1964,24 @@ theorem byteNumAt_sound (H : Holds ctx s0 ρ s st) {T : List Node} {r : Nat} {of
     WDen ctx s0 ρ T w (.int (s0.mem (s0.reg r + (ev ρ off).toNat))) := by
   unfold byteNumAt at h
   split at h
-  next v j o hf =>
+  next v src o w' hf =>
     simp only [Option.some.injEq] at h; subst h
     have hm := List.mem_of_find?_eq_some hf
     have hp := List.find?_some hf
-    simp only [Bool.and_eq_true, beq_iff_eq] at hp
-    obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v j o hm
-    rw [hr] at hp
-    have hb : base = r := by simpa using hp.2
-    have heo := sameRow_sound H.facts hp.1
-    rw [heo, hb] at hv
-    have key := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var v)
-    rw [ev_var, hv] at key
-    exact key
+    cases src with
+    | region j =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hp
+      obtain ⟨⟨rfl, hsr⟩, hreg⟩ := hp
+      obtain ⟨n, f, hs, _, _, _, hv⟩ := H.spans v (.region j) o 1 hm
+      obtain ⟨base, len, hr, rfl, rfl⟩ := hs
+      rw [hr] at hreg
+      have hb : base = r := by simpa using hreg
+      have heo := sameRow_sound H.facts hsr
+      rw [heo, hb] at hv
+      have key := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var v)
+      rw [ev_var, hv] at key
+      simpa [loadN] using key
+    | _ => simp at hp
   next => simp at h
 
 theorem byteNums_sound (H : Holds ctx s0 ρ s st) {T : List Node} : ∀ {vs : List WVal} {as : List Val},

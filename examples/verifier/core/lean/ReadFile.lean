@@ -373,7 +373,7 @@ theorem has_slice {j : Nat} (h1 : i ≤ j) (h2 : j ≤ b.length) : Has b i (b.ex
 /-- Eight bytes that are the number v. -/
 theorem has_u {v : Nat} (bytes : ∀ j, b.getD j 0 < 256) (h : elf.rd_u64 b i = v) (le : i + 8 ≤ b.length) : Has b i (u v) := by
   have e : u v = [b.getD i 0] ++ [b.getD (i + 1) 0] ++ [b.getD (i + 2) 0] ++ [b.getD (i + 3) 0] ++ [b.getD (i + 4) 0] ++ [b.getD (i + 5) 0] ++ [b.getD (i + 6) 0] ++ [b.getD (i + 7) 0] := by
-    unfold elf.rd_u64 elf.rd_u32 elf.rd_u16 at h
+    simp only [elf.rd_u64, InLean.readLE_8, InLean.readLE_4, InLean.readLE_2] at h
     have h0 := bytes i; have h1 := bytes (i + 1); have h2 := bytes (i + 2); have h3 := bytes (i + 3); have h4 := bytes (i + 4); have h5 := bytes (i + 5); have h6 := bytes (i + 6); have h7 := bytes (i + 7)
     simp only [Nat.add_assoc, Nat.reduceAdd] at h
     unfold u; simp only [Ode.Enc.bytesOf, List.cons_append, List.nil_append, List.cons.injEq, and_true]
@@ -600,7 +600,7 @@ theorem has_some_name (bytes : ∀ j, b.getD j 0 < 256) (h : fn_object.some_name
   split at h; exact absurd rfl h
   next a3 =>
   replace a1 := Decidable.not_not.mp a1; replace a2 := Decidable.not_not.mp a2; replace a3 := Decidable.not_not.mp a3
-  unfold elf.rd_u32 elf.rd_u16 at a1 a2
+  simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2] at a1 a2
   simp only [Nat.add_assoc, Nat.reduceAdd] at a1 a2
   have b0 := bytes i; have b1 := bytes (i + 1); have b2 := bytes (i + 2); have b3 := bytes (i + 3); have b4 := bytes (i + 4); have b5 := bytes (i + 5); have b6 := bytes (i + 6)
   have l : (b.extract (i + 7) (i + 59)).length = 52 := by rw [List.length_take, List.length_drop]; omega

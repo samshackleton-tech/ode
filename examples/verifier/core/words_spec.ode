@@ -4,9 +4,7 @@ spec fn zero(k: nat) -> u8 { 0 }
 spec fn clear() -> [8192]u8 { [zero(k) for k in 0..8192] }
 
 spec fn at(t: [8192]u8, i: nat) -> nat {
-    let o = 8 * i
-    t[o] + 256 * t[o + 1] + 65536 * t[o + 2] + 16777216 * t[o + 3] + 4294967296 * t[o + 4] + 1099511627776 * t[o + 5]
-        + 281474976710656 * t[o + 6] + 72057594037927936 * t[o + 7]
+    t.u64(8 * i)
 }
 
 spec fn put(t: [8192]u8, i: nat, v: nat) -> [8192]u8 {

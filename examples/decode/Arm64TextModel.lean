@@ -25,15 +25,15 @@ These are the definitions that `ValidArm64TextElf` uses. The contract has the sa
 
 /-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
-  b.getD off 0 + 256 * b.getD (off + 1) 0
+  InLean.readLE b 2 off
 
 /-- The number of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
-  rdU16 b off + 65536 * rdU16 b (off + 2)
+  InLean.readLE b 4 off
 
 /-- The number of 64 bits at `off`. -/
 def rdU64 (b : List Nat) (off : Nat) : Nat :=
-  rdU32 b off + 4294967296 * rdU32 b (off + 4)
+  InLean.readLE b 8 off
 
 /-- Where the name that begins at `pos` ends: at the first byte that is 0, or at `lim` if there is none before. -/
 def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
@@ -60,7 +60,7 @@ def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
 
 /-! ## What the contract of the program says -/
 
-definitions_of (include_str "carol_arm64_decode.acc") "f1 rdU16 f11 rdU32 f17 rdU64 f3 cstrEnd f4 isTextName f12 secIsText f13 findTextSec f2 branchTargetOk f7 needsAllowed f14 insnOkAt f16 allInsnsOk f15 countTextSecs f18 secExecOkOne f19 allSecExecOk f20 scanTextStage f21 hdrStage f22 arm64DecodeOk f23 arm64DecodeByte f24 arm64DecodeVerdict"
+definitions_of (include_str "carol_arm64_decode.acc") "f18 rdU16 f1 rdU32 f15 rdU64 f3 cstrEnd f4 isTextName f12 secIsText f13 findTextSec f2 branchTargetOk f7 needsAllowed f11 insnOkAt f19 allInsnsOk f14 countTextSecs f16 secExecOkOne f17 allSecExecOk f20 scanTextStage f21 hdrStage f22 arm64DecodeOk f23 arm64DecodeByte f24 arm64DecodeVerdict"
 
 theorem rdU16_lt (b : List Nat) (off : Nat) (hb : ∀ x ∈ b, x < 256) : rdU16 b off < 65536 := by
   have h0 : b.getD off 0 < 256 := by
@@ -71,12 +71,12 @@ theorem rdU16_lt (b : List Nat) (off : Nat) (hb : ∀ x ∈ b, x < 256) : rdU16 
     by_cases h : off + 1 < b.length
     · simp only [List.getD, List.getElem?_eq_getElem h, Option.getD_some]; exact hb _ (List.getElem_mem h)
     · simp [List.getD, List.getElem?_eq_none (Nat.le_of_not_lt h)]
-  unfold rdU16; omega
+  rw [rdU16, InLean.readLE_2]; omega
 
 theorem rdU32_lt (b : List Nat) (off : Nat) (hb : ∀ x ∈ b, x < 256) : rdU32 b off < 4294967296 := by
-  have h0 := rdU16_lt b off hb
-  have h1 := rdU16_lt b (off + 2) hb
-  unfold rdU32; omega
+  have h0 : InLean.readLE b 2 off < 65536 := rdU16_lt b off hb
+  have h1 : InLean.readLE b 2 (off + 2) < 65536 := rdU16_lt b (off + 2) hb
+  rw [rdU32, InLean.readLE_4]; omega
 
 /-! ## Declarative soundness predicate & theorem -/
 

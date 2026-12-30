@@ -4,7 +4,7 @@
 // Identical 52-char canonical contract ID on both x86-64 and AArch64.
 
 use dec_impl = "a6ehzropv24rqhhajia5dplxfg5ecwe4hnmhzoaiglg3j3j4k2na"  // x86_decode.ode
-use spec = "avcjls5wbofcbqm2xxsfjk3wksp7upwr3vylsembxe5c6cuhttsa"  // x86_text_spec.ode
+use spec = "wgbxlyjq65yir67aa34uwdbp7d7en5yp2sbm7jonsuxesbnrtnea"  // x86_text_spec.ode
 
 // --- Little-endian readers ---
 

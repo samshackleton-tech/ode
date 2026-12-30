@@ -147,9 +147,6 @@ theorem wordBytes_range (mem : Nat → Byte) : ∀ (ds : List Nat) (base : Nat),
     rw [show 4 * (d :: rest).length = 4 * rest.length + 4 by simp; omega, map_range_add4, e, ih]
     simp only [wordBytes, Nat.add_zero, h0, h1, h2, h3]
 
-theorem getD_of_lt {α : Type} (l : List α) (d : α) {k : Nat} (h : k < l.length) : l.getD k d = l[k] := by
-  simp [List.getD, List.getElem?_eq_getElem h]
-
 theorem getD_mem {α : Type} (l : List α) (d : α) {k : Nat} (h : k < l.length) : l.getD k d ∈ l := by
   rw [getD_of_lt l d h]; exact List.getElem_mem h
 
@@ -559,24 +556,7 @@ theorem newWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
   have C0 := Carried.unknowns H wf ag (Nat.le_add_right s.nvars m)
   obtain ⟨ext, ok, len, lt, dn⟩ := madeW_table wf m (inpOf ctx s0) (newWords s.nvars ρ nums)
   have C1 := Carried.terms C0.holds C0.wf (t' := (termsOf wAtom ((List.range m).map fun k => Lin.var (s.nvars + k)) s.tab).2) ext ok
-  have new : ∀ f ∈ ((List.range m).map fun k => ranged32 (s.nvars + k)).flatten, ∃ k, k < m ∧ (f = Lin.var (s.nvars + k) ∨ f = Lin.sub (Lin.const (W32i - 1)) (Lin.var (s.nvars + k))) := fun f hf => by
-    obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp hf
-    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hl
-    exact ⟨k, List.mem_range.mp hk, by simpa [ranged32] using hf⟩
   have small : ∀ k, k < m → nums.getD k 0 < W32 := fun k hk => hlt _ (getD_mem _ _ (by omega))
-  have H2 := C1.holds.more _ fun f hf => by
-    obtain ⟨k, hk, hf⟩ := new f hf
-    have := small k hk
-    unfold W32 at this
-    rcases hf with rfl | rfl
-    · rw [holds_iff, ev_var, newWords_at _ _ _ (by omega)]; omega
-    · rw [holds_iff, ev_sub, ev_const, ev_var, newWords_at _ _ _ (by omega)]; unfold W32i; omega
-  have W2 := C1.wf.more _ fun f hf => by
-    obtain ⟨k, hk, hf⟩ := new f hf
-    have : s.nvars + k < s.nvars + m := by omega
-    rcases hf with rfl | rfl
-    · exact bounded_var this
-    · exact bounded_sub (bounded_const _ _) (bounded_var this)
   have hden : ∀ k, k < m → den (inpOf ctx s0) (newWords s.nvars ρ nums) (madeW s m).2 ((madeW s m).1.getD k 0) = nums.getD k 0 := fun k hk => by
     rw [dn k hk, ev_var, newWords_at _ _ _ (by omega)]
     have := small k hk
@@ -589,8 +569,8 @@ theorem newWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     rw [newWords_at _ _ _ (by omega)]
     unfold W32 at this; unfold W32i; omega
   refine ⟨newWords s.nvars ρ nums, ⟨ag, Nat.le_add_right _ _,
-    { H2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold (T := s.terms) hkeys ag wf.words.table wf.words.atoms ext ?_ hsay k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ below) (H2.known k) },
-    { W2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_add_right _ _) ext.le hkeys lt k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ Nat.le_refl _) (W2.known k), words := W2.words.mono rfl rfl (Nat.le_refl _) }⟩,
+    { C1.holds with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold (T := s.terms) hkeys ag wf.words.table wf.words.atoms ext ?_ hsay k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ below) (C1.holds.known k) },
+    { C1.wf with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_add_right _ _) ext.le hkeys lt k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ Nat.le_refl _) (C1.wf.known k), words := C1.wf.words.mono rfl rfl (Nat.le_refl _) }⟩,
     lt, hden, ext⟩
   apply List.ext_getElem
   · rw [List.length_map]; exact len.trans hlen.symm
@@ -945,14 +925,6 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
   · rw [hio] at hm; cases hm
   · rw [hio, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; subst h1 h2; exact h
 
-theorem frameFill_shape (cw : Int) : ∀ (count k : Nat) (s : Sym), (frameFill s cw count k).2.shape = s.shape
-  | 0, _, _ => rfl
-  | count + 1, k, s => by
-    unfold frameFill
-    split
-    · exact frameFill_shape cw count (k + 1) s
-    · exact frameFill_shape cw count (k + 1) _
-
 /-- Where a called function writes, and the words that it finds there (`e`: the state in which it starts). -/
 theorem wordTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s s1 : Sym} {st e : State} {c : Contract} {sp : Int} {rsp : Nat} {given : Bool} {r n : Nat} {t : Target} {ids : List Nat}
     (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hsp : s.sp = some sp) (low : -(ctx.contract.stackAt s0 : Int) ≤ sp) (hrsp : (rsp : Int) = s0.reg RSP + sp) (hr : r ∈ c.argRegs)
@@ -1169,8 +1141,9 @@ private theorem keyToSVal_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Sett
           refine ⟨hbd, r0, by unfold W32i at ru; omega, ?_⟩
           rw [hden0, Int.emod_eq_of_lt r0 (by unfold W32i at ru ⊢; omega)]
         · rw [hr]
-          have hb := wf.known _ (divided_known hd)
-          have hspec := divided_spec H hpos32 hd
+          obtain ⟨_, hk, _⟩ := divided_known H hd
+          have hb := wf.known _ hk
+          have hspec := divided_sound H hpos32 hd
           have hrem : ev ρ (Lin.var (q + 1)) = ev ρ r % W32i := by rw [ev_var]; exact hspec.2
           have hnn : 0 ≤ ev ρ r % W32i := Int.emod_nonneg _ (by omega)
           have hlt : ev ρ r % W32i < W32i := Int.emod_lt_of_pos _ hpos32
@@ -1503,17 +1476,6 @@ theorem call_def {defs : List Def} {env : List (String × Val)} {g : String} {ar
         next hp => exact ⟨f2, as, d, ha, rfl, by simpa using hp, hf⟩
         next => simp at hf
 
-private theorem lookup_zip_map {α β γ : Type} [BEq α] (f : β → γ) :
-    ∀ (ps : List α) (vs : List β) (y : α) (v : β),
-      (ps.zip vs).lookup y = some v → (ps.zip (vs.map f)).lookup y = some (f v)
-  | [], _, _, _, h => by simp at h
-  | _, [], _, _, h => by simp at h
-  | p :: ps, w :: vs, y, v, h => by
-    simp only [List.zip_cons_cons, List.map_cons, List.lookup_cons] at h ⊢
-    cases hy : (y == p)
-    · simp only [hy] at h ⊢; exact lookup_zip_map f ps vs y v h
-    · simp only [hy, Option.some.injEq] at h ⊢; exact congrArg f h
-
 /-- What is said of the bytes that a call has written, beside the words that they are, is so: `mem` is the memory after it, `A` their address, and the definition of the promise gives these bytes. -/
 theorem callSays_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx pr s0) {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {c : Contract} {t : Target} {p : CallPromise} (hkeys : ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) {mem : Nat → Byte} {A : Nat}
@@ -1689,7 +1651,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         subst plo pn
         exact PromisesSay.one (by simp) (by simp only [↓reduceIte, hbytes]; exact hval))
       (by rw [esa]; exact callSays_sound E H wf hkeys hval)
-    obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered nofun C2.holds C2.wf C2.agree hnv hret2 post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
+    obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered nofun C2.holds C2.wf C2.agree hnv hret2 rfl post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
     exact ⟨ρ3, C3, fun m m' hm hc Mm => MemMarksOk.carry (assumeCallRet_shape h) C2.wf ag3 (marks m m' hm hc Mm)⟩
 
 theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
@@ -1729,13 +1691,13 @@ theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ :
               rcases List.mem_cons.mp m with rfl | m
               · exact hrow
               · exact H.facts g' m,
-            H.bytes, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.mutBytes⟩ :
+            H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩ :
             Holds ctx s0 ρ { s with facts := g :: s.facts } st)
           ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun g' m => by
               rcases List.mem_cons.mp m with rfl | m
               · exact hb
               · exact wf.facts g' m,
-            wf.bytes, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.mutBytes⟩
+            wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
         exact ⟨C.agree, C.mono, C.holds, C.wf⟩
       next => exact (refuse_ok h).elim
 

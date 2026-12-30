@@ -665,7 +665,7 @@ structure Sym where
   zf : Flag
   cf : Flag
   facts : List Row                -- each `≥ 0`
-  bytes : List (Nat × Nat × Row)  -- (unknown, run, place): the unknown is the byte at that place of that run
+  spans : List (Nat × SVal × Row × Nat) := []  -- (unknown, source, offset, width): little-endian `width`-byte read of `.region`/`.inRun`/`.mutCall`
   spec : List SFact
   nvars : Nat                     -- unknowns in use: 0 to 15 are the registers at entry
   mem : List Piece := []          -- what is known of the frame and of the runs given to write, the newest first
@@ -674,7 +674,6 @@ structure Sym where
   vecIntact : List Nat := []      -- the callee-saved vector registers still holding their entry values
   known : List Known := []        -- what is known of numbers that are no rows
   q : SMarks := {}                -- what is known not to be marked
-  mutBytes : List (Nat × SVal × Row) := []  -- (unknown, base byte-list SVal, offset): memoized byte of `.inRun` or `.mutCall`
   deriving Inhabited
 
 /-- Number of terms in the table in O(1) (equal to `t.list.length` by `Array.length_toList`). -/
@@ -734,7 +733,8 @@ gives none. Nothing is concluded from these rows: they are only printed (`popKno
 structure Advice where
   ensures : Sym → EnsureW → List Row := fun _ _ => []
   call : Sym → Contract → List Row := fun _ _ => []
-  sameByte : Sym → Nat → Row → Bool := fun _ _ _ => false
+  sameByte : Sym → SVal → Row → Nat → Bool := fun _ _ _ _ => false
+  spanSplit : Sym → SVal → Row → Nat → Option (List Row) := fun _ _ _ _ => none
   specMeta : Sym → SFact → List SCall → String := fun _ _ _ => ""
   needMeta : Sym → String → String := fun _ _ => ""
   heldMeta : Sym → SCall → String := fun _ _ => ""
@@ -1078,12 +1078,6 @@ def leastNat : List Nat → Option Nat
     | some b => some (if a ≤ b then a else b)
     | none => some a
 
-/-- The quotient's unknown, where the state knows what `x` divided by `m` is: the least such unknown. -/
-def divided (s : Sym) (x : Row) (m : Int) : Option Nat :=
-  leastNat <| s.known.filterMap fun
-    | .div x' m' q => if m' == m && Lin.same x' x then some q else none
-    | _ => none
-
 /-- The least of some numbers. -/
 def least : List Int → Option Int
   | [] => none
@@ -1103,16 +1097,6 @@ def quotientBound (facts : List Row) (x : Row) (m : Int) (q : Nat) : List Row :=
   | some c => [Lin.sub (Lin.const (c / m)) (Lin.var q)]
   | none => []
 
-/-- A number of the machine (from 0 to 2^64 - 1) divided by a number above zero: its quotient and its
-remainder, and the state that knows of them. They are found once for one number and one divisor; the
-quotient is no less than zero, and no more than the quotient of a number the dividend is seen at once to
-be no more than. -/
-def symDivide (s : Sym) (x : Row) (m : Int) : Row × Row × Sym :=
-  match divided s x m with
-  | some q => (Lin.var q, Lin.var (q + 1), s)
-  | none => (Lin.var s.nvars, Lin.var (s.nvars + 1),
-      { s.divide x m with facts := quotientBound s.facts x m s.nvars ++ Lin.var s.nvars :: (s.divide x m).facts })
-
 /-- If a coefficient list has a single `1` at index `k` and zeros elsewhere, return `some k`. -/
 def varIdx : List Int → Nat → Option Nat
   | [], _ => none
@@ -1120,6 +1104,136 @@ def varIdx : List Int → Nat → Option Nat
     if c == 0 then varIdx xs (k + 1)
     else if c == 1 then (if Arithmetic.allZero xs then some k else none)
     else none
+
+/-- Upper bound `256^w` for a valid read width `w ∈ {1, 2, 4, 8}`. -/
+def spanPow256 : Nat → Int
+  | 1 => 256
+  | 2 => 65536
+  | 4 => 4294967296
+  | 8 => 18446744073709551616
+  | _ => 1
+
+/-- Whether `w` is a supported machine/snapshot span width (`1`, `2`, `4`, or `8` bytes). -/
+def validWidth (w : Nat) : Bool := w == 1 || w == 2 || w == 4 || w == 8
+
+/-- Target sub-width named by a `t split1` / `t split2` / `t split4` proof step. -/
+def splitTagWidth (name : String) : Option Nat :=
+  if name == "split1" then some 1
+  else if name == "split2" then some 2
+  else if name == "split4" then some 4
+  else none
+
+/-- Look up a memoized span `(v, src, o', w)` matching `(src, w)` with exact or `plain`-equal offset. -/
+def lookupSpan (facts : List Row) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Option Nat :=
+  let find (at_ : Row → Bool) := (spans.find? fun (_, src', o', w') => w' == w && src' == src && at_ o').map Prod.fst
+  -- (the very same place first: no fact is asked for that)
+  find (· == o) <|> find fun o' => plain facts (Lin.sub o o') && plain facts (Lin.sub o' o)
+
+/-- Look up the offset recorded for span unknown `v` on `(src, w)`. -/
+def lookupSpanVar (v : Nat) (src : SVal) (w : Nat) : List (Nat × SVal × Row × Nat) → Option Row
+  | [] => none
+  | (v', src', o', w') :: rest =>
+    if v' == v && src' == src && w' == w then some o'
+    else lookupSpanVar v src w rest
+
+/-- Find the source, offset, and width recorded for span unknown `v`. -/
+def findSpanVar (v : Nat) : List (Nat × SVal × Row × Nat) → Option (SVal × Row × Nat)
+  | [] => none
+  | (v', src', o', w') :: rest =>
+    if v' == v then some (src', o', w') else findSpanVar v rest
+
+/-- Split a linear combination `x` into `(q, r)` with `ev ρ x = m * ev ρ q + ev ρ r`, pulling out
+every term whose coefficient is divisible by `m` (plus `constant / m`). -/
+def Lin.splitMod (x : Row) (m : Int) : Row × Row :=
+  (⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then c / m else 0), x.constant / m⟩,
+   ⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then 0 else c), x.constant % m⟩)
+
+/-- The unknown for the `w` bytes of `src` at `o`: the one of a read before at the same place, as is plain, or a new one. -/
+def Sym.span (s : Sym) (src : SVal) (o : Row) (w : Nat) : Nat × Sym :=
+  match lookupSpan s.facts src o w s.spans with
+  | some v => (v, s)
+  | none =>
+    let v := s.nvars
+    (v, { s with
+      nvars := v + 1
+      spans := (v, src, o, w) :: s.spans
+      facts := Lin.var v :: Lin.sub (Lin.const (spanPow256 w - 1)) (Lin.var v) :: s.facts })
+
+/-- The `n` spans of width `w` that follow one another from `o` on, as one number, the lowest first. -/
+def Sym.spanSum (src : SVal) (w : Nat) : Nat → Sym → Row → Row × Sym
+  | 0, s, _ => (Lin.const 0, s)
+  | n + 1, s, o =>
+    let (v, s) := s.span src o w
+    let (hi, s) := Sym.spanSum src w n s (Lin.add o (Lin.const (w : Int)))
+    (Lin.add (Lin.var v) (Lin.scale (spanPow256 w) hi), s)
+
+/-- What the state has for the `2^n` bytes of `src` at `o`: the unknown they were read as, or else the sum of what it has for the two halves.
+(So a word keeps the form of its first read, whole or by parts.) -/
+def Sym.readBefore (s : Sym) (src : SVal) : Nat → Row → Option Row
+  | n, o => (lookupSpan s.facts src o (2 ^ n) s.spans).map Lin.var <|>
+    match n with
+    | 0 => none
+    | n + 1 =>
+      match s.readBefore src n o, s.readBefore src n (Lin.add o (Lin.const ((2 ^ n : Nat) : Int))) with
+      | some lo, some hi => some (Lin.add lo (Lin.scale (spanPow256 (2 ^ n)) hi))
+      | _, _ => none
+
+/-- Where a number is one unknown that was read: the source, the place and the number of bytes. -/
+def Sym.loaded (s : Sym) (x : Row) : Option (SVal × Row × Nat) :=
+  if x.constant == 0 then (varIdx x.coeff 0).bind fun v => findSpanVar v s.spans else none
+
+/-- Two rows are plainly equal in `facts` (syntactically identical, or both `a - b ≥ 0` and `b - a ≥ 0` plain). -/
+def plainEq (facts : List Row) (a b : Row) : Bool :=
+  Lin.same a b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
+
+/-- A sum of `n` numbers that the facts plainly say is a word that was read, by `n` parts as wide as one another, is that word: `b[o] + 256 * b[o + 1]`
+is `b.u16(o)`. -/
+def Sym.whole (s : Sym) (r : Row) : Row :=
+  let n := (r.coeff.filter (· != 0)).length
+  if n < 2 || r.constant != 0 then r
+  else
+    let top := r.coeff.foldl max 0
+    ((s.spans.find? fun (v, _, _, w) => w % n == 0 && top == ((256 ^ (w - w / n) : Nat) : Int) && plainEq s.facts (Lin.var v) r).map (Lin.var ·.1)).getD r
+
+/-- The quotient's unknown, where the state knows what `x` divided by `m` is: the least such unknown. A word that was read and the sum of
+its parts are one number, where the facts say so. -/
+def divided (s : Sym) (x : Row) (m : Int) : Option Nat :=
+  let known (same : Row → Bool) := leastNat <| s.known.filterMap fun
+    | .div x' m' q => if m' == m && same x' then some q else none
+    | _ => none
+  known (Lin.same · x) <|> known fun x' => ((s.loaded x).isSome || (s.loaded x').isSome) && plainEq s.facts x' x
+
+/-- A field of a loaded word is a narrower read of the same bytes. Of a word `x` that was read whole and is cut inside at `m = 256^k`,
+the quotient and the remainder by `m` are the reads of its bytes from `k` on and before `k`: as wide as the cut allows, or byte by byte
+where its first byte was read alone. -/
+def Sym.cut (s : Sym) (x : Row) (m : Int) : Option (Row × Row × Sym) :=
+  match s.loaded x with
+  | none => none
+  | some (src, o, w) =>
+    ((List.range w).find? fun k => 0 < k && ((256 ^ k : Nat) : Int) == m).map fun k =>
+      let w' := if k % 2 == 1 || (lookupSpan s.facts src o 1 s.spans).isSome then 1 else if k % 4 == 2 then 2 else 4
+      let (lo, s) := Sym.spanSum src w' (k / w') s o
+      let (hi, s) := Sym.spanSum src w' ((w - k) / w') s (Lin.add o (Lin.const (k : Int)))
+      let same := Lin.sub x (Lin.add lo (Lin.scale m hi))
+      (hi, lo, if among s.facts same then s else { s with facts := same :: Lin.scale (-1) same :: s.facts })
+
+/-- A loaded word byte by byte; any other number as it is. -/
+def Sym.bytes (s : Sym) (x : Row) : Row × Sym :=
+  match s.cut x 256 with
+  | some (q, r, s) => (Lin.add r (Lin.scale 256 q), s)
+  | none => (x, s)
+
+/-- A number of the machine (from 0 to 2^64 - 1) divided by a number above zero: its quotient and its
+remainder, and the state that knows of them. They are found once for one number and one divisor; the
+quotient is no less than zero, and no more than the quotient of a number the dividend is seen at once to
+be no more than. Where what is not a multiple of the divisor is a loaded word that is cut there, it is cut (`Sym.cut`). -/
+def symDivide (s : Sym) (x : Row) (m : Int) : Row × Row × Sym :=
+  let (q0, r0) := Lin.splitMod x m
+  match s.cut r0 m, divided s x m with
+  | some (q, r, s), _ => (Lin.add q0 q, r, s)
+  | none, some q => (Lin.var q, Lin.var (q + 1), s)
+  | none, none => (Lin.var s.nvars, Lin.var (s.nvars + 1),
+      { s.divide x m with facts := quotientBound s.facts x m s.nvars ++ Lin.var s.nvars :: (s.divide x m).facts })
 
 /-- Is unknown `v` covered by a `Known.word32 lo hi` range? -/
 def inWord32 (v : Nat) : List Known → Bool
@@ -1162,17 +1276,9 @@ def Sym.quotRem (s : Sym) (x : Row) (m : Int) : Row × Row × Sym :=
     | some q => (Lin.var q, Lin.var (q + 1), s)
     | none => (Lin.var s.nvars, Lin.var (s.nvars + 1), s.divide x m)
 
-def lookupByte (r : Nat) (o : Row) : List (Nat × Nat × Row) → Option Nat
-  | [] => none
-  | (v, r', o') :: rest => if r' = r ∧ o' = o then some v else lookupByte r o rest
-
-def lookupByteVar (v r : Nat) : List (Nat × Nat × Row) → Option Row
-  | [] => none
-  | (v', r', o') :: rest => if v' = v ∧ r' = r then some o' else lookupByteVar v r rest
-
-/-- Optional proof-file hint unifying a byte read at offset `o` with a previously read byte `(v, r, o')`
-whose offset `o'` is provably equal to `o` by linear arithmetic (e.g. `4 * (j / 3) == in_idx`). -/
-def popSameByte (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : V (Option Nat) := fun items =>
+/-- Optional proof-file hint unifying a span read at `(src, o, w)` with a previously read span `(v, src, o', w)`
+whose offset `o'` is provably equal to `o` by linear arithmetic. -/
+def popSameSpan (ctx : Ctx) (s : Sym) (src : SVal) (o : Row) (w : Nat) : V (Option Nat) := fun items =>
   match items.line items.next with
   | some (.tag name v) =>
     if name == "samebyte" then .ok (some v, { items with next := items.next + 1 })
@@ -1180,81 +1286,117 @@ def popSameByte (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : V (Option Nat) := fu
     else .ok (none, items)
   | some _ => .ok (none, items)
   | none =>
-    if ctx.advice.sameByte s r o then
-      let pairs := (s.bytes.filterMap fun (v, r', o') =>
-        if r' == r && !Lin.sameCoeff o.coeff o'.coeff then some [Lin.const (v : Int), Lin.sub o o'] else none).flatten
+    if ctx.advice.sameByte s src o w then
+      let pairs := (s.spans.filterMap fun (v, src', o', w') =>
+        if w' == w && src' == src && !Lin.sameCoeff o.coeff o'.coeff then some [Lin.const (v : Int), Lin.sub o o'] else none).flatten
       if pairs.isEmpty then .ok (none, items)
       else need "samebyte" s.facts pairs items
     else .ok (none, items)
 
-/-- The byte at place `o` of run `r`: shown to be within the run; one unknown for one place. -/
-def readByte (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : V (Row × Sym) :=
+/-- That unknown, where the proof may also say which read before was at the same place. -/
+def takeSpan (ctx : Ctx) (s : Sym) (src : SVal) (o : Row) (w : Nat) : V (Nat × Sym) :=
+  match lookupSpan s.facts src o w s.spans with
+  | some v => pure (v, s)
+  | none => do
+    match ← popSameSpan ctx s src o w with
+    | some v =>
+      match lookupSpanVar v src w s.spans with
+      | some o' => do
+        entail s.facts (Lin.sub o o')
+        entail s.facts (Lin.sub o' o)
+        pure (v, s)
+      | none => refuse "a same-byte step names an unknown that is not a byte of this run"
+    | none => pure (s.span src o w)
+
+/-- The `k` spans of width `w'` that follow one another from `o` on, as one number, the lowest first:
+the sum of `256^(j*w')` times span `j`. -/
+def spanParts (ctx : Ctx) (s : Sym) (src : SVal) (o : Row) (w' : Nat) : Nat → V (Row × Sym)
+  | 0 => pure (Lin.const 0, s)
+  | k + 1 => do
+    let (v, s1) ← takeSpan ctx s src o w'
+    let (hi, s2) ← spanParts ctx s1 src (Lin.add o (Lin.const (w' : Int))) w' k
+    pure (Lin.add (Lin.var v) (Lin.scale (spanPow256 w') hi), s2)
+
+/-- May another read of `src` share some of the `w` bytes at `o`, and not be a read of all of the same? -/
+def hasSplitCandidate (facts : List Row) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Bool :=
+  spans.any fun (_, src2, o2, w2) =>
+    src2 == src && (w2 != w || (Lin.isConst (Lin.sub o o2)).any (· != 0)) &&
+    !plain facts (Lin.sub o2 (Lin.add o (Lin.const (w : Int)))) &&
+    !plain facts (Lin.sub o (Lin.add o2 (Lin.const (w2 : Int))))
+
+/-- The word `v` is the sum of its `w / w'` parts of width `w'`, each read before or new: known from then on. -/
+def applySpanSplit (ctx : Ctx) (s : Sym) (src : SVal) (v w' : Nat) : V Sym :=
+  match findSpanVar v s.spans with
+  | none => refuse "a span-split step names an unknown that cannot be partitioned here"
+  | some (src', o, w) =>
+    if src' == src && w' < w && w % w' == 0 then do
+      let (sum, s) ← spanParts ctx s src o w' (w / w')
+      pure { s with facts := Lin.sub (Lin.var v) sum :: Lin.sub sum (Lin.var v) :: s.facts }
+    else refuse "a span-split step names an unknown that cannot be partitioned here"
+
+/-- So many of those as the proof says here, one after another (`t split1 v`, `t split2 v`, `t split4 v`), up to `t nosplit 0`, or to one that names
+the read itself (`0`): how wide the parts are of which that is the sum (0: of none that the proof names). -/
+def popSpanSplitsLoop (ctx : Ctx) (src : SVal) (o : Row) (w : Nat) : Nat → Sym → V (Nat × Sym)
+  | 0, s => pure (0, s)
+  | fuel + 1, s => fun items =>
+    match items.line items.next with
+    | some (.tag name v) =>
+      let rest := { items with next := items.next + 1 }
+      match splitTagWidth name with
+      | some w' => if v == 0 then .ok ((w', s), rest) else (applySpanSplit ctx s src v w' >>= popSpanSplitsLoop ctx src o w fuel) rest
+      | none => .ok ((0, s), if name == "nosplit" then rest else items)
+    | some _ => .ok ((0, s), items)
+    | none =>
+      match ctx.advice.spanSplit s src o w with
+      | none => .ok ((0, s), items)
+      | some goals => need "spansplit" s.facts goals items
+
+/-- The proof is asked for them only where another read of the source may share a byte with this one: at most one for each word read before, and one
+for this read. -/
+def popSpanSplits (ctx : Ctx) (src : SVal) (o : Row) (w : Nat) (s : Sym) : V (Nat × Sym) :=
+  if hasSplitCandidate s.facts src o w s.spans then popSpanSplitsLoop ctx src o w (s.spans.length + 1) s else pure (0, s)
+
+/-- The `w` bytes (1, 2, 4 or 8) from `o` on, as a number, the lowest first, of a source that does not change, `lenRow` bytes long. What was read before
+is known, and so is that it lies in the source; else that is shown, and they are a new unknown, and the sum of its parts, where the proof says so. -/
+def readBaseSpan (ctx : Ctx) (s : Sym) (src : SVal) (lenRow : Row) (o : Row) (w : Nat) : V (Row × Sym) :=
+  if !validWidth w then refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
+  else match s.readBefore src w.log2 o with
+    | some r => pure (r, s)
+    | none => do
+      entail s.facts o
+      entail s.facts (Lin.sub lenRow (Lin.add o (Lin.const (w : Int))))
+      let (w', s) ← popSpanSplits ctx src o w s
+      match s.readBefore src w.log2 o with
+      | some r => pure (r, s)
+      | none =>
+        let (v, s) ← takeSpan ctx s src o w
+        let parts : V Sym := if validWidth w' then applySpanSplit ctx s src v w' else pure s
+        let s ← parts
+        pure (Lin.var v, s)
+
+/-- Read `w` bytes (`w ∈ {1, 2, 4, 8}`) from read-only run `r` starting at offset `o`, little-endian. -/
+def readSpan (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) (w : Nat) : V (Row × Sym) :=
   match ctx.contract.regions[r]? with
   | none => refuse "no such run of bytes"
-  | some (_, len) => do
-    entail s.facts o
-    entail s.facts (Lin.sub (Lin.sub len.row o) (Lin.const 1))
-    match lookupByte r o s.bytes with
-    | some v => pure (Lin.var v, s)
-    | none => do
-      match ← popSameByte ctx s r o with
-      | some v =>
-        match lookupByteVar v r s.bytes with
-        | some o' => do
-          entail s.facts (Lin.sub o o')
-          entail s.facts (Lin.sub o' o)
-          pure (Lin.var v, s)
-        | none => refuse "a same-byte step names an unknown that is not a byte of this run"
-      | none =>
-        pure (Lin.var s.nvars, { s with nvars := s.nvars + 1, bytes := (s.nvars, r, o) :: s.bytes,
-                                        facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts })
+  | some (_, len) => readBaseSpan ctx s (.region r) len.row o w
 
-/-- Read `n` consecutive bytes from a run of bytes starting at offset `o`, little-endian:
-`b0 + 256 * (b1 + 256 * ...)`. Each byte checks bounds and shares its variable in `s.bytes`. -/
-def readBytes (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : Nat → V (Row × Sym)
-  | 0 => pure (Lin.const 0, s)
-  | n + 1 => do
-    let (b, s1) ← readByte ctx s r o
-    let (hi, s2) ← readBytes ctx s1 r (Lin.add o (Lin.const 1)) n
-    pure (Lin.add b (Lin.scale 256 hi), s2)
-
-/-- Look up a memoized byte unknown for `(mv, o)` in `mutBytes` (allowing `plain`-equal offsets). -/
-def lookupMutByte (facts : List Row) (mv : SVal) (o : Row) : List (Nat × SVal × Row) → Option Nat
-  | [] => none
-  | (v, mv', o') :: rest =>
-    if mv == mv' && (o == o' || (plain facts (Lin.sub o o') && plain facts (Lin.sub o' o))) then some v
-    else lookupMutByte facts mv o rest
-
-/-- Read a byte at offset `o` of a base mutable byte-list `SVal` (`.inRun w` or `.mutCall len f args`)
-of length `n`, memoizing the fresh byte unknown in `s.mutBytes`. -/
-def readBaseMutByte (s : Sym) (mv : SVal) (n : Nat) (o : Row) : V (Row × Sym) := do
-  entail s.facts o
-  entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
-  match lookupMutByte s.facts mv o s.mutBytes with
-  | some v => pure (Lin.var v, s)
-  | none =>
-    pure (Lin.var s.nvars,
-          { s with nvars := s.nvars + 1,
-                   mutBytes := (s.nvars, mv, o) :: s.mutBytes,
-                   facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts })
-
-/-- Entry byte at offset `o` of mutable output run `w`: checks bounds and memoizes one unknown per offset. -/
-def readInRunByte (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : V (Row × Sym) :=
-  match ctx.contract.outs[w]? with
+/-- Read `w` bytes (`w ∈ {1, 2, 4, 8}`) from entry memory of mutable run `k` at offset `o`, little-endian. -/
+def readInRunSpan (ctx : Ctx) (s : Sym) (k : Nat) (o : Row) (w : Nat) : V (Row × Sym) :=
+  match ctx.contract.outs[k]? with
   | none => refuse "no such mutable run of bytes"
-  | some (_, _, n) => readBaseMutByte s (.inRun w) n o
+  | some (_, _, n) => readBaseSpan ctx s (.inRun k) (Lin.const (n : Int)) o w
 
 /-- The byte at the place `idx` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made
 at this place, the proof says how the two compare, and that is known from then on. -/
 def readMutByte (ctx : Ctx) (s : Sym) : SVal → Row → V (Row × Sym)
-  | .region r, idx => readByte ctx s r idx
+  | .region r, idx => readSpan ctx s r idx 1
   | .slice r off len, idx => do
     entail s.facts off
     entail s.facts idx
     entail s.facts (Lin.sub (Lin.sub len (Lin.const 1)) idx)
-    readByte ctx s r (Lin.add off idx)
-  | .inRun w, idx => readInRunByte ctx s w idx
-  | .mutCall len f args, idx => readBaseMutByte s (.mutCall len f args) len idx
+    readSpan ctx s r (Lin.add off idx) 1
+  | .inRun k, idx => readInRunSpan ctx s k idx 1
+  | .mutCall len f args, idx => readBaseSpan ctx s (.mutCall len f args) (Lin.const (len : Int)) idx 1
   | .put base p v, idx =>
     if plain s.facts (Lin.sub p idx) && plain s.facts (Lin.sub idx p) then pure (v, s)
     else if plain s.facts (Lin.sub p (Lin.add idx (Lin.const 1))) ||
@@ -1275,6 +1417,31 @@ def readMutBytes (ctx : Ctx) (s : Sym) (mv : SVal) (o : Row) : Nat → V (Row ×
     let (b, s1) ← readMutByte ctx s mv o
     let (hi, s2) ← readMutBytes ctx s1 mv (Lin.add o (Lin.const 1)) k
     pure (Lin.add b (Lin.scale 256 hi), s2)
+
+/-- `size` bytes of an array from `o` on, little-endian: one width-`size` span on snapshot bases
+when `size ∈ {1, 2, 4, 8}`, falling back to byte-by-byte reads only across overlapping `.put` updates or other widths. -/
+def readMutSpan (ctx : Ctx) (s : Sym) : SVal → Row → Nat → V (Row × Sym)
+  | .region r, idx, size =>
+    if validWidth size then readSpan ctx s r idx size else readMutBytes ctx s (.region r) idx size
+  | .slice r off len, idx, size =>
+    if validWidth size then do
+      entail s.facts off
+      entail s.facts idx
+      entail s.facts (Lin.sub len (Lin.add idx (Lin.const (size : Int))))
+      readSpan ctx s r (Lin.add off idx) size
+    else readMutBytes ctx s (.slice r off len) idx size
+  | .inRun k, idx, size =>
+    if validWidth size then readInRunSpan ctx s k idx size else readMutBytes ctx s (.inRun k) idx size
+  | .mutCall len f args, idx, size =>
+    if validWidth size then readBaseSpan ctx s (.mutCall len f args) (Lin.const (len : Int)) idx size
+    else readMutBytes ctx s (.mutCall len f args) idx size
+  | .put base p v, idx, size =>
+    if size == 1 then readMutByte ctx s (.put base p v) idx
+    else if plain s.facts (Lin.sub p (Lin.add idx (Lin.const (size : Int)))) ||
+            plain s.facts (Lin.sub idx (Lin.add p (Lin.const 1))) then
+      readMutSpan ctx s base idx size
+    else readMutBytes ctx s (.put base p v) idx size
+  | _, _, _ => refuse "a byte of what is no run of bytes"
 
 inductive Where where
   | frame (off : Int)
@@ -1416,7 +1583,10 @@ def valOfTerm (s : Sym) (id : Nat) : Row × Sym :=
     | some (.atom r) => if isWord32Row s r then some r else none
     | _ => none
   match reuse with
-  | some r => (r, s)
+  | some r =>
+    let hi := Lin.sub (Lin.const (W32i - 1)) r
+    let s' := if plain s.facts r && plain s.facts hi then s else { s with facts := r :: hi :: s.facts }
+    (r, s')
   | none =>
     match knownTermVal id s.known with
     | some v => (Lin.var v, s)
@@ -1579,12 +1749,6 @@ def symLoadWord (ctx : Ctx) (s : Sym) (addr : Row) : V (EV × Sym) := do
   match ids with
   | [id] => let (r, s) := valOfTerm s id; pure (.lin r, s)
   | _ => refuse "four bytes did not yield one word"
-
-/-- Split a linear combination `x` into `(q, r)` with `ev ρ x = m * ev ρ q + ev ρ r`, pulling out
-every term whose coefficient is divisible by `m` (plus `constant / m`). -/
-def Lin.splitMod (x : Row) (m : Int) : Row × Row :=
-  (⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then c / m else 0), x.constant / m⟩,
-   ⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then 0 else c), x.constant % m⟩)
 
 /-- The value of a use of a definition, where the verifier holds one. -/
 def knownValue : List SFact → SCall → Option Row
@@ -1845,10 +2009,6 @@ def knownBin (op : KnownBinOp) (x y : Row) : List Known → Option Nat
   | .bin op' v x' y' :: more => if op' = op ∧ ((x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x)) then some v else knownBin op x y more
   | _ :: more => knownBin op x y more
 
-/-- Two rows are plainly equal in `facts` (syntactically identical, or both `a - b ≥ 0` and `b - a ≥ 0` plain). -/
-def plainEq (facts : List Row) (a b : Row) : Bool :=
-  Lin.same a b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
-
 /-- The unknown the state knows as `op(x, y)` (in either order, modulo plain equalities in `facts`). -/
 def knownBinEq (op : KnownBinOp) (facts : List Row) (x y : Row) : List Known → Option Nat
   | [] => none
@@ -2052,41 +2212,45 @@ def extractField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row �
   | none =>
     refuse "expected one field of a 64-bit mask"
 
-/-- Find a/d with the same low bits as x. A right shift uses a quotient.
+/-- Find c*a/d with the same low bits as x. A right shift uses a quotient.
 A left shift scales a remainder; its discarded multiples must vanish
 modulo m before we can use the original dividend. -/
-def maskDividend (s : Sym) (x : Row) (m : Int) : Row × Int :=
+def maskDividend (s : Sym) (x : Row) (m : Int) : Row × Int × Int :=
   (s.known.findSome? fun
     | .div a d q =>
-      if 0 < d ∧ x = Lin.var q then some (a,d) else
+      if 0 < d ∧ x = Lin.var q then some (a,1,d) else
       let c := Lin.coeffOf x (q+1)
-      if 0 < d ∧ c ≠ 0 ∧ x = Lin.scale c (Lin.var (q+1)) ∧ m ∣ c*d then some (Lin.scale c a,1)
+      if 0 < d ∧ c ≠ 0 ∧ x = Lin.scale c (Lin.var (q+1)) ∧ m ∣ c*d then some (a,c,1)
       else none
-    | _ => none).getD (x,1)
+    | _ => none).getD (x,1,1)
 
 /-- An upper bound for x mod m. Dropping multiples of d*m from the
-numerator leaves a bound if what remains is nonnegative. -/
-def lowCeiling (s : Sym) (x : Row) (m : Int) : Row :=
-  let (a,d) := maskDividend s x m
-  let r := (Lin.splitMod a (d*m)).2
-  if (rowUpper s.facts s.known r).isSome then r else x
+numerator, a loaded word byte by byte, leaves a bound if what remains is
+nonnegative. -/
+def lowCeiling (s : Sym) (x : Row) (m : Int) : Row × Sym :=
+  let (a,c,d) := maskDividend s x m
+  let (a,s) := s.bytes a
+  let r := (Lin.splitMod (Lin.scale c a) (d*m)).2
+  (if (rowUpper s.facts s.known r).isSome then r else x, s)
 
 /-- Each field of a bitwise OR is at most the sum of the two inputs
 below its upper edge. Higher bytes cannot set the bit under test. -/
-def unionFacts (s : Sym) (x v : Row) (m : Int) : List Row :=
-  if m == 0 then [] else
+def unionFacts (s : Sym) (x v : Row) (m : Int) : Sym :=
+  if m == 0 then s else
   match s.known.findSome? fun
     | .bin .or q a b => if x = Lin.var q then some (a,b) else none
     | _ => none
   with
-  | none => []
+  | none => s
   | some (a,b) =>
     let d := (2 : Int) ^ (m.toNat.log2 + 1)
-    [Lin.sub (Lin.add (lowCeiling s a d) (lowCeiling s b d)) v]
+    let (ra,s) := lowCeiling s a d
+    let (rb,s) := lowCeiling s b d
+    { s with facts := Lin.sub (Lin.add ra rb) v :: s.facts }
 
 def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) := do
   let (v, t) ← extractField oc s x m
-  pure (v, { t with facts := unionFacts t x v m ++ t.facts })
+  pure (v, unionFacts t x v m)
 
 /-- Peel off one field at a time, from low to high. The masked parts add
 without carries. No case split, new proof record or machine instruction. -/
@@ -2096,8 +2260,8 @@ def symAndFields (oc : Option Contract) (s : Sym) (x : Row) (m : Nat) : V (Row �
   if 0 < lo ∧ lo < m then
     -- Where the input already splits here, use its actual parts. A test
     -- of each byte's high bit then uses the byte, not the whole load.
-    match symSplit s.facts s.known x d with
-    | some (q,r) => do
+    match (symSplit s.facts s.known x d).map (fun (q,r) => (q,r,s)) <|> s.cut x d with
+    | some (q,r,s) => do
       let (a, s₁) ← symAndField none s r lo
       let (b, s₂) ← symAndFields none s₁ q (m / d)
       pure (Lin.add a (Lin.scale d b), s₂)
@@ -2565,7 +2729,7 @@ def findMutCallInSpec (facts : List Row) (f : String) (args : List SVal) : List 
   | .neq _ :: more => findMutCallInSpec facts f args more
   | .number _ :: more => findMutCallInSpec facts f args more
 
-/-- Find an already-witnessed `.mutCall` matching `f(args)` in what is known of memory, `s.spec`, or `s.mutBytes`. -/
+/-- Find an already-witnessed `.mutCall` matching `f(args)` in what is known of memory, `s.spec`, or `s.spans`. -/
 def findWitnessedMutCall (s : Sym) (f : String) (args : List SVal) : Option SVal :=
   let inPiece (p : Piece) := p.says.findSome? fun x => match x with
     | .value v _ => findAnyMutCallIn s.facts f args v
@@ -2577,7 +2741,7 @@ def findWitnessedMutCall (s : Sym) (f : String) (args : List SVal) : Option SVal
   | none =>
     match findMutCallInSpec s.facts f args s.spec with
     | some m => some m
-    | none => s.mutBytes.findSome? (fun e => findAnyMutCallIn s.facts f args e.2.1)
+    | none => s.spans.findSome? (fun e => findAnyMutCallIn s.facts f args e.2.1)
 
 /-- The things two uses of a definition are used with are the same: the same run of bytes, the same truth,
 or numbers shown equal. -/
@@ -2985,18 +3149,6 @@ def constDefNum (d : Def) (vs : List SVal) : Option Int :=
   | [], [], .num n => if 0 ≤ n then some n else none
   | _, _, _ => none
 
-/-- An aligned read of an entire sequence element gives back the defining call.
-    Match the expression itself, never the name of its definition. -/
-def leReadExpr (b o : String) : Nat → SExpr
-  | 0 => .index (.name b) (.name o)
-  | k + 1 => .bin "+" (leReadExpr b o k) (.bin "*" (.num ((256 ^ (k+1) : Nat) : Int))
-      (.index (.name b) (.bin "+" (.name o) (.num ((k+1 : Nat) : Int)))))
-
-def isLeReadDef (d : Def) (eb : Nat) : Bool :=
-  match d.params with
-  | [b, o] => b != o && (eb == 2 || eb == 4 || eb == 8) && decide (d.body = leReadExpr b o (eb - 1))
-  | _ => false
-
 /-! ### Words
 
 A 32-bit word is an integer in `0..2^32`. On symbols it is an `SVal.lin` row below `2^32`. -/
@@ -3055,7 +3207,7 @@ def readArray (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) (size
   | none, some (base, k, r) => do
     let (id, s) ← withTab s (intern (.input base k))
     pure (partOf (valOfTerm s id).2 (valOfTerm s id).1 r 4 size)
-  | none, none => readMutBytes ctx s v o size
+  | none, none => readMutSpan ctx s v o size
 
 /-- The array of which this is a part, and where the part begins. -/
 def SVal.partOf : SVal → SVal × Row
@@ -3204,18 +3356,6 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
         else refuse s!"{f} takes another number of things"
     | none => refuse s!"no definition {f}"
 
-/-- Is this use of a definition the read of one whole thing of a list made thing by thing? The list, and the number of the thing. -/
-def wholeThing (ctx : Ctx) (f : String) (vs : List SVal) : Option (Each × Row) :=
-  match vs with
-  | [v, .lin off] => (v.list? ctx).bind fun l =>
-    if native f then none
-    else match findDef ctx.defs f with
-    | some d =>
-      let (q, r) := Lin.splitMod off (l.eb : Int)
-      if isLeReadDef d l.eb && Lin.isConst r == some 0 then some (l, q) else none
-    | none => none
-  | _ => none
-
 /-- Little-endian byte `lane` of nonnegative row `v` via memoized `/ 256` steps. -/
 def symByteLane (s : Sym) (v : Row) : Nat → Row × Sym
   | 0 => let (_, r, s') := symDivide s v 256; (r, s')
@@ -3254,86 +3394,28 @@ def indexV (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) : V (SRe
       let (b, s) ← readArray ctx deeper s v o 1
       pure (.val (.lin b), s)
 
-/-- Whether `e` is `arr[off + j]` (with constant `c + j` folded to `num (c + j)`). -/
-def leReadTerm (arr : String) (off : SExpr) (j : Nat) : SExpr → Bool
-  | .index (.name a) idx =>
-    a == arr && match off, idx with
-    | .num c, .num d => decide (0 ≤ c ∧ d = c + (j : Int))
-    | o, .bin "+" o' (.num d) => o == o' && d == (j : Int)
-    | _, _ => j == 0 && idx == off
-  | _ => false
-
-/-- Match `arr[off] + 256 * arr[off + 1] + ... + 256^(k-1) * arr[off + k - 1]` for `k ≤ 8`. -/
-def leReadRun : SExpr → Option (String × SExpr × Nat)
-  | .index (.name arr) off => some (arr, off, 1)
-  | .bin "+" rest (.bin "*" (.num w) term) =>
-    match leReadRun rest with
-    | some (arr, off, k) =>
-      if k < 8 && w == ((256 ^ k : Nat) : Int) && leReadTerm arr off k term then some (arr, off, k + 1)
-      else none
-    | none => none
-  | _ => none
-
-/-- A little-endian 2-, 4-, or 8-byte read written out as a sum of scaled byte reads. -/
-def leReadOf (op : String) (a b : SExpr) : Option (String × SExpr × Nat) :=
-  if op != "+" then none
-  else match b with
-  | .bin "*" (.num _) (.index (.name _) _) =>
-    match leReadRun (.bin "+" a b) with
-    | some (arr, off, k) => if k == 2 || k == 4 || k == 8 then some (arr, off, k) else none
-    | none => none
-  | _ => none
-
-private theorem leReadRun_lt : ∀ {e : SExpr} {arr : String} {off : SExpr} {k : Nat}, leReadRun e = some (arr, off, k) → sizeOf off < sizeOf e := by
-  intro e
-  induction e with
-  | index a o _ _ =>
-    intro arr off k h
-    cases a with
-    | name _ =>
-      simp only [leReadRun] at h
-      injection h with h; injection h with _ h; injection h with h _; subst h
-      simp only [SExpr.index.sizeOf_spec]; omega
-    | _ => simp only [leReadRun] at h; cases h
-  | bin op l r ihl _ =>
-    intro arr off k h
-    unfold leReadRun at h
-    split at h
-    · next _ _ heq => cases heq
-    · next rest w term heq =>
-      injection heq with _ hl hr; subst hl hr
-      cases hr' : leReadRun l with
-      | none => simp only [hr'] at h; cases h
-      | some triple =>
-        obtain ⟨a', o', k'⟩ := triple
-        simp only [hr'] at h; split at h
-        · injection h with h; injection h with _ h; injection h with h _; subst h
-          have := ihl hr'; simp only [SExpr.bin.sizeOf_spec]; omega
-        · cases h
-    · cases h
-  | _ => intro _ _ _ h; simp only [leReadRun] at h; cases h
-
-theorem leReadOf_lt {op : String} {a b : SExpr} {arr : String} {off : SExpr} {k : Nat}
-    (h : leReadOf op a b = some (arr, off, k)) : sizeOf off < sizeOf (SExpr.bin op a b) := by
-  unfold leReadOf at h
-  split at h
-  · cases h
-  · next hne =>
-    have hop : op = "+" := by simpa using hne
-    subst hop
-    split at h
-    · split at h
-      · split at h
-        · injection h with h; injection h with _ h; injection h with h _; subst h
-          exact leReadRun_lt ‹_›
-        · cases h
-      · cases h
-    · cases h
-
-/-- Is `v` a byte array (so `leReadOf` can read `k` bytes of it directly)? -/
+/-- Is this an array of bytes? -/
 def SVal.isByteArray : SVal → Bool
   | .region _ | .slice _ _ _ | .inRun _ | .put _ _ _ | .mutCall _ _ _ | .made _ _ _ _ _ _ => true
   | _ => false
+
+/-- The read that a use of `f` is, `.u16`, `.u32` or `.u64`, where its definition is that read and nothing else, `def f b o = (call .u32 (name b) (name o))`. Else `f`. -/
+def readOf (defs : List Def) (f : String) : String :=
+  match findDef defs f with
+  | some ⟨_, [b, o], .call g (.cons (.name x) (.cons (.name y) .nil))⟩ => if !native f && b != o && x == b && y == o then g else f
+  | _ => f
+
+/-- `.u16(v, o)`, `.u32(v, o)`, `.u64(v, o)`: one read of so many bytes of an array. Of a list made thing by thing, a whole thing is that thing. -/
+def viewV (ctx : Ctx) (deeper : Deeper) (w : Nat) (vs : List SVal) (s : Sym) : V (SRes × Sym) :=
+  match vs with
+  | [v, .lin o] =>
+    if !v.isByteArray then refuse "a number read from what is no array of bytes: not here yet"
+    else match (v.list? ctx).filter fun l => l.eb == w && Lin.isConst (Lin.splitMod o (w : Int)).2 == some 0 with
+      | some l => thing deeper s l (Lin.splitMod o (w : Int)).1
+      | none => do
+        let (r, s) ← readArray ctx deeper s v o w
+        pure (.val (.lin r), s)
+  | _ => refuse "a number read from what is no array of bytes: not here yet"
 
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
 needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
@@ -3344,44 +3426,26 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     match env.lookup x with
     | some v => pure (.val v, s)
     | none => refuse s!"the name {x} stands for nothing here"
-  | s, .bin op a b =>
-    let normal : V (SRes × Sym) := do
-      let (x, s) ← sevalWith ctx deeper holdOk env s a
-      let (y, s) ← sevalWith ctx deeper holdOk env s b
-      let (x, s) ← numberVWith ctx deeper holdOk s x
-      let (y, s) ← numberVWith ctx deeper holdOk s y
-      if op == "+32" || op == "-32" || op == "*32" || op == "+64" || op == "-64" then do
-        let (r, s) ← modOp s op x y
-        pure (.val (.lin r), s)
-      else if op == ">>>32" || op == ">>32" then do
-        let (r, s) ← wordTurn s op x y
-        pure (.val (.lin r), s)
-      else if op == "%" then smod s x y
-      else if op == "/" then sdiv s x y
-      else if op == "^" then sxor s x y
-      else if op == "*%" then smul64 s x y
-      else if op == "&" then sand s x y
-      else if op == "|" then sor s x y
-      else if op == ">>>" then sror64 s x y
-      else withMeta ctx s (sbin op s x y)
-    if hle : (leReadOf op a b).isSome then
-      let t := (leReadOf op a b).get hle
-      match env.lookup t.1 with
-      | some v =>
-        if v.isByteArray then do
-          have _ : sizeOf t.2.1 < sizeOf (SExpr.bin op a b) := leReadOf_lt (Option.some_get hle).symm
-          let (oi, s) ← sevalWith ctx deeper holdOk env s t.2.1
-          let (o, s) ← numberVWith ctx deeper holdOk s oi
-          match (v.list? ctx).bind fun l =>
-            let (q, r) := Lin.splitMod o (l.eb : Int)
-            if l.eb == t.2.2 && Lin.isConst r == some 0 then some (l, q) else none with
-          | some (l, q) => thing deeper s l q
-          | none => do
-            let (r, s) ← readArray ctx deeper s v o t.2.2
-            pure (.val (.lin r), s)
-        else normal
-      | none => normal
-    else normal
+  | s, .bin op a b => do
+    let (x, s) ← sevalWith ctx deeper holdOk env s a
+    let (y, s) ← sevalWith ctx deeper holdOk env s b
+    let (x, s) ← numberVWith ctx deeper holdOk s x
+    let (y, s) ← numberVWith ctx deeper holdOk s y
+    if op == "+32" || op == "-32" || op == "*32" || op == "+64" || op == "-64" then do
+      let (r, s) ← modOp s op x y
+      pure (.val (.lin r), s)
+    else if op == ">>>32" || op == ">>32" then do
+      let (r, s) ← wordTurn s op x y
+      pure (.val (.lin r), s)
+    else if op == "%" then smod s x y
+    else if op == "/" then sdiv s x y
+    else if op == "^" then sxor s x y
+    else if op == "*%" then smul64 s x y
+    else if op == "&" then sand s x y
+    else if op == "|" then sor s x y
+    else if op == ">>>" then sror64 s x y
+    else if op == "+" then pure (.val (.lin (s.whole (Lin.add x y))), s)
+    else withMeta ctx s (sbin op s x y)
   | s, .ifx c a b => do
     let (c, s) ← sevalWith ctx deeper holdOk env s c
     match c with
@@ -3447,16 +3511,15 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     let (vs, s) ← sevalWith ctx deeper false env s args
     match vs with
     | .list vs =>
-      if own.contains f then ownCall ctx f vs s
+      if viewWidth (readOf ctx.defs f) != 0 then viewV ctx deeper (viewWidth (readOf ctx.defs f)) vs s
+      else if own.contains f then ownCall ctx f vs s
       else if f != "len" && opensHere ctx f vs then do
         let c : SCall := ⟨f, vs⟩
         let (s, _) ← if (knownValue s.spec c).isSome then pure (s, none) else deeper.use s c
         match knownValue s.spec c with
         | some v => pure (.val (.lin v), s)
         | none => scall ctx f vs s
-      else match wholeThing ctx f vs with
-      | some (l, q) => thing deeper s l q
-      | none => scall ctx f vs s
+      else scall ctx f vs s
     | _ => refuse "a definition used with what is no list of things"
   | s, .list items => do
     let (vs, s) ← sevalWith ctx deeper false env s items
@@ -3572,6 +3635,11 @@ def SVal.count? (ctx : Ctx) : SVal → Option Nat
 /-- Such a value as a list made thing by thing: number `x` is its thing `x`. -/
 def itself (ctx : Ctx) (of : Things) (v : SVal) : Option Each :=
   (v.count? ctx).map fun n => ⟨[("a", v)], "x", .index (.name "a") (.name "x"), n, of.size⟩
+
+/-- The array whose own bytes such a list is, one for each thing. -/
+def Each.array? : Each → Option SVal
+  | ⟨[("a", v)], "x", .index (.name "a") (.name "x"), _, 1⟩ => if v.isByteArray then some v else none
+  | _ => none
 
 /-- The list made thing by thing that the bytes are of by what is said, and where it begins. -/
 def Says.list? (ctx : Ctx) : Says → Option (Each × Row)
@@ -3693,12 +3761,8 @@ def inArea (ctx : Ctx) (s : Sym) (a : Area) (o : Row) (size : Nat) : V Sym :=
 def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match locate ctx addr with
   | some (.region r o) =>
-    if size = 1 then do
-      let (v, s) ← readByte ctx s r o
-      let bf := regBoundFacts ctx r o v 1
-      pure (.lin v, { s with facts := bf ++ s.facts })
-    else if size = 2 ∨ size = 4 ∨ size = 8 then do
-      let (v, s) ← readBytes ctx s r o size
+    if size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8 then do
+      let (v, s) ← readSpan ctx s r o size
       let bf := regBoundFacts ctx r o v size
       pure (.lin v, { s with facts := bf ++ s.facts })
     else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
@@ -4808,6 +4872,7 @@ structure Listed where
 inductive Owed where
   | part (lo hi : Row)                                  -- the bytes from `lo` to before `hi` are the list's
   | element (j : Row)                                   -- element `j` stands at its place
+  | run (v : SVal) (j : Row) (size : Nat)               -- so do so many from `j` on, the list being the bytes of the array `v`: they are one number
   | alike (l : Each) (j : Row)                          -- element `j` of `l` is element `j` of the list
   | fact (within : Option Sym) (goal : SFact)           -- this fact of the specification (in a state of its own, of which nothing is kept)
 
@@ -4850,7 +4915,8 @@ def Listed.before (m : Listed) (s : Sym) (t : Row) : Option (Row × Nat) :=
       if constOf s.facts (Lin.sub t e) == some 0 then of_ e else none
 
 /-- What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or it was
-written as numbers or words, and its elements are shown one by one; or it says another list, which is compared at one element that
+written as numbers or words, and its elements are shown one by one, but those of an array that were written as one number together, as
+one read of the array; or it says another list, which is compared at one element that
 stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). One that reaches beyond is
 shown by itself. -/
 def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Owed) := do
@@ -4870,7 +4936,10 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
         l.eb == m.list.eb && decide (m.list.n ≤ l.n) && st == Lin.const m.o && !l.writtenOut && !m.list.writtenOut with
     | none =>                                                      -- (they are not such that element `j` is compared with element `j`, for any `j`)
       match inside with
-      | some n => pure ((List.range n.toNat).map (fun k => .element (Lin.add first (Lin.const (k : Nat)))) ++ last)
+      | some n =>
+        match m.list.array?, p.num?, n == 2 || n == 4 || n == 8 with
+        | some v, some _, true => pure (.run v first n.toNat :: last)
+        | _, _, _ => pure ((List.range n.toNat).map (fun k => .element (Lin.add first (Lin.const (k : Nat)))) ++ last)
       | none => refuse (notKnown m.a)
     | some (l, _) => do
       valuesNonneg s (l.env.map (·.2))
@@ -4907,6 +4976,12 @@ def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × S
       entail s.facts (Lin.sub n v)
       pure ([], s)
     | _ => refuse "a number is expected (or a use of a definition whose value is held)"
+  | .run v j size => do
+    let (n, s) ← loadAt ctx m.a s (Lin.add (Lin.const m.o) j) size
+    let (x, s) ← readArray ctx (opener ctx DEEP) s v j size
+    entail s.facts (Lin.sub x n)
+    entail s.facts (Lin.sub n x)
+    pure ([], s)
   | .alike l j => do pure (← sameElement ctx l m.list j s, s)
   | .fact (some within) goal => do
     let _ ← specGoal ctx SPEC_FUEL within goal
@@ -5491,13 +5566,20 @@ def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
     | _, _, _, _ => none
   else none
 
+/-- The unknown the state has for the `w`-byte span at `r + off`, where it has one. -/
+def spanVar (ctx : Ctx) (s : Sym) (r off w : Nat) : Option Nat :=
+  (s.spans.find? fun (_, src, o, w') =>
+    w' == w && o == Lin.const off &&
+    match src with
+    | .region j => (ctx.contract.regions[j]?.map Prod.fst) == some r
+    | _ => false).map Prod.fst
+
 /-- The unknown the state has for the byte at `r + off`, where it has one. -/
-def byteVar (ctx : Ctx) (s : Sym) (r off : Nat) : Option Nat :=
-  (s.bytes.find? fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r).map Prod.fst
+def byteVar (ctx : Ctx) (s : Sym) (r off : Nat) : Option Nat := spanVar ctx s r off 1
 
 /-- Find word `k` of the array whose address was in `r` in the term table: as `Node.input r k` (four bytes or more
 were read there as words), as a half of eight bytes that were read as a number (`Known.load`) at `4 * k` or at
-`4 * (k - 1)`, or as four bytes read from a byte region at `4 * k .. 4 * k + 3`. -/
+`4 * (k - 1)`, as a 4-byte span at `4 * k`, or as four bytes read from a byte region at `4 * k .. 4 * k + 3`. -/
 def inputWordId (ctx : Ctx) (look : Tab) (s : Sym) (r k : Nat) : Option Nat :=
   match look (.input r k) with
   | some i => some i
@@ -5511,13 +5593,16 @@ def inputWordId (ctx : Ctx) (look : Tab) (s : Sym) (r k : Nat) : Option Nat :=
         else none) with
       | some i => some i
       | none =>
-        match byteVar ctx s r (4 * k), byteVar ctx s r (4 * k + 1),
-              byteVar ctx s r (4 * k + 2), byteVar ctx s r (4 * k + 3) with
-        | some b0, some b1, some b2, some b3 =>
-          let row := Lin.add (Lin.var b0) (Lin.scale 256 (Lin.add (Lin.var b1)
-            (Lin.scale 256 (Lin.add (Lin.var b2) (Lin.scale 256 (Lin.var b3))))))
-          atomId look s row
-        | _, _, _, _ => none
+        match (spanVar ctx s r (4 * k) 4).bind (fun v => atomId look s (Lin.var v)) with
+        | some i => some i
+        | none =>
+          match byteVar ctx s r (4 * k), byteVar ctx s r (4 * k + 1),
+                byteVar ctx s r (4 * k + 2), byteVar ctx s r (4 * k + 3) with
+          | some b0, some b1, some b2, some b3 =>
+            let row := Lin.add (Lin.var b0) (Lin.scale 256 (Lin.add (Lin.var b1)
+              (Lin.scale 256 (Lin.add (Lin.var b2) (Lin.scale 256 (Lin.var b3))))))
+            atomId look s row
+          | _, _, _, _ => none
 
 /-- Keep the positions of all words. A word that the code did not load
     can be passed over, but supplies no term to an operation or output. -/
@@ -5703,8 +5788,12 @@ def byteNum (ctx : Ctx) (s : Sym) : WVal → WVal
 
 /-- The unknown the state has for the byte at `r + off`, where it has one. -/
 def byteNumAt (ctx : Ctx) (s : Sym) (r : Nat) (off : Row) : Option WVal :=
-  match s.bytes.find? fun (_, j, o) => sameRow s.facts o off && (ctx.contract.regions[j]?.map Prod.fst) == some r with
-  | some (v, _, _) => some (.num (Lin.var v))
+  match s.spans.find? fun (_, src, o, w) =>
+    w == 1 && sameRow s.facts o off &&
+    match src with
+    | .region j => (ctx.contract.regions[j]?.map Prod.fst) == some r
+    | _ => false with
+  | some (v, _, _, _) => some (.num (Lin.var v))
   | none => none
 
 /-- The value of an expression on words (as `evalSpec` of the account has it on numbers), where it is
@@ -6147,14 +6236,13 @@ def plainRow (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → Option Row
     else none
   | _ => none
 
-/-- Every byte in `[o, o + n)` of run `r` is recorded in `bs` (hence shown within the run). -/
-def hasBytes (r : Nat) (o : Row) (bs : List (Nat × Nat × Row)) : Nat → Bool
-  | 0 => true
-  | n + 1 => (lookupByte r o bs).isSome && hasBytes r (Lin.add o (Lin.const 1)) bs n
+/-- A span `[o, o + size)` of run `r` is recorded in `s.spans` (hence shown within the run). -/
+def hasSpan (r : Nat) (o : Row) (size : Nat) (s : Sym) : Bool :=
+  (lookupSpan s.facts (.region r) o size s.spans).isSome
 
 /-- A load of `size` bytes at `a + b` reads memory that is given to read only and is not hidden: bytes
 of a run of bytes that the contract does not say is hidden, at places the statement has shown to be
-within the run (`s1` is the state after the statement: the bytes are known there); or bytes at a place that is a number, within a run of a fixed count
+within the run (`s1` is the state after the statement: the span is known there); or bytes at a place that is a number, within a run of a fixed count
 that the contract does not say is hidden. Such bytes are not marked at entry, and nothing can write them. -/
 def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) : Bool :=
   match plainRow ctx bind s a, plainRow ctx bind s b with
@@ -6162,7 +6250,7 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
     let addr := Lin.add (signed x) (signed y)
     match locate ctx addr with
     | some (.region r o) =>
-      (size == 1 || size == 2 || size == 4 || size == 8) && hasBytes r o s1.bytes size &&
+      validWidth size && hasSpan r o size s1 &&
         match ctx.contract.regions[r]? with
         | some (base, _) => !ctx.contract.hiddenAt base
         | none => false
@@ -6241,7 +6329,7 @@ def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
 known not to be marked. (So that the state before need not be kept while the statement is gone through:
 its table of words is then changed where it is, not copied.) -/
 def Sym.light (s : Sym) : Sym :=
-  { reg := s.reg, zf := .unknown, cf := .unknown, facts := [], bytes := [], spec := [], nvars := 0, q := s.q, mem := s.mem }
+  { reg := s.reg, zf := .unknown, cf := .unknown, facts := [], spans := [], spec := [], nvars := 0, q := s.q, mem := s.mem }
 
 /-- Whether the value operand of a memory store statement is trace-clean in `s`. -/
 def storeValClean (bind : Bind) (s : Sym) : Stmt → Bool
@@ -6680,10 +6768,10 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
   { reg := fun r => if c.scratch.contains r then Lin.var (s.nvars + r) else s.reg r,
     zf := .unknown, cf := .unknown,
     facts := (c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts,
-    bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, mem := (s.forgetBelow sp).mem,
+    spans := s.spans, spec := s.spec, nvars := s.nvars + c.regs, mem := (s.forgetBelow sp).mem,
     tab := s.tab,
     vecIntact := s.vecIntact.filter c.keepsVec.contains,
-    known := s.known, mutBytes := s.mutBytes }
+    known := s.known }
 
 /-- The linear row for an entry precondition `(k, ts)` evaluated under register rows `val`. -/
 def preLineRow (c : Contract) (val : Nat → Row) (k : Int) (ts : List (String × Int)) : Row :=
@@ -6805,6 +6893,12 @@ abbrev callBoundsOk (s : Sym) (c : Contract) : V Unit :=
       else entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
     | none => pure ()) c.bounds
 
+/-- After a call of `c` that returned the number `v`, `rv` as it stands in the register: one that has a name already, or is a constant, is what the register
+holds from here on. Of any other the two are equal. -/
+def Sym.returned (s : Sym) (c : Contract) (rv v : Row) : Sym :=
+  if (Lin.isConst v).isSome || (v.constant == 0 && (varIdx v.coeff 0).isSome) then { s.put c.retReg v with facts := c.retRange.rows v ++ s.facts }
+  else { s with facts := [Lin.sub v rv, Lin.sub rv v] ++ s.facts }
+
 /-- Record the result interval and equation (`returns`) of a called function `c`,
 evaluating `c.returns` in the pre-call environment `env?` (or `calleeEnv` with `alloc = false`) and binding `s0.nvars + c.retReg`. -/
 def assumeCallRet (ctx : Ctx) (c : Contract) (env? : Option (List (String × SVal))) (s0 s1 : Sym) : V Sym :=
@@ -6821,7 +6915,7 @@ def assumeCallRet (ctx : Ctx) (c : Contract) (env? : Option (List (String × SVa
     | some env => do
       let (res, s2) ← sevalAssume ctx env s1 e
       match res with
-      | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v] ++ s2.facts }
+      | .val (.lin v) => pure (s2.returned c (Lin.var rv) v)
       | .tail call _ => do
         let (v, s2) ← heldNew ctx c.retRange.hi (some (Lin.var rv)) s2 call
         let eqs := if v == Lin.var rv then [] else [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
@@ -6845,8 +6939,6 @@ The called function reads and writes one run of words, and reads parts of runs o
 contract says the run then holds the bytes of the words a definition gives of its arguments. The call is
 taken by that: what the contract asks is shown first; after it each word of the run is a new unknown, and
 the definition, used with what the function was given, is known to be those words. -/
-
-def ranged32 (v : Nat) : List Row := [Lin.var v, Lin.sub (Lin.const (W32i - 1)) (Lin.var v)]
 
 /-! ### A part of the frame handed to a called function to read
 
@@ -7001,7 +7093,6 @@ abbrev Sym.newWords (s : Sym) (m : Nat) (ps : List CallPromise) (bytes : Bool) :
   let made := termsOf wAtom ((List.range m).map fun k => Lin.var (s.nvars + k)) s.tab
   (made.1,
     { s with
-      facts := ((List.range m).map fun k => ranged32 (s.nvars + k)).flatten ++ s.facts,
       nvars := s.nvars + m,
       tab := made.2,
       known := promiseFacts ps made.1 bytes ++ .word32 s.nvars (s.nvars + m) :: s.known })
@@ -7743,7 +7834,7 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 
 def entrySym (ctx : Ctx) : Sym :=
-  { reg := Lin.var, zf := .unknown, cf := .unknown, facts := entryFacts ctx, bytes := [], spec := [], nvars := ctx.nreg,
+  { reg := Lin.var, zf := .unknown, cf := .unknown, facts := entryFacts ctx, spans := [], spec := [], nvars := ctx.nreg,
     mem := (ctx.contract.outs.zipIdx.filter fun (o, _) => ctx.contract.inouts.contains o).map fun ((x, _, n), w) =>
       ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)],
         ctx.contract.regBounds.filterMap fun (y, o, sz, bd) => if y == x && o + sz ≤ n then some ((o : Int), sz, bd) else none, !ctx.contract.hidden.contains x⟩,
@@ -7799,14 +7890,13 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
   let gSlots := p.genFrameVars
   { reg := fun r => if p.keep.contains r then s.reg r else Lin.var (s.nvars + r),
     zf := .unknown, cf := .unknown,
-    bytes := s.bytes, spec := s.spec,
+    spans := s.spans, spec := s.spec,
     nvars := fBase + gSlots.length,
     -- (a slot that the place names and does not keep holds any number)
     mem := (List.range gSlots.length).map (fun k =>
       let o := gSlots.getD k 0
       let (lo, hi) := (Lin.const o, Lin.const (o + 8))
       ⟨.frame, lo, Lin.const 8, [.num (Lin.var (fBase + k))], [], quietAt s.facts .frame lo hi s.mem⟩) ++ s.mem,
-    mutBytes := s.mutBytes,
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
     vecIntact := s.vecIntact,

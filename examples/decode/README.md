@@ -5,11 +5,11 @@ A verifier that reasons about machine code has to know what each byte of it mean
 | Part | What it answers | Contract |
 |---|---|---|
 | `arm64_decode_word` | Which of the 77 rows of [arm64.tab](arm64.tab) does this word belong to, and what are its fields? Or to none? | `py4okzjq6zptnt6ljedkxbrwfxs7wvthnutsoluntrglzyqajdia` |
-| `arm64_text_gate` | The same for all the code of an ELF file | `ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka` |
-| `arm64-decode-check`, a Linux program | The same for the ELF file that it reads | `m563af7plldhtzukp2pultaimq6ujwkyo4avevb3als654p6wsha` |
+| `arm64_text_gate` | The same for all the code of an ELF file | `jx7ucugaeruoonzgg4dkrvn6gtzivrlhobtkszhjj3ix63ylkajq` |
+| `arm64-decode-check`, a Linux program | The same for the ELF file that it reads | `xjc3a4vhiiqcasqa4ceysr6iqa7nizocpfu7rxaalx7izjdffuca` |
 | `x86_decode_one` | Which of the 184 forms in [x86.tab](x86.tab) do the bytes at this place have, and how many are they? Or none? | `wuooy4dnwttl7ndnqmwxsnmxkodaa2o4vpdeixsaef4fjzw3ugfq` |
-| `x86_text_gate` | The same for all the code of an ELF file | `mdhdumevmi5mdlrkbteq7reiknsjgyt7rsiwdcrd6apoqexzvlsa` |
-| `x86-decode-check`, a Linux program | The same for the ELF file that it reads | `ae5spxjukcxpa4udv6rbkvqvhxtvbpluyegwxrjxz6i2xqsertjq` |
+| `x86_text_gate` | The same for all the code of an ELF file | `jmslxyesaqour4qkfr2eixgqpd7eqjv5wi5vpsnsupmj5kiieuoq` |
+| `x86-decode-check`, a Linux program | The same for the ELF file that it reads | `pks6tmjpj37er7rrc3yqz37wsutcoj5bsdih5tx2qjnc5x4zijaq` |
 
 Each part can be made for x86-64 and for AArch64, whichever code it looks at. None needs a feature of the processor beyond the base.
 
@@ -30,8 +30,8 @@ Three people make a program, and what joins their work is two contracts, one for
 
 ```sh
 D=examples/decode
-A=ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka      # of the function
-B=m563af7plldhtzukp2pultaimq6ujwkyo4avevb3als654p6wsha      # of the program
+A=jx7ucugaeruoonzgg4dkrvn6gtzivrlhobtkszhjj3ix63ylkajq      # of the function
+B=xjc3a4vhiiqcasqa4ceysr6iqa7nizocpfu7rxaalx7izjdffuca      # of the program
 
 ./ode build-runner --target x86-64 --contract $B --requires $A \
     --store $D --store $D/orders --out runner.o                                          # Bob

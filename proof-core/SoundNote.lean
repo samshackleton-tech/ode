@@ -270,7 +270,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
           have H1 := c.holds
           have W1 := c.wf
           exact ⟨Agree.refl _ _, Nat.le_refl _,
-            ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.facts, H1.bytes, H1.spec,
+            ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.facts, H1.spans, H1.spec,
              H1.mem, H1.words, fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
                · exact hval
@@ -279,15 +279,15 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                    have e : w = v := by omega
                    subst e; rw [hval]; unfold W32 W32i at *; omega
                  · exact H1.known k mk,
-             H1.pieces, H1.vecIntact, H1.mutBytes⟩,
-            ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.facts, W1.bytes, W1.spec,
+             H1.pieces, H1.vecIntact⟩,
+            ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.facts, W1.spans, W1.spec,
              W1.words.mono rfl rfl (Nat.le_refl _), fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
                · exact ⟨hv, S.lt⟩
                · rcases List.mem_cons.mp mk with rfl | mk
                  · exact hv
                  · exact W1.known k mk,
-             W1.pieces, W1.mutBytes⟩⟩
+             W1.pieces⟩⟩
         next => exact Carried.here H wf
 
 end

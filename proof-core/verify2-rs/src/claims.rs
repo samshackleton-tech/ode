@@ -19,7 +19,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{pow2, r_neg, r_var_idx, Int, Row};
 use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg};
-use crate::expr::r_row_upper;
+use crate::expr::{r_row_upper, view_width};
 use crate::memory::{lowest, Area, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
 use crate::state::*;
@@ -150,6 +150,15 @@ fn own_function(f: &str, args: &[Val]) -> Option<Val> {
                 .map(|x| match x { Val::Int(n) if *n < pow2(8 * w as u32) => n.to_u64(), _ => None })
                 .collect();
             list_of_bytes(ns?.iter().flat_map(|n| n.to_le_bytes()[..w].to_vec()))
+        }
+        (_, [Val::List(l), Val::Int(o)]) => {
+            let (o, w) = (o.to_usize()?, view_width(f)?);
+            let mut sum = Int::zero();
+            for x in l.get(o..o.checked_add(w)?)?.iter().rev() {
+                let Val::Int(x) = x else { return None };
+                sum = sum * 256 + x;
+            }
+            Val::Int(sum)
         }
         _ => return None,
     })
@@ -467,16 +476,28 @@ impl World<'_> {
             for ((r, c), v) in &st.known_load {
                 at.unknowns[*v] = self.input(*r, *c, 8);
             }
-            for ((x, off), v) in &st.byte_cache {
-                let place = row(at, &self.ctx.buf_base[x]).zip(row(at, off)).map(|(base, off)| base + off);
-                if let Some(b) = place.and_then(|a| load(&self.start.mem, &a, 1)) {
-                    fit(at, v, &b);
-                }
-            }
-            for (mv, off, v) in &st.mut_bytes {
-                let held = self.value(at, mv).and_then(|l| bytes_in(&l)).zip(row(at, off).and_then(|o| o.to_usize()));
-                if let Some(b) = held.and_then(|(bs, k)| bs.get(k).copied()) {
-                    fit(at, v, &Int::from(b));
+            for (v, src, off, w) in &st.spans {
+                let val = match src {
+                    SpecVal::Buf(x) => row(at, &self.ctx.buf_base[x])
+                        .zip(row(at, off))
+                        .and_then(|(base, off)| load(&self.start.mem, &(base + off), *w)),
+                    _ => self.value(at, src)
+                        .and_then(|l| bytes_in(&l))
+                        .zip(row(at, off).and_then(|o| o.to_usize()))
+                        .and_then(|(bs, k)| {
+                            if k + *w <= bs.len() {
+                                let mut acc = Int::zero();
+                                for j in (0..*w).rev() {
+                                    acc = acc * 256u32 + Int::from(bs[k + j]);
+                                }
+                                Some(acc)
+                            } else {
+                                None
+                            }
+                        }),
+                };
+                if let Some(n) = val {
+                    at.unknowns[*v] = Some(n);
                 }
             }
             for (a, b) in st.eqs.iter().flat_map(|(a, b)| [(a, b), (b, a)]) {
@@ -547,7 +568,7 @@ impl World<'_> {
     fn holds(&self, at: &At, st: &SymState) -> Result<(), String> {
         let SymState {
             nvars, opened, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
-            mut_bytes, byte_cache, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, known_load, known_div_rem,
+            spans, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, known_load, known_div_rem,
             known_calls, trail: _,
         } = st;
         claim!(*opened == 0, "{opened} definitions are still open");
@@ -596,22 +617,38 @@ impl World<'_> {
             }
         }
         let mut seen: Vec<(&SpecVal, Option<Vec<u8>>)> = Vec::new();
-        for (mv, off, v) in mut_bytes {
-            let bytes = match seen.iter().find(|(k, _)| *k == mv) {
-                Some((_, b)) => b.as_ref(),
-                None => {
-                    seen.push((mv, self.value(at, mv).and_then(|l| bytes_in(&l))));
-                    seen.last().unwrap().1.as_ref()
+        for (v, src, off, w) in spans {
+            claim!(matches!(*w, 1 | 2 | 4 | 8), "span width {w} is not 1, 2, 4, or 8");
+            let val = at.unknowns[*v].as_ref().ok_or_else(|| format!("span unknown v{v} has no value"))?;
+            match src {
+                SpecVal::Buf(x) => {
+                    let (off, len) = (ev(off)?, ev(&self.ctx.buf_len[x])?);
+                    claim!(!off.is_negative() && &off + Int::from(*w) <= len, "span {off}..+{w} of the {len} of {x}");
+                    let was = load(&self.start.mem, &(ev(&self.ctx.buf_base[x])? + &off), *w);
+                    claim!(was.as_ref() == Some(val), "{x}[{off}..+{w}] was {was:?}, state says {val}");
                 }
-            };
-            let is = bytes.zip(ev(off)?.to_usize()).and_then(|(l, k)| l.get(k).copied());
-            claim!(is.map(Int::from) == Some(ev(v)?), "a byte of an array is {is:?}: {mv:?}");
-        }
-        for ((x, off), v) in byte_cache {
-            let (off, len) = (ev(off)?, ev(&self.ctx.buf_len[x])?);
-            claim!(!off.is_negative() && off < len, "byte {off} of the {len} of {x}");
-            let was = load(&self.start.mem, &(ev(&self.ctx.buf_base[x])? + &off), 1);
-            claim!(was.as_ref() == Some(&ev(v)?), "{x}[{off}] was {was:?}");
+                _ => {
+                    let bytes = match seen.iter().find(|(k, _)| *k == src) {
+                        Some((_, b)) => b.as_ref(),
+                        None => {
+                            seen.push((src, self.value(at, src).and_then(|l| bytes_in(&l))));
+                            seen.last().unwrap().1.as_ref()
+                        }
+                    };
+                    let is = bytes.zip(ev(off)?.to_usize()).and_then(|(l, k)| {
+                        if k + *w <= l.len() {
+                            let mut acc = Int::zero();
+                            for j in (0..*w).rev() {
+                                acc = acc * 256u32 + Int::from(l[k + j]);
+                            }
+                            Some(acc)
+                        } else {
+                            None
+                        }
+                    });
+                    claim!(is.as_ref() == Some(val), "a {w}-byte span of an array is {is:?}, state says {val}: {src:?}");
+                }
+            }
         }
         for ((x, m), (q, r)) in div_cache {
             let n = ev(x)?;

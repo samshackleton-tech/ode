@@ -158,6 +158,9 @@ class Spec:
         if name == "hi": return A.hi(args[0])
         if name == "len": return A.length(args[0])
         if name == "bytes_of": return A.bytes_of(args[0])
+        if name in (".u16", ".u32", ".u64"):
+            xs, o = args[0], self.number(args[1])
+            return sum(self.number(A.index(xs, o + k)) << (8 * k) for k in range(int(name[2:]) // 8))
         if name == "le_bytes":
             w = self.number(args[0])
             if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")

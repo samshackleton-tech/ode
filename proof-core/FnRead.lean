@@ -340,9 +340,8 @@ def fieldBound (arrays : List Param) (e : OExpr) : Except String (Option (String
   let .bin op place n := e | return none
   if op != "<" && op != "<=" then return none
   let found : Option (Param × OExpr × Nat × Nat) := match place with
-    | .call f [.ident a, i] => match arrays.find? (·.name == a), viewOf f with
-      | some p, some k => if p.ty.value matches .arr (.int 8) _ then some (p, i, 1, k) else none
-      | _, _ => none
+    | .call f [.ident a, i] => (arrays.find? (·.name == a)).bind fun p =>
+      if viewWidth f != 0 && p.ty.value matches .arr (.int 8) _ then some (p, i, 1, viewWidth f) else none
     | .index (.ident a) i => match arrays.find? (·.name == a) with
       | some p => match p.ty with
         | .array (.prim t) _ => let k := (bitsOf t).getD 0 / 8; some (p, i, k, k)

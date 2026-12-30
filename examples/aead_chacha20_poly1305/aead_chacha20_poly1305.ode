@@ -10,7 +10,7 @@
 // memory index depends on key, nonce, AAD, ciphertext, plaintext, or tag).
 
 extern "C" fn chacha20_block = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
-extern "C" fn poly1305_mac = "ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia"
+extern "C" fn poly1305_mac = "bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa"
 
 // RFC 8439 Section 2.3 ChaCha20 block specification.
 spec fn quarter(x: [16]u32, i: nat, j: nat, k: nat, l: nat) -> [16]u32 {
@@ -58,7 +58,7 @@ spec fn chacha20(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
 
 // RFC 8439 Section 2.5 Poly1305 MAC specification.
 spec fn le32(b: []u8, o: nat) -> u64 {
-    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+    b.u32(o)
 }
 
 spec fn clamp_r(key: [32]u8) -> [5]u64 {

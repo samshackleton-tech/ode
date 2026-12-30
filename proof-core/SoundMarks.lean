@@ -171,42 +171,38 @@ theorem plainRow_value {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     next => cases h
   next => cases h
 
-/-- A load the verifier takes as one of memory given to read only: its bytes are not marked. -/
-theorem hasBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int}
+private theorem anyMarked_of_none {m : Nat → Bool} : ∀ (n a : Nat), (∀ k, k < n → m (a + k) = false) → anyMarked m a n = false
+  | 0, _, _ => rfl
+  | n + 1, a, h => by
+    have h0 : m a = false := by simpa using h 0 (Nat.zero_lt_succ n)
+    have hr := anyMarked_of_none n (a + 1) fun k hk => by
+      have := h (k + 1) (Nat.succ_lt_succ hk)
+      rwa [show a + (k + 1) = a + 1 + k by omega] at this
+    simp only [anyMarked, h0, hr, Bool.false_or]
+
+/-- A load the verifier takes as one of memory given to read only: its span is within the run and not marked. -/
+theorem hasSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int}
     {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (C : Carried ctx s0 ρ s ρ1 s1 st1)
     {r base : Nat} {len : RegionLen} (hreg : ctx.contract.regions[r]? = some (base, len))
-    (hnh : ctx.contract.hiddenAt base = false) :
-    ∀ (n : Nat) {o : Row}, hasBytes r o s1.bytes n = true → 0 < n →
-      0 ≤ ev ρ1 o ∧ ev ρ1 o < len.val s0 ∧
-      anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat) n = false
-  | 0, _, _, hpos => by omega
-  | n + 1, o, h, _ => by
-    simp only [hasBytes, Bool.and_eq_true] at h
-    cases hv : lookupByte r o s1.bytes with
-    | none => simp [hv] at h
-    | some v =>
-      obtain ⟨base', len', hr', g1, g2, _⟩ := C.holds.bytes v r o (lookupByte_mem hv)
-      rw [hreg] at hr'
-      injection hr' with hr'
-      injection hr' with hb1 hb2
-      subst hb1 hb2
-      have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
-      obtain ⟨r1, r2⟩ := E.regionAt hmem
-      have hk : (ev ρ1 o).toNat < len.val s0 := by omega
-      have hcur : st.marks.mem (s0.reg base + (ev ρ1 o).toNat) = false := by
-        rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
-        exact E.quiet.2.2.1 base len hmem hnh _ hk
-      refine ⟨g1, g2, ?_⟩
-      cases n with
-      | zero =>
-        simp only [anyMarked, hcur, Bool.or_false]
-      | succ m =>
-        obtain ⟨_, _, hrest⟩ := hasBytes_sound E M C hreg hnh (m + 1) h.2 (by omega)
-        rw [ev_add, ev_const] at hrest
-        have hidx : s0.reg base + (ev ρ1 o + 1).toNat = s0.reg base + (ev ρ1 o).toNat + 1 := by omega
-        rw [hidx] at hrest
-        change (st.marks.mem (s0.reg base + (ev ρ1 o).toNat) || anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat + 1) (m + 1)) = false
-        rw [hcur, hrest]; rfl
+    (hnh : ctx.contract.hiddenAt base = false) {n : Nat} {o : Row}
+    (h : hasSpan r o n s1 = true) (hpos : 0 < n) :
+    0 ≤ ev ρ1 o ∧ ev ρ1 o < len.val s0 ∧
+    anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat) n = false := by
+  unfold hasSpan at h
+  cases hv : lookupSpan s1.facts (.region r) o n s1.spans with
+  | none => simp [hv] at h
+  | some v =>
+    obtain ⟨o', hm, heq⟩ := lookupSpan_spec C.holds.facts hv
+    obtain ⟨n', f, hs, g1, g2, _, _⟩ := C.holds.spans v (.region r) o' n hm
+    obtain ⟨base', len', hr', rfl, _⟩ := hs
+    rw [hreg] at hr'; injection hr' with hr'; injection hr' with hb1 hb2; subst hb1 hb2
+    rw [← heq] at g1 g2
+    have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
+    obtain ⟨r1, r2⟩ := E.regionAt hmem
+    refine ⟨g1, by omega, anyMarked_of_none n _ fun k hk => ?_⟩
+    rw [show s0.reg base + (ev ρ1 o).toNat + k = s0.reg base + ((ev ρ1 o).toNat + k) by omega]
+    rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
+    exact E.quiet.2.2.1 base len hmem hnh _ (by omega)
 
 /-- At entry the arrays given to read and to write are not marked, where the contract does not say that they are hidden. -/
 theorem MemMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} : MemMarksOk ctx s0 ρ (entrySym ctx).mem s0.marks.mem := fun a x q hq hc => by
@@ -253,10 +249,10 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       split at h
       · next r o hl =>
           obtain ⟨base, len, hreg, ho⟩ := locate_region hl
-          simp only [hreg, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
+          simp only [hreg, validWidth, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
           obtain ⟨⟨hsize, hhas⟩, hnh⟩ := h
           have hpos : 0 < size := by rcases hsize with ((rfl | rfl) | rfl) | rfl <;> decide
-          obtain ⟨g1, g2, hmk⟩ := hasBytes_sound E M C hreg hnh size hhas hpos
+          obtain ⟨g1, g2, hmk⟩ := hasSpan_sound E M C hreg hnh hhas hpos
           have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
           have hbase := (regions_lt hmem).1
           have eo : ev ρ1 o = ev ρ (Lin.add (signed x) (signed y)) - s0.reg base := by
@@ -849,10 +845,10 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Holds.q {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (x : SMarks) :
     Holds ctx s0 ρ { s with q := x } st :=
-  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.bytes, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.mutBytes⟩
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
 
 theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :=
-  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.bytes, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.mutBytes⟩
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
     Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x⟩

@@ -275,6 +275,12 @@ theorem Listed.show1_shape {ctx : Ctx} {m : Listed} {s s' : Sym} {o : Owed} {owe
       | lin v => dsimp only at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h e
       | _ => exact (refuse_ok h).elim
     | _ => exact (refuse_ok h).elim
+  | run v j size =>
+    simp only [Listed.show1] at h
+    obtain ⟨⟨n, s1⟩, _, h1, h⟩ := V.bind_ok h
+    obtain ⟨⟨x, s2⟩, _, h2, h⟩ := V.bind_ok h
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    exact here h ((readArray_shape (opener_shape DEEP) h2).trans (loadIn_shape _ h1))
   | alike l j => simp only [Listed.show1] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
   | fact within goal =>
     cases within with
@@ -1117,12 +1123,11 @@ private theorem genFrameVars_mem {pl : Place} {k : Nat} (hk : k < pl.genFrameVar
 theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (first.general ctx.nreg pl) := by
   have le : first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length := by omega
   refine { regs := Nat.le_trans wf.regs le, reg := ?_, zf := trivial, cf := trivial, facts := ?_,
-           bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩,
+           spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩,
            spec := fun f m => SFact.bounded_mono le (wf.spec f m),
            words := ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec, wf.words.rotrs⟩,
            known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
-           pieces := ?_,
-           mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩ }
+           pieces := ?_ }
   · intro r hr
     show bounded (first.nvars + ctx.nreg + pl.genFrameVars.length)
       (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
@@ -1160,13 +1165,12 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
 structure SameKnown (base first : Sym) : Prop where
   nvars : first.nvars = base.nvars
   facts : first.facts = base.facts
-  bytes : first.bytes = base.bytes
+  spans : first.spans = base.spans
   spec : first.spec = base.spec
   known : first.known = base.known
-  mutBytes : first.mutBytes = base.mutBytes
   terms : Ext base.terms first.terms
 
-theorem SameKnown.refl (s : Sym) : SameKnown s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl, Ext.refl _⟩
+theorem SameKnown.refl (s : Sym) : SameKnown s s := ⟨rfl, rfl, rfl, rfl, rfl, Ext.refl _⟩
 
 /-- What the general state says of memory is so: the slots that the place names and does not keep hold the unknowns made for them. -/
 theorem general_mem (pl : Place) {first : Sym} {mem : Nat → Byte} (hf : ∀ f ∈ first.facts, f.holds ρ) (h : MemOk ctx s0 ρ first.terms first.mem mem)
@@ -1230,7 +1234,7 @@ theorem general_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
   obtain ⟨pieces, marks⟩ := general_mem pl (fun f m => by rw [same.facts] at m; exact Hg.facts f m) O A.frameSlots (fun x k hx => E.addr_add hx) val
   refine ⟨{ entry := hentry, reg := ?_, small := A.small, zf := trivial, cf := trivial, facts := ?_, pieces := pieces, mem := A.mem, vecIntact := A.vecIntact,
-            bytes := by simp only [Sym.general, same.bytes]; exact Hg.bytes
+            spans := by simp only [Sym.general, same.spans]; exact Hg.spans
             spec := by simp only [Sym.general, same.spec]; exact Hg.spec
             words := ⟨fun x ids h j hj => by
               have hlt := (wff.words.vec x ids h).2 _ (List.getElem_mem hj)
@@ -1239,8 +1243,7 @@ theorem general_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               exact (den_agree wff.words.table (fun k r hk => (ev_agree (wff.words.atoms k r hk) ag).symm) hlt).symm⟩
             known := fun k mk => by
               simp only [Sym.general, Sym.terms, same.known] at mk ⊢
-              exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms same.terms (Hb.known k mk)
-            mutBytes := by simp only [Sym.general, same.mutBytes]; exact Hg.mutBytes },
+              exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms same.terms (Hb.known k mk) },
           fun m Mm => marks m (Mm.agree (fun p hp => ⟨(wff.pieces p hp).lo, (wff.pieces p hp).len⟩) ag)⟩
   · intro r hr
     show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
@@ -1815,7 +1818,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
         exact ⟨h1, h2, h3, h4⟩
     obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
     subst hf
-    refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, hext⟩, hnames, ?_⟩
+    refine ⟨⟨rfl, rfl, rfl, rfl, rfl, hext⟩, hnames, ?_⟩
     refine { wfb with
       reg := ?_
       words := ⟨hwft, hatoms, ?_, hrotrs⟩

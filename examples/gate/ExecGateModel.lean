@@ -85,7 +85,7 @@ termination_by nsyms - k
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/g6hrbciztl3p3pybntacofnomdtb2cvdtdaburfsuvsesgvjlcza.acc") "f1 GateElf.rdU16 f11 GateElf.rdU32 f20 GateElf.rdU64 f2 GateElf.cstrEnd f10 GateElf.isRodataName f9 GateElf.isProofName f0 GateElf.isAccordName f4 GateElf.isTextName f14 GateElf.secIsKind f16 GateElf.findSecKind f28 execAccordHdrStage f24 hdrCheckTbls f29 hdrOk f30 execAccordHdrOff f17 phIsKind f18 countPhKind f19 findPhKind f15 GateElf.countSecKind f5 isStartName f12 countStartSyms f26 symOkOne f32 allSymsOk f23 GateElf.sym0Ok f33 execSymsStage f13 noProtRelocs f25 rodataBindOk f35 execSegBindStage f3 GateElf.isHookShort f6 GateElf.isArrayTail f7 GateElf.isHookArray f8 GateElf.isHookName f27 secCheckBody f34 secOkOne f36 allSecsOk f31 phPairDisjoint f21 phOkOne f22 allPhOk f37 execPhSecsStage f38 execHdrStage f39 execGateOk f40 execGateByte f41 execGateOut"
+definitions_of (include_str "orders/mwmupmks4cbqcsxlb2z3zd6g4o6gmlefdabi6nlyhxbs3qktsvxa.acc") "f25 GateElf.rdU16 f1 GateElf.rdU32 f15 GateElf.rdU64 f2 GateElf.cstrEnd f13 GateElf.isRodataName f12 GateElf.isProofName f0 GateElf.isAccordName f4 GateElf.isTextName f29 GateElf.secIsKind f31 GateElf.findSecKind f32 execAccordHdrStage f22 hdrCheckTbls f33 hdrOk f34 execAccordHdrOff f10 phIsKind f11 countPhKind f14 findPhKind f30 GateElf.countSecKind f6 isStartName f35 countStartSyms f26 symOkOne f27 allSymsOk f28 GateElf.sym0Ok f36 execSymsStage f5 noProtRelocs f16 rodataBindOk f18 execSegBindStage f3 GateElf.isHookShort f7 GateElf.isArrayTail f8 GateElf.isHookArray f9 GateElf.isHookName f17 secCheckBody f23 secOkOne f24 allSecsOk f21 phPairDisjoint f19 phOkOne f20 allPhOk f37 execPhSecsStage f38 execHdrStage f39 execGateOk f40 execGateByte f41 execGateOut"
 
 def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
 
@@ -524,7 +524,7 @@ theorem execGateOut_sound (elf : List Nat)
         (execGateOut elf).getD j 0 = elf.getD (execAccordHdrOff elf + 16 + j) 0 := by
       rw [execGateOut_getD elf j h24]; unfold execGateByte
       simp only [hok_cond, show j ≠ 0 by omega, show ¬(j < 8) by omega, ↓reduceIte]
-    unfold rdU64 rdU32 rdU16
+    simp only [rdU64, InLean.readLE_8, InLean.readLE_4, InLean.readLE_2]
     simp only [hb 8 (by decide) (by decide), hb 9 (by decide) (by decide),
       hb 10 (by decide) (by decide), hb 11 (by decide) (by decide),
       hb 12 (by decide) (by decide), hb 13 (by decide) (by decide),
@@ -534,7 +534,7 @@ theorem execGateOut_sound (elf : List Nat)
         (execGateOut elf).getD j 0 = elf.getD (execAccordHdrOff elf + 16 + j) 0 := by
       rw [execGateOut_getD elf j h24]; unfold execGateByte
       simp only [hok_cond, show j ≠ 0 by omega, show ¬(j < 8) by omega, ↓reduceIte]
-    unfold rdU64 rdU32 rdU16
+    simp only [rdU64, InLean.readLE_8, InLean.readLE_4, InLean.readLE_2]
     simp only [hb 16 (by decide) (by decide), hb 17 (by decide) (by decide),
       hb 18 (by decide) (by decide), hb 19 (by decide) (by decide),
       hb 20 (by decide) (by decide), hb 21 (by decide) (by decide),

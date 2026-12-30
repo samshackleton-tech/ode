@@ -553,7 +553,7 @@ theorem termsOf_step {α : Type} {mk : α → Tab → Nat × Tab} {val : α → 
 
 theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {t' : Tab} (e : Ext s.terms t'.list) : Holds ctx s0 ρ { s with tab := t' } st :=
-  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.bytes, H.spec, H.mem,
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem,
    ⟨fun x ids hx k hk => by
       have lt := (wf.words.vec x ids hx).2
       have eq : ids.getD k 0 = ids[k] := by simp [List.getD, List.getElem?_eq_getElem hk]
@@ -561,12 +561,12 @@ theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
       rw [den_ext wf.words.table e (by rw [eq]; exact lt _ (List.getElem_mem hk))]
       exact H.words.vec x ids hx k hk⟩,
    fun k m => Known.holds_mono (wf.known k m) (Agree.refl _ _) wf.words.table wf.words.atoms e (H.known k m),
-   H.pieces.mono wf.pieces (Agree.refl _ _) wf.words.table wf.words.atoms e, H.vecIntact, H.mutBytes⟩
+   H.pieces.mono wf.pieces (Agree.refl _ _) wf.words.table wf.words.atoms e, H.vecIntact⟩
 
 theorem WF.terms {s : Sym} (wf : WF ctx s) {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : WF ctx { s with tab := t' } :=
-  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.bytes, wf.spec,
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec,
    ⟨ok.wf, ok.atoms, fun x ids h => ⟨(wf.words.vec x ids h).1, fun i mi => Nat.lt_of_lt_of_le ((wf.words.vec x ids h).2 i mi) e.le⟩, ok.rotrs⟩,
-   fun k m => Known.wf_mono (Nat.le_refl _) e.le (wf.known k m), fun p hp => (wf.pieces p hp).wf_mono (Nat.le_refl _) e.le, wf.mutBytes⟩
+   fun k m => Known.wf_mono (Nat.le_refl _) e.le (wf.known k m), fun p hp => (wf.pieces p hp).wf_mono (Nat.le_refl _) e.le⟩
 
 theorem Carried.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : Carried ctx s0 ρ s ρ { s with tab := t' } st :=
@@ -1183,7 +1183,7 @@ theorem Piece.withWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : S
                     have eh := ev_high ρ r'
                     exact halves (Carried.here H wf) rfl (bounded_high br) (by dsimp only; unfold W32i at w1 eh ⊢; omega)
                   · obtain ⟨ρ1, c1, q1, _, b1, _⟩ := symDivide_sound (ctx := ctx) (s0 := s0) H wf br (m := W32i) (by decide) r0
-                    exact halves c1 (by unfold symDivide; cases divided s r' W32i <;> rfl) b1 q1
+                    exact halves c1 (by obtain ⟨_, _, _, _, e⟩ := symDivide_same s r' W32i; rw [e]) b1 q1
               · exact here
         · -- the run as it was at entry
           next i size _ =>
@@ -1513,7 +1513,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
       have hd_ag : den (inpOf ctx s0) ρ' s.terms id = den (inpOf ctx s0) ρ s.terms id :=
         (den_agree wf.words.table (fun j r' hr' => ev_agree (wf.words.atoms j r' hr') ag) hid).symm
       have H1 : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } st :=
-        ⟨H'.entry, H'.reg, H'.small, H'.zf, H'.cf, H'.facts, H'.bytes, H'.spec,
+        ⟨H'.entry, H'.reg, H'.small, H'.zf, H'.cf, H'.facts, H'.spans, H'.spec,
          H'.mem, H'.words, fun k mk => by
            rcases List.mem_cons.mp mk with rfl | mk
            · simp only [Known.holds]; rw [hnew, hd_ag]
@@ -1522,12 +1522,12 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
                have hv : v = s.nvars := by omega
                subst hv; rw [hnew]; unfold W32 W32i at *; omega
              · exact H'.known k mk,
-         H'.pieces, H'.vecIntact, H'.mutBytes⟩
+         H'.pieces, H'.vecIntact⟩
       have wf1 : WF ctx { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } :=
         ⟨Nat.le_succ_of_le wf.regs, fun r hr => bounded_mono (Nat.le_succ _) (wf.reg r hr),
          Flag.bounded_mono (Nat.le_succ _) wf.zf, Flag.bounded_mono (Nat.le_succ _) wf.cf,
          fun f mf => bounded_mono (Nat.le_succ _) (wf.facts f mf),
-         fun v r o m => ⟨Nat.lt_succ_of_lt (wf.bytes v r o m).1, bounded_mono (Nat.le_succ _) (wf.bytes v r o m).2⟩,
+         fun v src o w m => ⟨Nat.lt_succ_of_lt (wf.spans v src o w m).1, SVal.bounded_mono (Nat.le_succ _) (wf.spans v src o w m).2.1, bounded_mono (Nat.le_succ _) (wf.spans v src o w m).2.2⟩,
          fun f mf => SFact.bounded_mono (Nat.le_succ _) (wf.spec f mf),
          wf.words.mono rfl rfl (Nat.le_succ _),
          fun k mk => by
@@ -1536,8 +1536,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
            · rcases List.mem_cons.mp mk with rfl | mk
              · exact Nat.le_refl _
              · exact Known.wf_mono (Nat.le_succ _) (Nat.le_refl _) (wf.known k mk),
-         fun p hp => (wf.pieces p hp).wf_mono (Nat.le_succ _) (Nat.le_refl _),
-         fun v mv o m => ⟨Nat.lt_succ_of_lt (wf.mutBytes v mv o m).1, SVal.bounded_mono (Nat.le_succ _) (wf.mutBytes v mv o m).2.1, bounded_mono (Nat.le_succ _) (wf.mutBytes v mv o m).2.2⟩⟩
+         fun p hp => (wf.pieces p hp).wf_mono (Nat.le_succ _) (Nat.le_refl _)⟩
       refine ⟨ρ', ⟨ag, Nat.le_succ _, H1, wf1⟩, bounded_var (Nat.lt_succ_self _), ?_, ?_, ?_⟩
       · rw [ev_var, hnew]
       · rw [ev_var, hnew]; exact Int.natCast_nonneg _
@@ -1558,10 +1557,23 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
         have ⟨h0, h1⟩ := isWord32Row_sound H hw32
         have hd := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hget'
         simp only [Node.value] at hd
-        refine ⟨ρ, Carried.here H wf, hb, ?_, h0, h1⟩
-        rw [hd]
-        have : ev ρ r0 % W32i = ev ρ r0 := Int.emod_eq_of_lt h0 h1
-        omega
+        have heq : ev ρ r0 = (den (inpOf ctx s0) ρ s.terms id : Int) := by
+          rw [hd]
+          have : ev ρ r0 % W32i = ev ρ r0 := Int.emod_eq_of_lt h0 h1
+          omega
+        split
+        · exact ⟨ρ, Carried.here H wf, hb, heq, h0, h1⟩
+        · have H' : Holds ctx s0 ρ { s with facts := [r0, Lin.sub (Lin.const (W32i - 1)) r0] ++ s.facts } st :=
+            H.more _ fun f mf => by
+              rcases List.mem_cons.mp mf with rfl | mf
+              · exact holds_iff.mpr h0
+              · rw [List.mem_singleton.mp mf, holds_iff, ev_sub, ev_const]; omega
+          have wf' : WF ctx { s with facts := [r0, Lin.sub (Lin.const (W32i - 1)) r0] ++ s.facts } :=
+            wf.more _ fun f mf => by
+              rcases List.mem_cons.mp mf with rfl | mf
+              · exact hb
+              · rw [List.mem_singleton.mp mf]; exact bounded_sub (bounded_const _ _) hb
+          exact ⟨ρ, ⟨Agree.refl _ _, Nat.le_refl _, H', wf'⟩, hb, heq, h0, h1⟩
       · simp only [hw32, ↓reduceIte] at h
         exact alloc_case h
     | input _ _ | add _ | bin _ _ _ | shift _ _ _ | sel _ _ _ =>

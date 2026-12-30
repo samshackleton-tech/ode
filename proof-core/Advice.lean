@@ -256,12 +256,41 @@ def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
     s!"{tag} {i} {showCall ctx c} = {heldRow v}\n"
   s!"wanted {showCall ctx needed}\n" ++ String.join held
 
+/-- Sum of existing width-`w'` sub-spans covering `[o, o + k * w')` on `src`, if all `k` exist in `s.spans`. -/
+private def existingPartsSum (s : Sym) (src : SVal) (o : Row) (w' : Nat) : Nat → Option Row
+  | 0 => some (Lin.const 0)
+  | k + 1 =>
+    match lookupSpan s.facts src o w' s.spans, existingPartsSum s src (Lin.add o (Lin.const (w' : Int))) w' k with
+    | some v, some hi => some (Lin.add (Lin.var v) (Lin.scale (spanPow256 w') hi))
+    | _, _ => none
+
+private def alreadySpanSplit (s : Sym) (v : Nat) (src : SVal) (o : Row) (w w' : Nat) : Bool :=
+  match existingPartsSum s src o w' (w / w') with
+  | some sum => plain s.facts (Lin.sub (Lin.var v) sum) && plain s.facts (Lin.sub sum (Lin.var v))
+  | none => false
+
+/-- Where another read may share some of the `w` bytes at `o`: four rows for each split that may help, the reads before first and this one (`0`) last:
+the word, how wide its parts, and two that are no less than zero just where the two share a byte. -/
+private def spanSplitGoals (s : Sym) (src : SVal) (o : Row) (w : Nat) : List Row :=
+  let near := s.spans.filterMap fun (v2, src2, o2, w2) =>
+    if src2 != src || !hasSplitCandidate s.facts src o w [(v2, src2, o2, w2)] then none
+    else
+      let d := Lin.isConst (Lin.sub o o2)
+      -- (parts as wide as both words can have them: they begin at multiples of that)
+      let part := ([4, 2, 1].find? fun k => decide (k ≤ min w w2) && (k == 1 || d.any (· % (k : Int) == 0))).getD 1
+      let shared := [Lin.sub (Lin.add o (Lin.const ((w : Int) - 1))) o2, Lin.sub (Lin.add o2 (Lin.const ((w2 : Int) - 1))) o]
+      let old := if part < w2 && !alreadySpanSplit s v2 src o2 w2 part then [Lin.const (v2 : Int), Lin.const (part : Int)] ++ shared else []
+      let new := if part < w then [Lin.const 0, Lin.const (part : Int)] ++ shared else []
+      some (old, new)
+  (near.map (·.1)).flatten ++ (near.map (·.2)).flatten
+
 /-- The advice `odeprove` gives the verifier's rules to print. -/
 def adviceFor (ctx : Ctx) : Advice :=
   { ensures := ensureRows ctx, call := callRows ctx,
-    sameByte := fun s r o =>
-      s.bytes.any fun (_, r', o') =>
-        r' == r && !Lin.sameCoeff o.coeff o'.coeff,
+    sameByte := fun s src o w =>
+      s.spans.any fun (_, src', o', w') =>
+        w' == w && src' == src && !Lin.sameCoeff o.coeff o'.coeff,
+    spanSplit := fun s src o w => some (spanSplitGoals s src o w),
     specMeta := specMetaFor ctx,
     heldMeta := heldMetaFor ctx }
 
@@ -302,10 +331,14 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
   match fromKnown with
   | some hit => some hit
   | none =>
-    match s.bytes.find? fun (v', _, _) => v' == v with
-    | some (_, runIdx, off) =>
+    match s.spans.find? fun (v', _, _, _) => v' == v with
+    | some (_, .region runIdx, off, w) =>
       let rbase := match ctx.contract.regions[runIdx]? with | some (r, _) => r | none => runIdx
-      some (s!"vo {v} byte {rbase} | {showRowSparse off}\n", rowVars off)
+      let tag := if w == 1 then "byte" else s!"span{w}"
+      some (s!"vo {v} {tag} {rbase} | {showRowSparse off}\n", rowVars off)
+    | some (_, _, off, w) =>
+      let tag := if w == 1 then "byte" else s!"span{w}"
+      some (s!"vo {v} {tag} mut | {showRowSparse off}\n", rowVars off)
     | none =>
       s.spec.findSome? fun
         | .value c row =>

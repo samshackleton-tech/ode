@@ -711,8 +711,8 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
     have hbv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
     have hev : ev ρ' (Lin.var s.nvars) = (bval : Int) := by simp [ev_var, ρ', extend]
     have hH : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts } st :=
-      { pieces := H'.pieces, vecIntact := H'.vecIntact, mutBytes := H'.mutBytes,
-        entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, bytes := H'.bytes,
+      { pieces := H'.pieces, vecIntact := H'.vecIntact,
+        entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, spans := H'.spans,
         spec := H'.spec, mem := H'.mem, words := H'.words, known := H'.known,
         facts := fun f mf => by
           rcases List.mem_cons.mp mf with rfl | mf
@@ -722,12 +722,11 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
             · exact H'.facts f mf }
     have hW : WF ctx { s with nvars := s.nvars + 1, facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts } :=
       { pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _),
-        mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩,
         regs := Nat.le_trans wf.regs le,
         reg := fun r hr => bounded_mono le (wf.reg r hr),
         zf := Flag.bounded_mono le wf.zf,
         cf := Flag.bounded_mono le wf.cf,
-        bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩,
+        spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩,
         spec := fun f m => SFact.bounded_mono le (wf.spec f m),
         words := wf.words.mono rfl rfl le,
         known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
@@ -1145,12 +1144,11 @@ theorem afterCall_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : 
   have wm : WF ctx { s with mem := (s.forgetBelow sp).mem } := by rw [← Sym.forgetBelow_eq]; exact wf.forgetBelow sp
   refine {
     regs := Nat.le_trans wf.regs le, reg := fun r hr => ?_, zf := trivial, cf := trivial, facts := fun f m => ?_,
-    bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩,
+    spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩,
     spec := fun f m => SFact.bounded_mono le (wf.spec f m),
     words := ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), fun x ids h => by simp [Sym.afterCall] at h, wf.words.rotrs⟩,
     known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
-    pieces := fun p m => Piece.wf.wf_mono le (Nat.le_refl _) (wm.pieces p m),
-    mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩ }
+    pieces := fun p m => Piece.wf.wf_mono le (Nat.le_refl _) (wm.pieces p m) }
   · show bounded (s.nvars + c.regs) (if c.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
     · exact bounded_var (by omega)
@@ -2107,6 +2105,21 @@ theorem ResultRange.rows_bounded (b : ResultRange) {m : Nat} {v : Row} (bv : bou
     · rw [List.mem_singleton.mp down]
       exact bounded_sub bv (bounded_const _ _)
 
+/-- Where the number returned is `v`, the state after the call says so. -/
+theorem Sym.returned_sound {ctx : Ctx} {s0 st : State} {s : Sym} {c : Contract} {rv v : Row} {ρ : Nat → Int} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (range : c.retRange.contains (st.reg c.retReg)) (er : ev ρ rv = st.reg c.retReg) (ev_ : ev ρ v = st.reg c.retReg) (br : bounded s.nvars rv) (bv : bounded s.nvars v) :
+    Holds ctx s0 ρ (s.returned c rv v) st ∧ WF ctx (s.returned c rv v) ∧ (s.returned c rv v).nvars = s.nvars := by
+  unfold Sym.returned
+  split
+  · have H' : Holds ctx s0 ρ (s.put c.retReg v) st :=
+      ⟨H.entry, fun r hr => by
+        simp only [Sym.put]
+        split
+        · next e => rw [e]; exact ev_.symm
+        · exact H.reg r hr, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+    exact ⟨H'.more _ ((c.retRange.rows_spec ev_).mpr range), (wf.put c.retReg v bv).more _ (c.retRange.rows_bounded bv), rfl⟩
+  · exact ⟨H.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega)), wf.more _ (all_two (bounded_sub bv br) (bounded_sub br bv)), rfl⟩
+
 /-- Ordinary and tail calls have different entry states. Once the arguments
 agree with that entry, they transport the very same result and equation. -/
 theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (E : Setting ctx p s0)
@@ -2116,7 +2129,7 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
     (henv_ok : ∀ env, env? = some env → EnvB s.nvars env ∧ EnvV ctx s0 ρ env ∧ semEnv ctx s0 ρ env = c.env entry)
     (H1 : Holds ctx s0 ρ1 s1 s2) (wf1 : WF ctx s1)
     (ag : Agree s.nvars ρ ρ1) (hnv : s.nvars + c.regs ≤ s1.nvars)
-    (hretv : ρ1 (s.nvars + c.retReg) = (answer : Int))
+    (hretv : ρ1 (s.nvars + c.retReg) = (answer : Int)) (there : s2.reg c.retReg = answer)
     (pret : ∀ e, c.returns = some e → Value ctx.defs (c.env entry) e (.int answer))
     (pretb : c.retRange.contains answer) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ Agree s1.nvars ρ1 ρ' := by
@@ -2140,7 +2153,7 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
         EnvB s.nvars env → EnvV ctx s0 ρ env → semEnv ctx s0 ρ env = c.env entry →
         (do let (res, s2) ← sevalAssume ctx env { s1 with facts := c.retRange.rows (Lin.var (s.nvars + c.retReg)) ++ s1.facts } e
             match res with
-            | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var (s.nvars + c.retReg)), Lin.sub (Lin.var (s.nvars + c.retReg)) v] ++ s2.facts }
+            | .val (.lin v) => pure (s2.returned c (Lin.var (s.nvars + c.retReg)) v)
             | .tail call _ => do
               let (v, s2) ← heldNew ctx c.retRange.hi (some (Lin.var (s.nvars + c.retReg))) s2 call
               let eqs := if v == Lin.var (s.nvars + c.retReg) then [] else [Lin.sub v (Lin.var (s.nvars + c.retReg)), Lin.sub (Lin.var (s.nvars + c.retReg)) v]
@@ -2202,9 +2215,8 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
           have same := Value.unique sem val
           simp only [semv] at same
           injection same with same
-          exact ⟨ρ3, ⟨ag3, Nat.le_trans hle_nv c3.mono,
-            c3.holds.more _ (all_two (by rw [holds_iff, ev_sub, hnew]; omega) (by rw [holds_iff, ev_sub, hnew]; omega)),
-            c3.wf.more _ (all_two (bounded_sub bd bvar) (bounded_sub bvar bd))⟩, c3.agree⟩
+          obtain ⟨H', wf', en⟩ := Sym.returned_sound c3.holds c3.wf (by rw [there]; exact pretb) (by rw [there]; exact hnew) (by rw [there]; exact same) bvar bd
+          exact ⟨ρ3, ⟨ag3, by rw [en]; exact Nat.le_trans hle_nv c3.mono, H', wf'⟩, c3.agree⟩
         | _ => exact (refuse_ok h).elim
     cases hq : env? with
     | some env =>
@@ -2371,6 +2383,8 @@ def CallMarkEffect (ctx : Ctx) (s0 : State) (c : Contract) (entry : State) (ρ :
     (c.writesQuiet = true → ∀ x, c.inFrame entry x = false → c.inOut entry x = true → m' x = false) →
     MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' s'.mem m'
 
+theorem Sym.returned_shape (s : Sym) (c : Contract) (rv v : Row) : (s.returned c rv v).shape = s.shape := by unfold Sym.returned; split <;> rfl
+
 theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {env? : Option (List (String × SVal))} {s0 s1 s2 : Sym} {items rest : Items}
     (h : assumeCallRet ctx c env? s0 s1 items = .ok (s2, rest)) : s2.shape = s1.shape := by
   unfold assumeCallRet at h
@@ -2381,7 +2395,7 @@ theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {env? : Option (List (Str
     have body : ∀ env,
         (do let (res, s') ← sevalAssume ctx env { s1 with facts := c.retRange.rows (Lin.var (s0.nvars + c.retReg)) ++ s1.facts } e
             match res with
-            | .val (.lin v) => pure { s' with facts := [Lin.sub v (Lin.var (s0.nvars + c.retReg)), Lin.sub (Lin.var (s0.nvars + c.retReg)) v] ++ s'.facts }
+            | .val (.lin v) => pure (s'.returned c (Lin.var (s0.nvars + c.retReg)) v)
             | .tail call _ => do
               let (v, s4) ← heldNew ctx c.retRange.hi (some (Lin.var (s0.nvars + c.retReg))) s' call
               let eqs := if v == Lin.var (s0.nvars + c.retReg) then [] else [Lin.sub v (Lin.var (s0.nvars + c.retReg)), Lin.sub (Lin.var (s0.nvars + c.retReg)) v]
@@ -2394,7 +2408,7 @@ theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {env? : Option (List (Str
       cases res with
       | val v =>
         cases v with
-        | lin _ => cases V.pure_ok h; exact hm
+        | lin _ => cases V.pure_ok h; exact (Sym.returned_shape ..).trans hm
         | _ => exact (refuse_ok h).elim
       | tail _ _ =>
         obtain ⟨⟨_, s4⟩, _, h4, h⟩ := V.bind_ok h
@@ -2673,7 +2687,7 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         (fun _ he => by injection he with he; subst he; exact ⟨eb1, ev1, es1⟩)
         Hafter (afterCall_wf c1.wf c W.regs sp)
         (afterRho_agree c.regs s1.nvars ρ1 s2) (by simp only [Sym.afterCall]; omega)
-        (afterRho_new c.regs s1.nvars ρ1 s2 (retReg_spec c).1) pret pretb
+        (afterRho_new c.regs s1.nvars ρ1 s2 (retReg_spec c).1) rfl pret pretb
       rw [eq] at carry
       refine ⟨τ, ⟨Agree.trans c1.mono c1.agree carry.agree, Nat.le_trans c1.mono carry.mono, carry.holds, carry.wf⟩, fun m m' hm _ Mm => ?_⟩
       have hmarks := A.marks E c1.holds c1.wf carry.agree (assumeCallRet_shape hret') hm (Mm.carry hsh1 wf c1.agree)
@@ -2883,7 +2897,7 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
         (fun _ he => by injection he with he; subst he; exact ⟨eb0, ev0, es0⟩)
         Hafter (afterCall_wf c0.wf c W.regs sp)
         (afterRho_agree c.regs s1.nvars ρ0 s2) (by simp only [Sym.afterCall]; omega)
-        (afterRho_new c.regs s1.nvars ρ0 s2 (retReg_spec c).1) pret pretb
+        (afterRho_new c.regs s1.nvars ρ0 s2 (retReg_spec c).1) rfl pret pretb
       have eb1 := eb0.mono c1.mono
       have hv1 := ev0.agree eb0 c1.agree
       have hwe := written.1 e (by rw [hens]; exact List.mem_cons_self ..)

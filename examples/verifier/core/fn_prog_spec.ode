@@ -7,10 +7,10 @@
 // A call is one only where one of the object's relocations names the called function. The code is read from its first
 // byte to its last, and nothing is passed over, so there is one way to read it.
 
-use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
+use es = "ezulyqmfza327ndl3vcllncwkyva6x7ra6ytt4ttewdb7hvqu4da"  // examples/gate/elf_spec.ode
 use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
 
-use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use w = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
 
 // The table `o` says at which byte each instruction starts, in its words from 0 on. The code is read to its end, or to an
 // instruction outside the model, or until there are 240.

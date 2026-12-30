@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive};
 
-use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
+use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::lists::Each;
 use crate::memory::{number, Area, Piece, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, ProofSection, SExpr};
@@ -139,8 +139,8 @@ pub struct SymState {
     pub neq: Vec<Row>,
     /// What stands in memory, the newest first (`memory.rs`).
     pub mem: Vec<Piece>,
-    pub mut_bytes: Vec<(SpecVal, Row, Row)>,
-    pub byte_cache: HashMap<(String, Row), Row>,
+    /// Memoized width-indexed snapshot reads `(var, src, off, width)` (`w ∈ {1, 2, 4, 8}`).
+    pub spans: Vec<(usize, SpecVal, Row, usize)>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     /// What an unknown was made of by an operation on bits.
     pub made: HashMap<usize, Made>,
@@ -180,9 +180,6 @@ impl SymState {
 
     pub fn fresh_words(&mut self, base: usize, n: usize) {
         for k in 0..n {
-            let vk = r_var(base + k);
-            self.facts.push(vk.clone());
-            self.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
             self.word32_vars.insert(base + k);
         }
     }

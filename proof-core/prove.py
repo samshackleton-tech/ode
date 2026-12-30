@@ -899,9 +899,11 @@ def refutation(system, seed=-1, quick=False):
             found = kprove.derive(clean, 600, stats=st)
         if not found and quick and seed_i >= 0:
             # Use each fixed value as it appears, including a quotient
-            # exposed by an integer cut. One neighborhood, one order.
+            # exposed by an integer cut. One neighborhood, one order: the
+            # quotients last, as below, or the proof multiplies them out.
             close = near(clean, seed_i, 2)
-            found = derive_eq(close, 600, sub_unit=True, stats=st)
+            last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
+            found = derive_eq(close, 600, last=last_q, sub_unit=True, stats=st)
         if not found and not quick:
             if seed_i >= 0:                # the equalities first, on the rows near the one asked about
                 tried = None
@@ -1085,7 +1087,7 @@ def loop_written_regs(raw_ins, at, reg_list):
 # Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
 NEED_KINDS = frozenset({
     "entail", "branch", "branch_neq", "compare", "below", "shift",
-    "samebyte", "same", "know", "spec", "held", "mut_match", "disj",
+    "samebyte", "spansplit", "same", "know", "spec", "held", "mut_match", "disj",
 })
 
 # Subset of SPEC_LOCAL_REFUSALS that specifically mean a `t held k` candidate did not match
@@ -1211,6 +1213,8 @@ def parse_reply(said):
             held_eqs = tuple(int(x) for x in l[1:].split())
         elif what == "held" and l == "n 1":
             fresh = True
+        elif what == "held" and l.startswith("wanted ") and ":" not in l:
+            can_hold = False                                   # used with numbers alone it is a number: opened, it says which
     if what == "spec":
         spec_meta = tuple(_parse_spec_meta(lines))
         meta_tail = "\n".join(l for l in lines if l.startswith(("m ", "d ")))
@@ -1401,6 +1405,14 @@ def _repeat_case(last, cases, prefix):
 
 
 SAMEBYTE_ELSEWHERE = "refused: a same-byte step names an unknown that is not a byte of this run"
+def _answer_spansplit(facts, goals):
+    """The splits that help, where the facts say that the reads do share a byte: of the words read before, and last of the word that is read here (`0`)."""
+    old, new = [], []
+    for v, part, *shared in (goals[k:k + 4] for k in range(0, len(goals), 4)):
+        if (v.k, part.k) not in old and all(refutation(facts + [negation(g)]) is not None for g in shared):
+            (old if v.k else new).append((v.k, part.k))
+    answer = old + sorted(new, key=lambda x: x[1])[:1]
+    return [f"t split{part} {v}" for v, part in answer] if answer else ["t nosplit 0"]
 
 
 def _answer_samebyte(facts, goals):
@@ -2150,6 +2162,8 @@ class Prover:
                     return done
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
                 proof = self._samebyte(proof, facts, goals)
+            elif what == "spansplit":                          # tuples (v_k, w_sub, g1, g2): partition overlapping multi-byte spans
+                proof = proof + _answer_spansplit(facts, goals)
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
             elif what == "mut_match":                          # mutable byte-list call: try congruence (`t held 0`), else unfold (`t open 0`)
@@ -2443,12 +2457,16 @@ class Prover:
                                         p_try = p_try + ["t open"]
                                         nxt_rep = parse_reply(self.ask(p_try))
                                     continue
-                                if nw not in ("below", "entail", "same", "compare", "samebyte"):
+                                if nw not in ("below", "entail", "same", "compare", "samebyte", "spansplit"):
                                     break
                                 nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
                                 ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
                                 if nw == "samebyte":
                                     p_try = self._samebyte(p_try, nf, ng)
+                                    nxt_rep = parse_reply(self.ask(p_try))
+                                    continue
+                                if nw == "spansplit":
+                                    p_try = p_try + _answer_spansplit(nf, ng)
                                     nxt_rep = parse_reply(self.ask(p_try))
                                     continue
                                 if nw in ("entail", "same"):
@@ -2493,7 +2511,7 @@ class Prover:
                                     self.depth_hit = (p_try, nxt_rep.raw)
                                 continue
                             self.spec_fuel_hit = False
-                            closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
+                            closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte") or nxt_rep.is_need("spansplit"))
                             done = self._solve_from(p_try, nxt_rep, allow_split=allow_split,
                                                     split_depth=split_depth, in_spec=not closed_spec)
                             if done is not None: return done
@@ -2770,7 +2788,9 @@ def after_both(stopped):
 
 def _minimize_proof(p, proof):
     """Trim redundant `t open` / `t next` steps without ever discarding an already-found proof."""
-    proof = list(proof)
+    # `t nosplit 0` answers the question; the verifier needs it only before a split that is for a later read. (Without the last one it is asked again.)
+    short = [x for x, after in zip(proof, [*proof[1:], "t split"]) if x != "t nosplit 0" or after.startswith("t split")]
+    proof = short if len(short) < len(proof) and p.finished(p.ask(short)) else list(proof)
     if len(proof) >= 200:
         return proof
     k = len(proof) - 1

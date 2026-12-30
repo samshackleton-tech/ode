@@ -6,7 +6,7 @@
 Demonstrates two-supplier composition on both x86-64 and AArch64:
 1. Bob compiles and proves `aead_seal` and constant-time `aead_open` against
    only the ChaCha20 (`cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq`)
-   and Poly1305 (`ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia`)
+   and Poly1305 (`bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa`)
    contract hashes, before either supplier compiles or delivers code.
 2. Supplier 1 independently proves `chacha20_block` from
    `examples/chacha20/chacha20.ode`, and Supplier 2 independently proves
@@ -45,9 +45,9 @@ CHACHA20_SOURCE = ROOT / "examples" / "chacha20" / "chacha20.ode"
 POLY1305_SOURCE = ROOT / "examples" / "poly1305" / "poly1305.ode"
 
 CHACHA20_ID = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
-POLY1305_ID = "ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia"
-SEAL_ID = "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala"
-OPEN_ID = "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a"
+POLY1305_ID = "bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa"
+SEAL_ID = "3kra455ba6snzx5yafkhpv5evocgsugu2qukpgn5y7eueoa7fuia"
+OPEN_ID = "enfiwciikgirancnoaalnic2ysnvkwh2qnknigcv6zftgvxe6b7a"
 
 # Official RFC 8439 Section 2.8.2 AEAD_CHACHA20_POLY1305 test vector.
 RFC8439_KEY = bytes.fromhex(

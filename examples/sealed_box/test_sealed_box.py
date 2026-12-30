@@ -44,15 +44,15 @@ for d in (ROOT / "lang", ROOT / "proof-core"):
 import ode_audit
 import ode_link
 
-SEAL_CID = "jmq6eimfxlk5lrjygz4l4wosq4ynmhwrg7cbkbpt5nf27vmkutqa"
-OPEN_CID = "i3wpg65o6u4lpvl6c5b4i4obq6xaosprwzlv7u7ptj6zdwllpz5q"
+SEAL_CID = "wuaim7a4fq4mxdax72kt5daiz5f57gbazu7ji6bjrp7prtfu3tza"
+OPEN_CID = "h2dezoh4udicsq2hwxufcsn3bxpip24etxm73bqqneg6oingj36a"
 X25519_CID = "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq"
 
 ACC_FILES = (
     "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq.acc",
     "4n7akyaiwonzop2flnlcapz3nwqvrzq6l66bqxmph56dxfwn2eeq.acc",
-    "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala.acc",
-    "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a.acc",
+    "3kra455ba6snzx5yafkhpv5evocgsugu2qukpgn5y7eueoa7fuia.acc",
+    "enfiwciikgirancnoaalnic2ysnvkwh2qnknigcv6zftgvxe6b7a.acc",
 )
 
 

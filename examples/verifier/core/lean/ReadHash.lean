@@ -119,7 +119,7 @@ theorem byte_lt (w k : Nat) : b3_byte_of_u32 w k < 256 := by
   all_goals exact Nat.mod_lt _ (by decide)
 /-- Bytes that are made of words. -/
 theorem rd_words {n : Nat} {f w : Nat → Nat} (hf : ∀ j, f j = b3_byte_of_u32 (w (j / 4)) (j % 4)) {i : Nat} (hi : i < n) (hw : w i < 4294967296) : elf.rd_u32 ((List.range (4 * n)).map f) (4 * i) = w i := by
-  unfold elf.rd_u32 elf.rd_u16
+  simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
   rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), hf, hf, hf, hf]
   rw [show 4 * i / 4 = i by omega, show (4 * i + 1) / 4 = i by omega, show (4 * i + 2) / 4 = i by omega, show (4 * i + 2 + 1) / 4 = i by omega, show 4 * i % 4 = 0 by omega, show (4 * i + 1) % 4 = 1 by omega, show (4 * i + 2) % 4 = 2 by omega,
     show (4 * i + 2 + 1) % 4 = 3 by omega]
@@ -171,7 +171,7 @@ theorem next_same (M : AsWords ms m 16) : AsWords (b3_perm_bytes ms) (next m) 16
       unfold next
       rw [getElem!_pos _ i (by rw [Array.size_map]; exact h), Array.getElem_map, ← to.1, getElem!_pos Ode.Blake3.order i h]
     rw [e, ← M.words _ lt]
-    unfold b3_perm_bytes elf.rd_u32 elf.rd_u16
+    simp only [b3_perm_bytes, elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
     rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega)]
     unfold b3_perm_byte
     rw [show 4 * i / 4 = i by omega, show (4 * i + 1) / 4 = i by omega, show (4 * i + 2) / 4 = i by omega, show (4 * i + 2 + 1) / 4 = i by omega, show 4 * i % 4 = 0 by omega, show (4 * i + 1) % 4 = 1 by omega, show (4 * i + 2) % 4 = 2 by omega,
@@ -260,7 +260,7 @@ theorem out_same {cs : List Nat} {n : Node} (root : Bool) (C : AsWords cs n.cv 8
   refine ⟨by simp, fun j => ?_, fun i hi => ?_⟩
   · unfold b3_xor_out_bytes; exact get_lt (fun j => Nat.mod_lt _ (by decide)) j
   · rw [getElem!_pos _ i (by simpa using hi), Array.getElem_map, Array.getElem_range, UInt32.toNat_xor, ← R.words i (by omega), ← R.words (i + 8) (by omega)]
-    unfold b3_xor_out_bytes elf.rd_u32 elf.rd_u16
+    simp only [b3_xor_out_bytes, elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
     rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), xor_word (R.bytes _) (R.bytes _) (R.bytes _) (R.bytes _) (R.bytes _) (R.bytes _) (R.bytes _) (R.bytes _)]
     unfold b3_xor_out_byte
     have top : ∀ x y : Nat, x < 256 → y < 256 → (x ^^^ y) % 256 = x ^^^ y := fun x y hx hy => Nat.mod_eq_of_lt (Nat.xor_lt_two_pow (n := 8) hx hy)
@@ -302,7 +302,7 @@ theorem block_same {l : List Nat} {at' s n k : Nat} {b : ByteArray} (T : Text l 
     have g : ∀ j, j < 64 → (b3_block64 l at' n).getD j 0 = (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat ∧ (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat < 256 := fun j hj => by
       unfold b3_block64; rw [get_map _ _ hj, ← (B j hj).1]; exact ⟨rfl, (B j hj).2⟩
     rw [four_bytes (g _ (by omega)).2 (g _ (by omega)).2 (g _ (by omega)).2 (g _ (by omega)).2]
-    unfold elf.rd_u32 elf.rd_u16
+    simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
     rw [(g (4 * i) (by omega)).1, (g (4 * i + 1) (by omega)).1, (g (4 * i + 2) (by omega)).1, (g (4 * i + 2 + 1) (by omega)).1]
 
 /-- Block k of a chunk, and what has come of those before it. -/
@@ -361,13 +361,13 @@ theorem iv_same : AsWords b3_iv_bytes iv 8 := by
 theorem cat_same {x y : List Nat} {a b : Array UInt32} (A : AsWords x a 8) (B : AsWords y b 8) : AsWords (b3_cat64_bytes x y) (a ++ b) 16 := by
   refine ⟨by rw [Array.size_append, A.size, B.size], fun j => ?_, fun i hi => ?_⟩
   · unfold b3_cat64_bytes; exact get_lt (fun j => by unfold b3_cat64_byte; split; exact A.bytes _; exact B.bytes _) j
-  · unfold b3_cat64_bytes elf.rd_u32 elf.rd_u16
+  · simp only [b3_cat64_bytes, elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
     rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega)]
     unfold b3_cat64_byte
     by_cases c : i < 8
-    · rw [at_left _ _ (by rw [A.size]; exact c), ← A.words i c, ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega)]; rfl
+    · rw [at_left _ _ (by rw [A.size]; exact c), ← A.words i c, ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega)]; simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
     · rw [at_right _ _ (by rw [A.size]; omega), A.size, ← B.words (i - 8) (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
-        show 4 * i - 32 = 4 * (i - 8) by omega, show 4 * i + 1 - 32 = 4 * (i - 8) + 1 by omega, show 4 * i + 2 - 32 = 4 * (i - 8) + 2 by omega, show 4 * i + 2 + 1 - 32 = 4 * (i - 8) + 2 + 1 by omega]; rfl
+        show 4 * i - 32 = 4 * (i - 8) by omega, show 4 * i + 1 - 32 = 4 * (i - 8) + 1 by omega, show 4 * i + 2 - 32 = 4 * (i - 8) + 2 by omega, show 4 * i + 2 + 1 - 32 = 4 * (i - 8) + 2 + 1 by omega]; simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2]
 
 /-- How many chunks go to the left. -/
 theorem split_is {len : Nat} (h : 1024 < len) (h' : len ≤ 1048576) : b3_split_chunks len = 2 ^ Nat.log2 ((len - 1) / 1024) := by
@@ -468,7 +468,7 @@ theorem hash_is {l : List Nat} {b : ByteArray} (S : AsWords l ((tree b 0 b.size 
       rw [List.range_succ, List.foldl_append, ih (by omega)]
       have w := S.words k (by omega)
       have h0 := S.bytes (4 * k); have h1 := S.bytes (4 * k + 1); have h2 := S.bytes (4 * k + 2); have h3 := S.bytes (4 * k + 2 + 1)
-      unfold elf.rd_u32 elf.rd_u16 at w
+      simp only [elf.rd_u32, InLean.readLE_4, InLean.readLE_2] at w
       rw [show 4 * (k + 1) = 4 * k + 2 + 1 + 1 by omega]
       show (((big (l.getD · 0) (4 * k) * 256 + (a[k]!).toNat % 256) * 256 + (a[k]!).toNat / 256 % 256) * 256 + (a[k]!).toNat / 65536 % 256) * 256 + (a[k]!).toNat / 16777216 =
         (((big (l.getD · 0) (4 * k) * 256 + l.getD (4 * k) 0) * 256 + l.getD (4 * k + 1) 0) * 256 + l.getD (4 * k + 2) 0) * 256 + l.getD (4 * k + 2 + 1) 0

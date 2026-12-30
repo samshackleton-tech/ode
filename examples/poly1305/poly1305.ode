@@ -6,7 +6,7 @@
 // trace).
 
 spec fn le32(b: []u8, o: nat) -> u64 {
-    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+    b.u32(o)
 }
 
 spec fn clamp_r(key: [32]u8) -> [5]u64 {

@@ -114,8 +114,11 @@ class Sound(unittest.TestCase):
                     if name.endswith(".lean"):
                         with open(os.path.join(at, name)) as f: text = re.sub(r"/-.*?-/|--[^\n]*", "", f.read(), flags=re.S)
                         words.update(re.findall(r"[^\W\d][\w'?!]*", text))
-                        if at == HERE: given.update(n.split(".")[-1] for n in re.findall(r"^(?:private |protected )?(?:theorem|def|abbrev) ([\w'?!.]+)", text, re.M))
-        self.assertEqual({n for n in given if words[n] == 1} - for_readers, set())
+                        if at == HERE:
+                            for whole, n in re.findall(r"^((?:private |protected )?(?:theorem|def|abbrev) ([\w'?!.]+).*?)(?=^\S|\Z)", text, re.M | re.S):
+                                given.add(n := n.split(".")[-1])
+                                words[n] -= len(re.findall(rf"(?<![\w'?!]){re.escape(n)}(?![\w'?!])", whole))        # (where it uses itself)
+        self.assertEqual({n for n in given if words[n] == 0} - for_readers, set())
 
     def test_what_a_verdict_on_a_file_means(self):
         """`accord-verify-lean ID FILE [CONTRACT ...]`: what is concluded is about the bytes of the file, and about the contract in it with the

@@ -2,9 +2,8 @@
 // 1 MiB Merkle-tree BLAKE3-256 hashing of the `.accord` slice described by a 24-byte
 // `elf_gate` descriptor header `(ok, accord_off, accord_sz)`.
 //
-// Uses `rd32_le` (matching `Core.lean:isLeReadDef`) over `le_bytes(4, ...)` 32-byte
-// and 64-byte buffers so every word boundary composes in O(1) without byte splitting,
-// byte reassembly, `weval`, `bytes_of`, or `number.le`.
+// Its buffers of 32 and 64 bytes are `le_bytes(4, ...)`, and `rd32_le` reads one word
+// of them: the word that was put there, with no step through its bytes.
 
 spec fn add32(a: nat, b: nat) -> nat { (a + b) % 4294967296 }
 spec fn rotr16(x: nat) -> nat { (x / 65536) + (x % 65536) * 65536 }
@@ -13,11 +12,11 @@ spec fn rotr8(x: nat) -> nat { (x / 256) + (x % 256) * 16777216 }
 spec fn rotr7(x: nat) -> nat { (x / 128) + (x % 128) * 33554432 }
 
 spec fn rd32_le(b: []u8, o: nat) -> nat {
-    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+    b.u32(o)
 }
 
 spec fn rd64_24(b: [24]u8, o: nat) -> nat {
-    rd32_le(b, o) + 4294967296 * rd32_le(b, o + 4)
+    b.u64(o)
 }
 
 spec fn iv_w(i: nat) -> nat {

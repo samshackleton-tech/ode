@@ -9,7 +9,7 @@ use num_traits::{One, Signed, Zero};
 
 use crate::arith::{parse_int, Int, RefuteStep, Row};
 use crate::assumed::Assumed;
-use crate::exec_read::OWN_BUILTINS;
+use crate::expr::is_native;
 use crate::table::vec_reg_index;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -717,7 +717,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                 if defs.contains_key(&name) {
                     return Err(format!("duplicate definition `{name}`: {line}"));
                 }
-                if OWN_BUILTINS.contains(&name.as_str()) {
+                if is_native(&name) {
                     return Err(format!("`{name}` has a meaning already: {line}"));
                 }
                 if params.iter().collect::<HashSet<_>>().len() != params.len() {

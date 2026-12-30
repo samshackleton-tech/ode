@@ -2,15 +2,15 @@
 // over the `.accord` slice located by `elf_gate`.
 
 spec fn b3_rd_u16(b: []u8, off: nat) -> nat {
-    b[off] + 256 * b[off + 1]
+    b.u16(off)
 }
 
 spec fn b3_rd_u32(b: []u8, off: nat) -> nat {
-    b3_rd_u16(b, off) + 65536 * b3_rd_u16(b, off + 2)
+    b.u32(off)
 }
 
 spec fn b3_rd_u64(b: []u8, off: nat) -> nat {
-    b3_rd_u32(b, off) + 4294967296 * b3_rd_u32(b, off + 4)
+    b.u64(off)
 }
 
 spec fn b3_byte_of_u32(w: nat, j: nat) -> u8 {

@@ -8,7 +8,7 @@ use num_traits::{Signed, ToPrimitive, Zero};
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
 use crate::expr::{
     as_num_with, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, same_at, split_terms, DEEP, LIST, NO_NUMBER,
+    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, read_array, same_at, split_terms, DEEP, LIST, NO_NUMBER,
 };
 use crate::lists::{each_of, in_order, is_each, Each, BYTES};
 use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
@@ -34,6 +34,8 @@ pub enum Owed {
     Part(Row, Row),
     /// This element stands at its place.
     Element(Row),
+    /// So do so many from this one on, the list being the bytes of this array: they are one number.
+    Run(SpecVal, Row, usize),
     /// This element of another list is the list's.
     Alike(Rc<Each>, Row),
     /// This use of a definition is this number, in a state of its own, of which nothing is kept.
@@ -80,7 +82,8 @@ impl Listed {
     }
 
     /// What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or
-    /// it was written as numbers or words, and its elements are shown one by one; or it says another list, which is compared at one
+    /// it was written as numbers or words, and its elements are shown one by one, but those of an array that were written as one number
+    /// together, as one read of the array; or it says another list, which is compared at one
     /// element that stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). An
     /// element that reaches beyond is shown by itself.
     fn stretch(&self, ctx: &FnCtx<'_>, st: &SymState, t: &Stretch<'_>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
@@ -111,6 +114,9 @@ impl Listed {
         let Some((theirs, _)) = lists.into_iter().find(alike) else {
             // they are not such that element `j` is compared with element `j`, for any `j`
             let n = inside.ok_or_else(unknown)?.to_i64().ok_or_else(unknown)?;
+            if let (Some(v), Some(_), 2 | 4 | 8) = (self.each.array(), p.num(), n) {
+                return Ok(std::iter::once(Owed::Run(v.clone(), first, n as usize)).chain(last).collect());
+            }
             return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
         };
         theirs.env.iter().try_for_each(|(_, v)| match v {
@@ -155,6 +161,12 @@ impl Listed {
                     }
                     _ => return Err(NO_NUMBER.to_string()),
                 }
+                Ok(Vec::new())
+            }
+            Owed::Run(v, j, size) => {
+                let n = load_at(ctx, st, self.area, &r_add(&r_const(self.start.clone()), &j), size, stream)?;
+                let x = read_array(ctx, st, &v, &j, size, stream)?;
+                entail_eq(&st.facts, &x, &n, stream)?;
                 Ok(Vec::new())
             }
             Owed::Alike(theirs, j) => same_element(ctx, &theirs, &self.each, &j, st.clone(), stream),

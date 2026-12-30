@@ -319,6 +319,44 @@ theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : 
   | none => rw [e] at h; cases h
   | some k => rw [e] at h; cases h; rw [ofIntsLE_ w l e]; rfl
 
+/-- The number that the `w` numbers of `l` from place `o` on make, the lowest first. -/
+def readLE (l : List Nat) : Nat → Nat → Nat
+  | 0, _ => 0
+  | w + 1, o => l.getD o 0 + 256 * readLE l w (o + 1)
+theorem readLE_2 (l : List Nat) (o : Nat) : readLE l 2 o = l.getD o 0 + 256 * l.getD (o + 1) 0 := rfl
+theorem readLE_4 (l : List Nat) (o : Nat) : readLE l 4 o = readLE l 2 o + 65536 * readLE l 2 (o + 2) := by simp only [readLE, Nat.add_assoc, Nat.reduceAdd]; omega
+theorem readLE_8 (l : List Nat) (o : Nat) : readLE l 8 o = readLE l 4 o + 4294967296 * readLE l 4 (o + 4) := by simp only [readLE, Nat.add_assoc, Nat.reduceAdd]; omega
+theorem digits_ {l : List Nat} : ∀ {w o : Nat} {v : Int}, digits (l.map nat) w o = some v → v = readLE l w o
+  | 0, _, _, h => by cases h; rfl
+  | w + 1, o, v, h => by
+    simp only [digits, List.getElem?_map] at h
+    cases e : l[o]? with
+    | none => rw [e] at h; cases h
+    | some x =>
+      cases m : digits (l.map nat) w (o + 1) with
+      | none => rw [e, m] at h; cases h
+      | some y =>
+        rw [e, m] at h; cases h
+        rw [digits_ m, readLE, List.getD_eq_getElem?_getD, e]
+        rfl
+/-! A proof opens it by the three theorems above. (Left to itself, `whnf` goes through it again and again: it did not end on the word of a table.) -/
+attribute [irreducible] readLE
+theorem view_ {f : String} {l : List Nat} (ha : Is defs n env a (vals nat l)) (hb : Is defs n env b (nat x)) (len : (f == "len") = false) (ho : own.contains f = true) :
+    Is defs n env (.call f (.cons a (.cons b .nil))) (nat (readLE l (viewWidth f) x)) := own_ len ho (cons_ ha (cons_ hb nil_)) fun v h => by
+  change (if viewWidth f = 0 ∨ (x : Int) < 0 then none else (digits (l.map nat) (viewWidth f) (x : Int).toNat).map .int) = some v at h
+  split at h
+  · cases h
+  · rw [Int.toNat_natCast] at h
+    obtain ⟨y, e, rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [digits_ e]; rfl
+section
+variable {l : List Nat} (ha : Is defs n env a (vals nat l)) (hb : Is defs n env b (nat x))
+include ha hb
+theorem u16_ : Is defs n env (.call ".u16" (.cons a (.cons b .nil))) (nat (readLE l 2 x)) := view_ ha hb rfl rfl
+theorem u32_ : Is defs n env (.call ".u32" (.cons a (.cons b .nil))) (nat (readLE l 4 x)) := view_ ha hb rfl rfl
+theorem u64_ : Is defs n env (.call ".u64" (.cons a (.cons b .nil))) (nat (readLE l 8 x)) := view_ ha hb rfl rfl
+end
+
 /-! ## Uses of definitions -/
 
 theorem call_ {f : String} {g : Def} {ws : List Val} (hf : native f = false) (found : findDef defs f = some g) (ha : Are defs n env a ws) (hb : ∀ m, m < n → Is defs m (g.params.zip ws) g.body w) : Is defs n env (.call f a) w := .of fun k hk v hv => by

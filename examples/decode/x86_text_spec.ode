@@ -17,15 +17,15 @@
 use dec = "d7mbjgu2ewoy52xashpormpoeri3vq4i5y7bbxi7hue3bu3lvevq"  // x86_decode_spec.ode
 
 spec fn rd_u16(b: []u8, off: nat) -> nat {
-    b[off] + 256 * b[off + 1]
+    b.u16(off)
 }
 
 spec fn rd_u32(b: []u8, off: nat) -> nat {
-    rd_u16(b, off) + 65536 * rd_u16(b, off + 2)
+    b.u32(off)
 }
 
 spec fn rd_u64(b: []u8, off: nat) -> nat {
-    rd_u32(b, off) + 4294967296 * rd_u32(b, off + 4)
+    b.u64(off)
 }
 
 spec fn cstr_end(b: []u8, pos: nat, lim: nat) -> nat

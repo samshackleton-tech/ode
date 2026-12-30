@@ -1,10 +1,10 @@
 // Reads what a function's contract says (`needs=none`, O(1) stack): the code of `fn_contract_spec.ode`, function by function.
 
-use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use tk = "u7h44tqsofwwm2lvptjayz36fuqlyfsifatcmwbhxd5dcjq4dn5a"  // fn_tokens_spec.ode
-use ti = "7zrqs2j2wuvt6iyfikt74ntoyktewj62p76ku2rfh5mtp6gj776a"  // fn_tokens.ode
-use fc = "x6gmmwziqghllk4qdjtprp7dh3ldyodifg5sltozzfohzdir2hna"  // fn_contract_spec.ode
+use w = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
+use wi = "lbitvpkhckez5mrvse3t6ufu4oubdofggiyl6uaqhngafwdjp56a"  // words.ode
+use tk = "i2z25d2l25up3lvsjpfky3yeezito3ahgz6elihs4tlifcgxjpva"  // fn_tokens_spec.ode
+use ti = "74wqq4kefljnagamstagkcdfqlgamqcyghf4cppgqyxyixylpesa"  // fn_tokens.ode
+use fc = "js4mewmzsxtqmwllska2ktoqpena4cggqdegdttcaxp7zraxqqxa"  // fn_contract_spec.ode
 
 fn bad_fn(mut c: [8192]vartime u8)
     ensures c == fc.bad(old(c))

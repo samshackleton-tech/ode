@@ -9,7 +9,7 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
+    cut_span, entail, is_native, is_word32_row, quot_rem, r_row_upper, read_buf_span, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
 use crate::memory::{area_of, load_number, number, quiet_at, readable, Area};
@@ -66,6 +66,11 @@ pub fn find_in_runs(addr: &Row, runs: &[(String, usize, usize)]) -> Option<(usiz
 pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
     if let Some(WordNode::Atom(r)) = st.tab.arr.get(tid).cloned() {
         if is_word32_row(st, &r) {
+            let hi = r_sub(&r_const_u64(W32_U64 - 1), &r);
+            if !(st.facts.plain(&r) && st.facts.plain(&hi)) {
+                st.facts.push(hi);
+                st.facts.push(r.clone());
+            }
             return r;
         }
     }
@@ -186,27 +191,15 @@ pub fn sym_load_words(
     }
 }
 
-/// The number of `size` bytes from `o` on of a run of bytes given to read, the lowest first: each is shown to be within the run. (`Core.readBytes`)
+/// The number of `size` bytes from `o` on of a run of bytes given to read, little-endian: one width-`size` span. (`Core.readSpan`)
 pub fn read_run(ctx: &FnCtx<'_>, st: &mut SymState, run: &str, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let mut sum = r_const_i64(0);
-    for k in 0..size {
-        let i = r_add(o, &r_const_u64(k as u64));
-        entail(&st.facts, &i, stream)?;
-        entail(&st.facts, &r_sub(&r_sub(&ctx.buf_len[run], &i), &r_const_i64(1)), stream)?;
-        let b = get_byte(run, &i, st, Some(stream))?;
-        sum = r_add(&sum, &r_scale(&pow2(8 * k as u32), &b));
-    }
-    Ok(sum)
+    read_buf_span(ctx, st, run, o, size, stream)
 }
 
 /// The low half of a number turned right: a new unknown, which is a word.
 pub fn turned(st: &mut SymState, x: Row, n: u32) -> Row {
     st.made.insert(st.nvars, Made::Rotr(x, n));
     st.fresh_var(0, W32_U64 - 1)
-}
-
-pub(crate) fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
-    split_terms(x, &Int::from(m))
 }
 
 /// Four bytes at a place where words are known, as a number.
@@ -277,10 +270,7 @@ pub fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool
                 });
                 return eb_ok && each_ok;
             }
-            if matches!(
-                fn_nm,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes"
-            ) {
+            if is_native(fn_nm) {
                 return false;
             }
             let Some(def) = ctx.defs.get(fn_nm) else {
@@ -971,7 +961,8 @@ fn sym_and_fields(ctx: Option<&FnCtx<'_>>, st: &mut SymState, mut val_x: Row, or
         // A split at a byte boundary can recover individual input bytes.
         // When there is no exact split, select the field in the whole row.
         if high != 0 {
-            if let Some((q, r)) = sym_split(&st.facts, &val_x, &pow2(k + w), &st.word32_vars) {
+            let split = sym_split(&st.facts, &val_x, &pow2(k + w), &st.word32_vars);
+            if let Some((q, r)) = split.or_else(|| cut_span(&val_x, &pow2(k + w), st)) {
                 let term = sym_and_field(None, st, &r, k, w);
                 answer = r_add(&answer, &r_scale(&pow2(offset), &term));
                 rest = high >> (k + w);
@@ -989,17 +980,21 @@ fn sym_and_fields(ctx: Option<&FnCtx<'_>>, st: &mut SymState, mut val_x: Row, or
 }
 
 // Strip multiples of the modulus, or multiples of the scaled modulus
-// before a known division. A nonnegative residual bounds the low bits.
-fn low_ceiling(st: &SymState, x: &Row, modulus: &Int) -> Row {
-    let (_, rest) = st.div_cache.iter().find_map(|((a, d), (q, r))| {
+// before a known division, a loaded word byte by byte. A nonnegative
+// residual bounds the low bits.
+fn low_ceiling(st: &mut SymState, x: &Row, modulus: &Int) -> Row {
+    let (a, c, d) = st.div_cache.iter().find_map(|((a, d), (q, r))| {
         if !d.is_positive() || !x.c.is_zero() || x.v.len() != 1 { return None; }
-        if q == x { return Some(split_terms(a, &(d * modulus))); }
+        if q == x { return Some((a.clone(), Int::one(), d.clone())); }
         let (idx, c) = &x.v[0];
         if r_var_idx(r) == Some(*idx) && rem_floor_pos(&(c * d), modulus).is_zero() {
-            return Some(split_terms(&r_scale(c, a), modulus));
+            return Some((a.clone(), c.clone(), Int::one()));
         }
         None
-    }).unwrap_or_else(|| split_terms(x, modulus));
+    }).unwrap_or_else(|| (x.clone(), Int::one(), Int::one()));
+    let byte = pow2(8);
+    let a = cut_span(&a, &byte, st).map_or(a, |(q, r)| r_add(&r, &r_scale(&byte, &q)));
+    let (_, rest) = split_terms(&r_scale(&c, &a), &(d * modulus));
     if r_row_upper(&st.facts, &rest, &st.word32_vars).is_some() { rest } else { x.clone() }
 }
 

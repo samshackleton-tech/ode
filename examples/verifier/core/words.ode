@@ -1,6 +1,6 @@
 // The code of `words_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use ws = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use ws = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
 
 fn clear_fn(out t: [8192]vartime u8)
     ensures t == ws.clear()

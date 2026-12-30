@@ -8,7 +8,7 @@
 // `elf_gate -> b3_hdr -> b32_verdict` directly with identical cross-ISA `.accord` on
 // both x86-64 and AArch64.
 
-use sp = "q7p52imtaream22bxx2z6i3qcyiusrnaqldryzwqsa3n43wkns5a"  // b3_hdr_spec.ode
+use sp = "7fomo5v324f5u6ereasoderrzs5qdy7rohw5j243xjdw3ipnbcya"  // b3_hdr_spec.ode
 
 fn load32_24(b: [24]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
     requires o + 4 <= 24

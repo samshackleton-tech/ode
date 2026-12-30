@@ -10,8 +10,8 @@ message and key bytes; only the message length may show in the trace
 
 Both x86-64 and AArch64 targets satisfy the same canonical contract:
 
-- Contract ID: `ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia`
-- Exported C-ABI symbol: `accord_ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia`
+- Contract ID: `bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa`
+- Exported C-ABI symbol: `accord_bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa`
 - Trace policy: `reveal msg.len` (no branch or memory index depends on key or message bytes)
 - Stack bound: `384` bytes; processor extensions needed: none
 

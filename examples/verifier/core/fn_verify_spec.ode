@@ -21,14 +21,14 @@
 // contract give the first, before she has written anything. Her object, alone, gives the second. After both, his
 // function linked with hers keeps his contract.
 
-use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
-use ac = "qtcusfj7ld5lzg2ivpxtwsplr56rzannunohgz43gsqymlezxq5a"  // acc_cid_gate_spec.ode
-use ob = "3a752nlawhk3eowi6veok55nhdtajcthwj2kugwo4ajhjyyc5oba"  // fn_object_spec.ode
-use fc = "x6gmmwziqghllk4qdjtprp7dh3ldyodifg5sltozzfohzdir2hna"  // fn_contract_spec.ode
-use fp = "tras7z2ccen4i76fjjm4srl5kn447vgs5cip4rak64rtdirnriaq"  // fn_proof_spec.ode
-use pg = "nyxqnkdie53bsaqibieuouwshjfaxxd5ed47tof3fafbdd5cco7a"  // fn_prog_spec.ode
-use cv = "ag5idl2hooadjdfuuc6z4ieb4ma5vkxbngfgkbqyisndyd5z33dq"  // cfg_verify_spec.ode
+use w = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
+use es = "ezulyqmfza327ndl3vcllncwkyva6x7ra6ytt4ttewdb7hvqu4da"  // examples/gate/elf_spec.ode
+use ac = "4orxwgryv63mfqnefq77jnvltwaoeqdya27zqu3j3xhcd4x4uc5a"  // acc_cid_gate_spec.ode
+use ob = "tcipegmzxbdiaqb7s5gi4koxz4glf64lk54phqsdaookes2k467a"  // fn_object_spec.ode
+use fc = "js4mewmzsxtqmwllska2ktoqpena4cggqdegdttcaxp7zraxqqxa"  // fn_contract_spec.ode
+use fp = "to5oaq3mzrfn536f5r4cnad7sfknhe7irwf5senscmvhyrivdpsa"  // fn_proof_spec.ode
+use pg = "2uzxxhbms2u3skbkemkpjux7bhxndyotfx2f7ap3moe3bxxc7pfq"  // fn_prog_spec.ode
+use cv = "27j3k7d4ddxel46etd4rojdp6jhfij5ya26vk727zc6ohcfsetfa"  // cfg_verify_spec.ode
 
 // --- The code, as operations, followed on every path ---
 

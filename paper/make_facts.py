@@ -59,7 +59,7 @@ def accord_contracts():
     """The contracts of the Accord report: {name: ID, canonical text and its length in bytes}. Those in examples/accord are as their author wrote them."""
     import ode_canon
     said = {p.stem: ode_canon.canonicalize_file(str(p)) for p in sorted((HERE / "examples" / "accord").glob("*.acc"))}
-    others = {"sha256": "hmac_sha256/y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q", "poly1305": "aead_chacha20_poly1305/ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia",
+    others = {"sha256": "hmac_sha256/y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q", "poly1305": "aead_chacha20_poly1305/bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa",
               "b3stdin_x86_64": "b3stdin/carol_b3stdin_x86_64", "b3stdin_arm64": "b3stdin/carol_b3stdin_arm64"}
     said |= {name: ode_canon.canonicalize_file(str(ROOT / "examples" / f"{path}.acc")) for name, path in others.items()}
     return {name: {"id": c["contract_id"], "text": c["canonical"], "bytes": len(c["canonical"].encode())} for name, c in said.items()}

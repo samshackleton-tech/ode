@@ -1,10 +1,10 @@
 // Reads what the proof says (`needs=none`, O(1) stack): the code of `fn_proof_spec.ode`, function by function.
 
-use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use ti = "7zrqs2j2wuvt6iyfikt74ntoyktewj62p76ku2rfh5mtp6gj776a"  // fn_tokens.ode
-use fi = "isck7dm5m7rvhisvyebubkrb6oriuy4ko5xupc33zicnmo6qcpha"  // fn_contract.ode
-use pe = "tras7z2ccen4i76fjjm4srl5kn447vgs5cip4rak64rtdirnriaq"  // fn_proof_spec.ode
+use w = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
+use wi = "lbitvpkhckez5mrvse3t6ufu4oubdofggiyl6uaqhngafwdjp56a"  // words.ode
+use ti = "74wqq4kefljnagamstagkcdfqlgamqcyghf4cppgqyxyixylpesa"  // fn_tokens.ode
+use fi = "kefe3excrf6z6sfj3sgbzpkvqver4vhtsneyggqw7qpjklupofpq"  // fn_contract.ode
+use pe = "to5oaq3mzrfn536f5r4cnad7sfknhe7irwf5senscmvhyrivdpsa"  // fn_proof_spec.ode
 
 // --- Words ---
 

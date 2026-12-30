@@ -121,29 +121,22 @@ class Terms(Types):
             return (e.callee.name if isinstance(e.callee, IdentExpr) else e.callee.field) in ("u8", "u16", "u32", "u64", "lo", "hi", "counter")
         return False
 
-    def element_of(self, x, n, i, env):
+    def element_of(self, x, n, i):
         """Element `i` of an array held as its bytes, `n` for each."""
-        return self.bytes_at(x, n, ("num", n * i[1]) if i[0] == "num" else ("bin", "*", ("num", n), i), env)
-
-    def bytes_at(self, x, n, i, env):
-        """The number that `n` bytes of `x` make, from byte `i` on, the low byte first."""
-        base = x if x[0] == "name" else ("name", self.fresh(env))
-        at = [("num", i[1] + j) if i[0] == "num" else ("bin", "+", i, ("num", j)) if j else i for j in range(n)]
-        s = ("index", base, at[0])
-        for j in range(1, n):
-            s = ("bin", "+", s, ("bin", "*", ("num", 256 ** j), ("index", base, at[j])))
-        return s if base is x else ("let", base[1], x, s)
+        return ("call", f".u{8 * n}", [x, ("num", n * i[1]) if i[0] == "num" else ("bin", "*", ("num", n), i)])
 
     def with_bytes(self, x, n, puts, env):
-        """An array held as its bytes, with some of its elements replaced: each by the bytes of the new one."""
+        """An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left
+        when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart."""
         lets, out = [], []
         for k, v in puts:
-            if v[0] not in ("num", "name"):
-                lets.append((self.fresh(env, len(lets)), v))
-                v = ("name", lets[-1][0])
             for j in range(n):
+                v = ("bin", "/", v, ("num", 256)) if j else v
+                if v[0] not in ("num", "name"):
+                    lets.append((self.fresh(env, len(lets)), v))
+                    v = ("name", lets[-1][0])
                 at = ("num", n * k[1] + j) if k[0] == "num" else ("bin", "+", ("bin", "*", ("num", n), k), ("num", j))
-                out.append((at, ("bin", "%", ("bin", "/", v, ("num", 256 ** j)), ("num", 256))))
+                out.append((at, ("bin", "%", v, ("num", 256))))
         x = ("with", x, out)
         for nm, v in reversed(lets):
             x = ("let", nm, v, x)
@@ -218,7 +211,7 @@ class Terms(Types):
             x = self.lower(e.base, env)
             idx = self.lower(e.idx, env)
             pw = _pack_width(self.type_of(e.base, env))
-            return self.element_of(x, pw, idx, env) if pw else self.adapt_arr(want, t, ("index", x, idx))
+            return self.element_of(x, pw, idx) if pw else self.adapt_arr(want, t, ("index", x, idx))
         if isinstance(e, SliceExpr):
             u = self.type_of(e.base, env)
             x = self.lower(e.base, env)
@@ -302,7 +295,7 @@ class Terms(Types):
             untyped = isinstance(whole, IdentExpr) and whole.name not in env and whole.name not in self.consts     # (a name in a proof)
             if not untyped and (not isinstance(u := self.type_of(a, env), tuple) or u[1] != 8):
                 raise AccErr(f"`{format_expr(e)}` reads an array of bytes, and `{format_expr(a)}` is none")
-            return self.bytes_at(self.lower(a, env), INT_BYTES[e.callee.field], self.lower(e.args[0], env), env)
+            return ("call", "." + e.callee.field, [self.lower(a, env), self.lower(e.args[0], env)])
         if not isinstance(e.callee, IdentExpr):
             raise AccErr(f"unsupported call target `{e.callee}` in spec expression")
         nm, args = e.callee.name, e.args

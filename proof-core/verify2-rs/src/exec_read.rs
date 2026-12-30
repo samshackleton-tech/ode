@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use num_bigint::BigUint;
 use num_traits::{Num, ToPrimitive};
 
+use crate::expr::{is_native, view_width};
 use crate::parser::{DefDecl, SExpr};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -832,62 +833,35 @@ fn fresh(sc: &Scope, k: usize) -> String {
     nm
 }
 
-/// Read an `n`-byte little-endian element at index `i` from a byte-packed array expression `x`.
 /// Element `i` of an array held as its bytes, `n` for each.
-fn element_of(sc: &Scope, x: SExpr, n: u64, i: SExpr) -> SExpr {
+fn element_of(x: SExpr, n: u64, i: SExpr) -> SExpr {
     let at = match number_of(&i) {
         Some(k) => s_num_big(&(k * n)),
         None => s_bin("*", s_num(n), i),
     };
-    bytes_at(sc, x, n, at)
+    s_call(&format!(".u{}", 8 * n), vec![x, at])
 }
 
-/// `a.u16(i)`, `a.u32(i)`, `a.u64(i)`: how many bytes each reads.
-pub(crate) fn view_of(f: &str) -> Option<u64> {
-    match f {
-        ".u16" => Some(2),
-        ".u32" => Some(4),
-        ".u64" => Some(8),
-        _ => None,
-    }
-}
-
-/// The number that `n` bytes of `x` make, from byte `i` on, the low byte first.
-fn bytes_at(sc: &Scope, x: SExpr, n: u64, i: SExpr) -> SExpr {
-    let named = parts(&x, "name").is_some();
-    let nm = fresh(sc, 0);
-    let base = if named { x.clone() } else { s_name(&nm) };
-    let place = |j: u64| match number_of(&i) {
-        Some(k) => s_num_big(&(k + j)),
-        None if j == 0 => i.clone(),
-        None => s_bin("+", i.clone(), s_num(j)),
-    };
-    let byte = |j: u64| slist(vec![atom("index"), base.clone(), place(j)]);
-    let mut sum = byte(0);
-    for j in 1..n {
-        sum = s_bin("+", sum, s_bin("*", s_num_big(&two_to(8 * j as u32)), byte(j)));
-    }
-    if named { sum } else { slist(vec![atom("let"), atom(&nm), x, sum]) }
-}
-
-/// Update elements of a byte-packed array (`n` bytes per element) in place via `with`.
+/// An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is
+/// left when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. (`ExecRead.withBytes`)
 fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr {
     let mut lets: Vec<(String, SExpr)> = Vec::new();
     let mut out = vec![x];
-    for (k, v) in puts {
-        let v = if parts(&v, "num").is_some() || parts(&v, "name").is_some() {
-            v
-        } else {
-            let nm = fresh(sc, lets.len());
-            lets.push((nm.clone(), v));
-            s_name(&nm)
-        };
+    for (k, mut v) in puts {
         for j in 0..n {
+            if j > 0 {
+                v = s_bin("/", v, s_num(256));
+            }
+            if parts(&v, "num").is_none() && parts(&v, "name").is_none() {
+                let nm = fresh(sc, lets.len());
+                lets.push((nm.clone(), v));
+                v = s_name(&nm);
+            }
             out.push(match number_of(&k) {
                 Some(m) => s_num_big(&(m * n + j)),
                 None => s_bin("+", s_bin("*", s_num(n), k.clone()), s_num(j)),
             });
-            out.push(s_bin("%", s_bin("/", v.clone(), s_num_big(&two_to(8 * j as u32))), s_num(256)));
+            out.push(s_bin("%", v.clone(), s_num(256)));
         }
     }
     let mut x = tagged("with", out);
@@ -965,7 +939,7 @@ impl Defs {
                 ("u16", _) => Ty::Int(16),
                 ("u32", _) => Ty::Int(32),
                 ("u64", _) => Ty::Int(64),
-                (f, _) if view_of(f).is_some() => Ty::Int(8 * view_of(f).unwrap() as u32),
+                (f, _) if view_width(f).is_some() => Ty::Int(8 * view_width(f).unwrap() as u32),
                 _ => match self.types.get(f) {
                     Some((_, r)) => r.clone(),
                     None => match f.as_str() {
@@ -988,7 +962,7 @@ impl Defs {
             Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) | Ty::List(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
             Ast::Field(_, f) => f == "len",
             Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
-            Ast::Call(f, _) => view_of(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
+            Ast::Call(f, _) => view_width(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
             _ => false,
         }
     }
@@ -1045,7 +1019,7 @@ impl Defs {
                 let x = self.lower(sc, None, a)?;
                 let idx = self.lower(sc, None, i)?;
                 match self.type_of(sc, a).pack_width() {
-                    Some(pw) => Ok(element_of(sc, x, pw, idx)),
+                    Some(pw) => Ok(element_of(x, pw, idx)),
                     None => adapt_arr(want, &t, slist(vec![atom("index"), x, idx])),
                 }
             }
@@ -1185,11 +1159,8 @@ impl Defs {
                 };
                 adapt_arr(want, &Ty::bytes(), res)
             }
-            (f, [a, i]) if view_of(f).is_some() => match self.type_of(sc, a) {
-                Ty::Arr(t, _) | Ty::List(t, _) if *t == Ty::Int(8) => {
-                    let (x, at) = (self.lower(sc, None, a)?, self.lower(sc, None, i)?);
-                    Ok(bytes_at(sc, x, view_of(f).unwrap(), at))
-                }
+            (f, [a, i]) if view_width(f).is_some() => match self.type_of(sc, a) {
+                Ty::Arr(t, _) | Ty::List(t, _) if *t == Ty::Int(8) => Ok(s_call(f, vec![self.lower(sc, None, a)?, self.lower(sc, None, i)?])),
                 _ => Err(format!("exec-read: `{f}` reads an array of bytes")),
             },
             ("old" | "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
@@ -1240,7 +1211,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
                 return Err(format!("exec-read: duplicate `spec fn {}`", f.name));
             }
             let taken = ["old", "bits", "u8", "u16", "u32", "u64"];
-            if OWN_BUILTINS.contains(&f.name.as_str()) || taken.contains(&f.name.as_str()) {
+            if is_native(&f.name) || taken.contains(&f.name.as_str()) {
                 return Err(format!("exec-read: `{}` has a meaning already", f.name));
             }
             fns.push(f);
@@ -1312,17 +1283,6 @@ pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>
     ))
 }
 
-pub const OWN_BUILTINS: &[&str] = &[
-    "len",
-    "word",
-    "counter",
-    "lo",
-    "hi",
-    "words",
-    "bytes_of",
-    "le_bytes",
-];
-
 pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {
     let Some(items) = e.as_list() else {
         return true;
@@ -1336,7 +1296,7 @@ pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {
             let Some(f) = items.get(1).and_then(SExpr::as_atom) else {
                 return false;
             };
-            (OWN_BUILTINS.contains(&f) || names.contains(f))
+            (is_native(f) || names.contains(f))
                 && items[2..].iter().all(|a| closed_sexpr(names, a))
         }
         "bin" => items.len() == 4 && closed_sexpr(names, &items[2]) && closed_sexpr(names, &items[3]),

@@ -206,12 +206,11 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   zf : s.zf.bounded s.nvars
   cf : s.cf.bounded s.nvars
   facts : ∀ f ∈ s.facts, bounded s.nvars f
-  bytes : ∀ v r o, (v, r, o) ∈ s.bytes → v < s.nvars ∧ bounded s.nvars o
+  spans : ∀ v src o w, (v, src, o, w) ∈ s.spans → v < s.nvars ∧ src.bounded s.nvars ∧ bounded s.nvars o
   spec : ∀ f ∈ s.spec, f.bounded s.nvars
   words : WordsWF s
   known : ∀ k ∈ s.known, k.wf s.nvars s.terms.length
   pieces : ∀ p ∈ s.mem, p.wf s.nvars s.terms.length
-  mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → v < s.nvars ∧ mv.bounded s.nvars ∧ bounded s.nvars o
 
 /-! ## What the verifier's state says -/
 
@@ -638,6 +637,78 @@ def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .equal a b => set = decide (ev ρ a = ev ρ b)
   | .below a b => set = decide (ev ρ a < ev ρ b)
 
+/-- Little-endian `w`-byte integer read from a byte function `f` starting at offset `o`. -/
+def loadN (f : Nat → Nat) (o : Nat) : Nat → Nat
+  | 0 => 0
+  | w + 1 => f o + 256 * loadN f (o + 1) w
+
+theorem loadN_lt (f : Nat → Nat) (o : Nat) : ∀ w, (∀ j, j < w → f (o + j) < 256) → loadN f o w < 256 ^ w
+  | 0, _ => by simp [loadN]
+  | w + 1, hf => by
+    have h0 : f o < 256 := by simpa using hf 0 (Nat.zero_lt_succ w)
+    have hr := loadN_lt f (o + 1) w fun j hj => by
+      have := hf (j + 1) (Nat.succ_lt_succ hj)
+      rwa [show o + (j + 1) = o + 1 + j by omega] at this
+    simp only [loadN, Nat.pow_succ]
+    omega
+
+theorem loadN_add (f : Nat → Nat) (o : Nat) : ∀ a b,
+    loadN f o (a + b) = loadN f o a + 256 ^ a * loadN f (o + a) b
+  | 0, b => by simp [loadN]
+  | a + 1, b => by
+    have ih := loadN_add f (o + 1) a b
+    rw [show a + 1 + b = (a + b) + 1 by omega, loadN, loadN, ih,
+        show o + 1 + a = o + (a + 1) by omega, Nat.pow_succ, Nat.mul_comm (256 ^ a) 256, Nat.mul_assoc]
+    omega
+
+theorem loadN_shift (mem : Nat → Byte) (base : Nat) : ∀ n a, loadN (fun k => (mem (base + k)).val) a n = load mem (base + a) n
+  | 0, _ => rfl
+  | n + 1, a => by simp only [load, loadN, loadN_shift mem base n (a + 1), Nat.add_assoc]
+
+theorem getD_of_lt {α : Type} (l : List α) (d : α) {k : Nat} (h : k < l.length) : l.getD k d = l[k] := by
+  simp [List.getD, List.getElem?_eq_getElem h]
+
+/-- Memory that holds the bytes of a list from `o` on reads as they do. -/
+theorem load_eq_loadN_bytes {mem : Nat → Byte} {bs : List Nat} {a o : Nat} :
+    ∀ (size : Nat), o + size ≤ bs.length →
+    (∀ j, j < size → ∀ c, bs[o + j]? = some c → (mem (a + j)).val = c) →
+    load mem a size = loadN (fun k => bs.getD k 0) o size
+  | 0, _, _ => rfl
+  | n + 1, hlen, so => by
+    have h0 : o < bs.length := by omega
+    have hm0 := so 0 (Nat.zero_lt_succ n) bs[o] (by simpa using List.getElem?_eq_getElem h0)
+    rw [Nat.add_zero] at hm0
+    have hr := load_eq_loadN_bytes (mem := mem) (bs := bs) (a := a + 1) (o := o + 1) n (by omega) fun j hj c hc => by
+      have := so (j + 1) (Nat.succ_lt_succ hj) c (by rwa [show o + (j + 1) = o + 1 + j by omega])
+      rwa [show a + (j + 1) = a + 1 + j by omega] at this
+    simp only [load, loadN, hm0, hr, getD_of_lt bs 0 h0]
+
+theorem spanPow256_eq {w : Nat} (hw : validWidth w = true) : spanPow256 w = ((256 ^ w : Nat) : Int) := by
+  simp only [validWidth, Bool.or_eq_true, beq_iff_eq] at hw
+  rcases hw with ((rfl | rfl) | rfl) | rfl <;> decide
+
+/-- Backing byte function for an immutable snapshot span source (`.region`, `.inRun`, `.mutCall`). -/
+def SpanSource (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (src : SVal) (n : Nat) (f : Nat → Nat) : Prop :=
+  match src with
+  | .region r => ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ n = len.val s0 ∧
+      f = fun k => (s0.mem (s0.reg base + k)).val
+  | _ => ∃ bs, mutValLen ctx src = some n ∧ src.valid ctx s0 ρ ∧
+      semv ctx s0 ρ src = .bytes bs ∧ bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧
+      f = fun k => bs.getD k 0
+
+theorem SpanSource.byte_lt {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {src : SVal} {n : Nat} {f : Nat → Nat}
+    (hs : SpanSource ctx s0 ρ src n f) {k : Nat} (hk : k < n) : f k < 256 := by
+  cases src with
+  | region r =>
+    obtain ⟨base, len, _, _, rfl⟩ := hs
+    exact (s0.mem _).isLt
+  | _ =>
+    obtain ⟨bs, _, _, _, hlen, hlt, rfl⟩ := hs
+    have hk' : k < bs.length := by omega
+    show bs.getD k 0 < 256
+    rw [getD_of_lt bs 0 hk']
+    exact hlt _ (List.getElem_mem hk')
+
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
 structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop where
@@ -647,18 +718,15 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   zf : s.zf.holds ρ st.zf
   cf : s.cf.holds ρ st.cf
   facts : ∀ f ∈ s.facts, f.holds ρ
-  bytes : ∀ v r o, (v, r, o) ∈ s.bytes → ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧
-    0 ≤ ev ρ o ∧ ev ρ o < len.val s0 ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
+  spans : ∀ v src o w, (v, src, o, w) ∈ s.spans →
+    ∃ n f, SpanSource ctx s0 ρ src n f ∧ 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n : Int) ∧
+      validWidth w = true ∧ ρ v = (loadN f (ev ρ o).toNat w : Int)
   spec : ∀ f ∈ s.spec, f.holds ctx s0 ρ
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
   words : VecOk ctx s0 ρ s st
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
   pieces : MemOk ctx s0 ρ s.terms s.mem st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
-  mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → ∃ n bs,
-    mutValLen ctx mv = some n ∧ mv.valid ctx s0 ρ ∧
-    semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
-    0 ≤ ev ρ o ∧ ev ρ o < n ∧ ρ v = bs.getD (ev ρ o).toNat 0
 
 /-- The unknowns in use keep their values. -/
 def Agree (n : Nat) (ρ ρ' : Nat → Int) : Prop := ∀ k, k < n → ρ k = ρ' k
@@ -992,26 +1060,22 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
     have := h.facts f m
     rw [holds_iff] at this ⊢
     rw [← ev_agree (wf.facts f m) a]; exact this
-  bytes v r o m := by
-    obtain ⟨base, len, h1, h2, h3, h4⟩ := h.bytes v r o m
-    have e := ev_agree (wf.bytes v r o m).2 a
-    refine ⟨base, len, h1, ?_, ?_, ?_⟩
-    · rw [← e]; exact h2
-    · rw [← e]; exact h3
-    · rw [← e, ← a v (wf.bytes v r o m).1]; exact h4
+  spans v src o w m := by
+    obtain ⟨n, f, hs, ho0, holt, hw, hrv⟩ := h.spans v src o w m
+    have hbw := wf.spans v src o w m
+    have e := ev_agree hbw.2.2 a
+    refine ⟨n, f, ?_, by rw [← e]; exact ho0, by rw [← e]; exact holt, hw, by rw [← e, ← a v hbw.1]; exact hrv⟩
+    cases src with
+    | region r => exact hs
+    | _ =>
+      obtain ⟨bs, hml, hv, hsem, hlen, hlt, hf⟩ := hs
+      exact ⟨bs, hml, (SVal.valid_agree hbw.2.1 a).mp hv, (semv_agree hbw.2.1 a).symm.trans hsem, hlen, hlt, hf⟩
   spec f m := SFact.holds_agree (wf.spec f m) a (h.spec f m)
   mem := h.mem
   words := VecOk.agree wf.words a h.words
   known k m := Known.holds_mono (wf.known k m) a wf.words.table wf.words.atoms (Ext.refl _) (h.known k m)
   pieces := h.pieces.mono wf.pieces a wf.words.table wf.words.atoms (Ext.refl _)
   vecIntact := h.vecIntact
-  mutBytes v mv o m := by
-    obtain ⟨n, bs, hml, hv, hsem, hlen, ho0, holt, hrv⟩ := h.mutBytes v mv o m
-    have hbw := wf.mutBytes v mv o m
-    have e := ev_agree hbw.2.2 a
-    exact ⟨n, bs, hml, (SVal.valid_agree hbw.2.1 a).mp hv,
-      (semv_agree hbw.2.1 a).symm.trans hsem, hlen,
-      by rw [← e]; exact ho0, by rw [← e]; exact holt, by rw [← e, ← a v hbw.1]; exact hrv⟩
 
 /-- More unknowns in use: the verifier's state still speaks only of unknowns in use. -/
 theorem Flag.bounded_mono {n m : Nat} {f : Flag} (h : n ≤ m) (hb : f.bounded n) : f.bounded m := by
@@ -1465,6 +1529,31 @@ theorem Val.bytes_inj {bs1 bs2 : List Nat} (h : Val.bytes bs1 = Val.bytes bs2) :
   simp only [List.getElem?_map, List.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2,
              Option.map_some, Option.some.injEq, Val.int.injEq, Int.natCast_inj] at this
   exact this
+
+theorem SpanSource.unique {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {src : SVal} {n1 n2 : Nat} {f1 f2 : Nat → Nat}
+    (h1 : SpanSource ctx s0 ρ src n1 f1) (h2 : SpanSource ctx s0 ρ src n2 f2) : n1 = n2 ∧ f1 = f2 := by
+  cases src with
+  | region r =>
+    obtain ⟨b1, l1, hr1, rfl, rfl⟩ := h1
+    obtain ⟨b2, l2, hr2, rfl, rfl⟩ := h2
+    rw [hr1] at hr2; injection hr2 with hr2; injection hr2 with hb hl; subst hb hl
+    exact ⟨rfl, rfl⟩
+  | _ =>
+    obtain ⟨bs1, hm1, _, hs1, _, _, rfl⟩ := h1
+    obtain ⟨bs2, hm2, _, hs2, _, _, rfl⟩ := h2
+    rw [hm1] at hm2; injection hm2 with hn; subst hn
+    rw [hs1] at hs2
+    obtain rfl := Val.bytes_inj hs2
+    exact ⟨rfl, rfl⟩
+
+theorem SpanSource.agree {ctx : Ctx} {s0 : State} {nvars n : Nat} {ρ ρ' : Nat → Int} {src : SVal} {f : Nat → Nat}
+    (hb : src.bounded nvars) (ag : Agree nvars ρ ρ') (hs : SpanSource ctx s0 ρ src n f) :
+    SpanSource ctx s0 ρ' src n f := by
+  cases src with
+  | region r => exact hs
+  | _ =>
+    obtain ⟨bs, hml, hv, hsem, hlen, hlt, hf⟩ := hs
+    exact ⟨bs, hml, (SVal.valid_agree hb ag).mp hv, (semv_agree hb ag).symm.trans hsem, hlen, hlt, hf⟩
 
 /-- The bytes of number `q`, which has the value `v`. -/
 theorem madeBytes_get {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} {n eb q v j : Nat} (h : Value defs ((x, .int (q : Nat)) :: env) b (.int v)) (lt : q < n) (hj : j < eb) :

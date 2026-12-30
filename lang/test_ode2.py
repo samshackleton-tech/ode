@@ -596,7 +596,7 @@ fn f(out dst: [4]u8, src: [8]u8) ensures dst == [src[i] for i in 0..4] stack(0) 
 fn f(a: []u16) -> u64 ensures result == 0 stack(0) { return 0 }
 """),
             ("reserved_ode2_prefix", """
-spec fn __ode2_rd_u16(a: []u8, o: nat) -> u64 { 0 }
+spec fn __ode2_elem_f(a: []u8, o: nat) -> u64 { 0 }
 fn f(x: u64) -> u64 ensures result == x stack(0) { return x }
 """),
             ("u32_read_on_writeonly_out", """
@@ -3382,7 +3382,7 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
 
     def test_multibyte_array_spec_index_struct_trace_and_same_fallback(self):
         """Causal tests for three Report 273 compiler/prover fixes:
-        1. `a[i]` on byte-backed `[N]u64` / `[N]u16` in specs lowers to little-endian word reads (`__ode2_rd_u64` / `__ode2_rd_u16`), not byte `i`.
+        1. `a[i]` on byte-backed `[N]u64` / `[N]u16` in specs lowers to little-endian word reads (`a.u64(8 * i)` / `a.u16(2 * i)`), not byte `i`.
         2. Structs whose fields are all `trace` propagate `trace` cleanly to `Struct` parameters, while mixed structs stay out of the trace.
         3. `_drain_need_same(..., allow_full=True)` on `t same` settles multi-quotient argument equalities (e.g. 254-bit shift-and-add)."""
         # 1. `[2]u64` and `[4]u16` indexing in `spec fn` & `ensures` (const & dynamic index)

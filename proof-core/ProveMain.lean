@@ -157,51 +157,6 @@ private def checkPlaceArrival (ctx : Ctx) (kind : String) (p : Place) (first s :
             some s!"at the {kind} {p.pc} the table of words changed across arrivals\nall-unkept-vec {vs}"
           else none
 
-/-- Diagnostic wrapper around `specGoal` that tracks the outer-to-inner unfolded `def` stack
-and annotates non-`need` refusals with `(while unfolding outer -> inner)`. Lives in `ProveMain`
-only (zero verifier lines). -/
-private def proveSpecGoal (ctx : Ctx) : Nat → Sym → SFact → List String → V Sym
-  | 0, _, _, uStack =>
-    let suf := if uStack.isEmpty then "" else s!" (while unfolding {String.intercalate " -> " uStack})"
-    refuse s!"too many definitions opened for one fact{suf}"
-  | fuel + 1, s, goal, uStack => fun it =>
-    let suf := if uStack.isEmpty then "" else s!" (while unfolding {String.intercalate " -> " uStack})"
-    let tagErr (msg : String) : String :=
-      if msg.startsWith "need " || suf.isEmpty then msg else s!"{msg}{suf}"
-    if holdsSpec s.spec goal then .ok (s, it)
-    else match pop it with
-      | .error msg => .error msg
-      | .ok (some (.tag name n), it1) =>
-        if name == "open" then
-          match (callsOf s.spec goal)[n]? with
-          | some c =>
-            let uStack' := if uStack.getLast? == some c.f then uStack else uStack ++ [c.f]
-            let suf' := s!" (while unfolding {String.intercalate " -> " uStack'})"
-            match openCall ctx s c it1 with
-            | .error msg => .error (if msg.startsWith "need " then msg else s!"{msg}{suf'}")
-            | .ok (s', it2) =>
-              proveSpecGoal ctx fuel s' goal uStack' it2
-          | none => .error s!"no such use of a definition to open{suf}"
-        else if name == "carry" then
-          match carry ctx s goal n it1 with
-          | .error msg => .error (tagErr msg)
-          | .ok ((), it2) => .ok (s, it2)
-        else if name == "same" then
-          let calls := callsOf s.spec goal
-          match calls[n / 256]?, calls[n % 256]? with
-          | some ci, some cj =>
-            match sameUse ctx s ci cj it1 with
-            | .error msg => .error (tagErr msg)
-            | .ok ((), it2) =>
-              proveSpecGoal ctx fuel { s with spec := .same ci cj :: s.spec } goal uStack it2
-          | _, _ => .error s!"no such pair of uses of a definition{suf}"
-        else .error (tagErr "open, carry, or same is expected")
-      | .ok (some _, _) => .error (tagErr "open, carry, or same is expected")
-      | .ok (none, _) =>
-        match specGoal ctx (fuel + 1) s goal it with
-        | .error msg => .error (tagErr msg)
-        | .ok r => .ok r
-
 /-- The steps of `buildGeneralPlace`, recording the clause being read on failure.
     The loop guard and measure come after this, as does code following a join. -/
 def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items) :
@@ -821,7 +776,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
   | .owed m owed _ phase pc _ =>
     let run := m.array ctx
     let at_ := match owed with
-      | .element j :: _ | .alike _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.list.eb : Int)
+      | .element j :: _ | .run _ j _ :: _ | .alike _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.list.eb : Int)
       | _ => none
     some s!"{phase} byte run={run} offset={(at_.map toString).getD "symbolic"} pc={pc}"
   | .afterRetEnsures s _ _ => some (returnSite ctx s it)

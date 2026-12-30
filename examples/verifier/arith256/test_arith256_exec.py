@@ -62,10 +62,10 @@ def _extract_accord_proof_sections(exe_path):
             cur_groups = []
         elif ln.startswith("d "):
             cur_d.append(ln)
-        elif ln.startswith("q "):
+        elif ln.startswith(("q ", "qdead ")):                   # (`qdead`: the same, of a branch that is never taken)
             ids = list(dict.fromkeys(int(t) for t in ln.split("|")[0].split()[1:]))
             g_lines = [f"g {cur_d[k][2:]}" for k in ids]
-            cur_groups.append((g_lines, ln))
+            cur_groups.append((g_lines, "q " + ln.split(" ", 1)[1]))
     if cur_groups:
         sections.append((cur_d, cur_groups))
     return sections
@@ -222,7 +222,9 @@ class Arith256ExecTests(unittest.TestCase):
             with self.subTest(own_proof_arch=tag):
                 sections = _extract_accord_proof_sections(self.exes[tag])
                 total_groups = sum(len(grps) for _, grps in sections)
-                self.assertGreater(total_groups, 3500, f"too few proof groups for {tag}")
+                proof = File.of(Path(self.exes[tag]).read_bytes()).proof.decode().split("\n")
+                self.assertEqual(total_groups, sum(line.startswith("q") for line in proof), "a step that is not asked about")
+                self.assertGreater(total_groups, 0)
                 batches = _batch_sections(sections, limit=MAX_STDIN)
                 verified = 0
                 for b_idx, (payload, cnt) in enumerate(batches):

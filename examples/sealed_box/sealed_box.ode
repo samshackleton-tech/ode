@@ -1,12 +1,12 @@
 // Hash-addressed constant-time public-key hybrid encryption:
 //   X25519 (RFC 7748) + HKDF-SHA256 (RFC 5869) + ChaCha20-Poly1305 (RFC 8439).
 
-use c = "q2j3cxt6vfdnuggot4iqdsyka5plwney4dz6kan7ufgixkoxkvra"
+use c = "drgscgark4kny34biwkm5sy77ye2jsvnfmevafv2zkd2e6foj3pa"
 
 extern "C" fn x25519 = "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq"
 extern "C" fn hkdf_sha256 = "4n7akyaiwonzop2flnlcapz3nwqvrzq6l66bqxmph56dxfwn2eeq"
-extern "C" fn aead_seal = "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala"
-extern "C" fn aead_open = "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a"
+extern "C" fn aead_seal = "3kra455ba6snzx5yafkhpv5evocgsugu2qukpgn5y7eueoa7fuia"
+extern "C" fn aead_open = "enfiwciikgirancnoaalnic2ysnvkwh2qnknigcv6zftgvxe6b7a"
 
 spec fn sb_le32(b: [64]u8, off: nat) -> u32 {
     u32(b[off])

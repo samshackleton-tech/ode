@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Int, Row};
 use crate::exec_read::{atom, s_name, s_num, slist};
-use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_native, uses, CondVal, Followed, MutMode, DEEP, LIST};
+use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, DEEP, LIST};
 use crate::memory::{Area, Piece, Says};
 use crate::outputs::NO_LIST;
 use crate::parser::{ProofStream, SExpr};
@@ -35,6 +35,14 @@ impl Each {
     /// Is something that the list is made of a list written out? (Its things are then known by their numbers only.)
     pub fn written_out(&self) -> bool {
         self.env.iter().any(|(_, v)| matches!(v, SpecVal::Items(_)))
+    }
+
+    /// The array whose own bytes such a list is, one for each thing. (`Core.Each.array?`)
+    pub fn array(&self) -> Option<&SpecVal> {
+        match &self.env[..] {
+            [(a, v)] if a == "a" && self.x == "x" && self.elem == 1 && self.body == slist(vec![atom("index"), s_name("a"), s_name("x")]) && is_byte_array(v) => Some(v),
+            _ => None,
+        }
     }
 
     /// Are two such lists of the same text, whatever its names stand for?

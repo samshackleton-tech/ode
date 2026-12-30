@@ -2,7 +2,7 @@ import Blake3Model
 import ElfModel
 
 /-!
-What the 30 definitions (`f0 .. f29`) in the contract of `b3_hdr.ode` say,
+What the 29 definitions (`f0 .. f28`) in the contract of `b3_hdr.ode` say,
 and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.accord`
 slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` whenever that slice is in bounds
 and at most `1048576` bytes.
@@ -13,7 +13,7 @@ open GateBlake3
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/enwq6ddyrqmkrfvvdciinpavmaibgbehd2rznwsunv7ft7gbfyqq.acc") "f10 rd32Le f27 rd64Le f6 GateBlake3.splitChunks f12 GateBlake3.add32 f14 GateBlake3.rotr16 f11 GateBlake3.rotr12 f2 GateBlake3.rotr8 f1 GateBlake3.rotr7 f15 gWordP f4 pick4W f17 pick8W f18 pick16W f7 permTree f9 msgIdx f19 mxyRaw f20 roundRaw f21 compRaw f16 ivTree f3 pack4W f0 GateBlake3.sliceByte f22 blkW f5 chunkBlen f13 chunkFl f23 chunkStepW f8 chunkNBlocks f24 chunkFinalW f25 nodeW f26 rootW f28 b3HdrW f29 b3HdrBytes"
+definitions_of (include_str "orders/ranlhaetleutt4zdsbp4jurxauquqgxa5ntvs3u6rhgwuenywdcq.acc") "f11 rd64Le f6 GateBlake3.splitChunks f12 GateBlake3.add32 f14 GateBlake3.rotr16 f10 GateBlake3.rotr12 f2 GateBlake3.rotr8 f1 GateBlake3.rotr7 f15 gWordP f4 pick4W f17 pick8W f18 pick16W f7 permTree f9 msgIdx f19 mxyRaw f20 roundRaw f21 compRaw f16 ivTree f3 pack4W f0 GateBlake3.sliceByte f22 blkW f5 chunkBlen f13 chunkFl f23 chunkStepW f8 chunkNBlocks f24 chunkFinalW f25 nodeW f26 rootW f27 b3HdrW f28 b3HdrBytes"
 
 /-- The message's words in the next round, and the first eight words: here each is found by halves, and in `b3_slice.ode` one after the other. -/
 theorem permTree_eq : permTree = permIdx := by
@@ -547,7 +547,7 @@ private theorem rdU32_lt {b : List Nat} (hb : ∀ x ∈ b, x < 256) (o : Nat) :
     cases h : b[k]? with
     | none => decide
     | some v => exact hb v (List.mem_of_getElem? h)
-  unfold rdU32 rdU16
+  simp only [rdU32, InLean.readLE_4, InLean.readLE_2]
   have := hget o; have := hget (o + 1); have := hget (o + 2); have := hget (o + 2 + 1)
   omega
 
@@ -572,7 +572,7 @@ private theorem rdU32_words8Bytes (f : Nat → Nat) (hf : ∀ i, i < 8 → f i <
     dsimp only [List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
     omega
   rw [hw]
-  unfold rdU32 rdU16
+  simp only [rdU32, InLean.readLE_4, InLean.readLE_2]
   match k, hk with
   | 0, _ => simpa [u32Bytes, byteOfU32, Nat.mod_eq_of_lt (hf 0 (by decide))] using hget (f 0)
   | 1, _ => simpa [u32Bytes, byteOfU32, Nat.mod_eq_of_lt (hf 1 (by decide))] using hget (f 1)
@@ -648,7 +648,7 @@ private theorem ivBytes_eq_words8Bytes : ivBytes = words8Bytes ivWord := by
 
 private theorem blkW_eq_rdU32_block64 (buf : List Nat) (off rem i : Nat) (hi : i < 16) :
     blkW buf off rem i = rdU32 (block64 buf off rem) (4 * i) := by
-  unfold blkW rdU32 rdU16
+  simp only [blkW, rdU32, InLean.readLE_4, InLean.readLE_2]
   have hget : ∀ j, j < 64 → (block64 buf off rem).getD j 0 = sliceByte buf off rem j := fun j hj => by
     simp [block64, List.getD_eq_getElem?_getD, hj]
   rw [hget (4 * i) (by omega), hget (4 * i + 1) (by omega),
@@ -802,7 +802,7 @@ private theorem rdU32_cat64Bytes (l r : List Nat) (k : Nat) (hk : k < 16) :
   have hget : ∀ j, j < 64 → (cat64Bytes l r).getD j 0 = if j < 32 then l.getD j 0 else r.getD (j - 32) 0 := by
     intro j hj
     simp [cat64Bytes, cat64Byte, List.getD_eq_getElem?_getD, hj]
-  unfold rdU32 rdU16
+  simp only [rdU32, InLean.readLE_4, InLean.readLE_2]
   rw [hget (4 * k) (by omega), hget (4 * k + 1) (by omega),
       hget (4 * k + 2) (by omega), hget (4 * k + 2 + 1) (by omega)]
   by_cases h8 : k < 8
@@ -964,11 +964,7 @@ theorem rootW_eq_b3TreeRoot (buf : List Nat) (hb : ∀ x ∈ buf, x < 256) (off 
       nodeW_eq_b3TreeNode buf hb (off + ln) rn (589824 + sc)]
 
 theorem rd64Le_eq_rdU64 (hdr : List Nat) (o : Nat) :
-    rd64Le hdr o = GateElf.rdU64 hdr o := by
-  unfold rd64Le rd32Le GateElf.rdU64 GateElf.rdU32 GateElf.rdU16
-  rw [show o + 2 + 1 = o + 3 by omega,
-      show o + 4 + 2 + 1 = o + 4 + 3 by omega]
-  omega
+    rd64Le hdr o = GateElf.rdU64 hdr o := rfl
 
 /-- Main mathematical soundness theorem for `b3_hdr.ode`:
     for any byte-bounded `elf` and 24-byte `elf_gate` descriptor `hdr` whose

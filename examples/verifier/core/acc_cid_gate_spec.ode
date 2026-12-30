@@ -3,7 +3,7 @@
 // and verifies RFC 4648 lowercase base-32 equality against Carol's 52-char
 // `want` contract ID (`b32_verdict`).
 
-use b3s = "tw3q3iyceehujqsz3r326yw5lctgaijzzlkduh6ekdgfpzwuwgcq"  // examples/gate/b3_slice_spec.ode
+use b3s = "hmfrvkqv6lougu5vzfxpa7bzyl3w7tkoqwfpwqaleo54i4yjr33q"  // examples/gate/b3_slice_spec.ode
 use b32 = "qezrz5jgl5kc5zmnqvdvkpwv62muf2zjrhudihbcvynz7hjjekpa"  // examples/gate/b32_verdict.ode
 
 spec fn acc_cid_ok(elf: []u8, a_off: nat, a_sz: nat, want: [52]u8) -> u64 {

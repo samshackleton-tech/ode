@@ -243,8 +243,8 @@ class Decoder:
 
 
 class Arm64(Decoder, unittest.TestCase):
-    one, gate = ("arm64_decode", "py4okzjq6zptnt6ljedkxbrwfxs7wvthnutsoluntrglzyqajdia"), ("arm64_text_gate", "ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka")
-    program = "m563af7plldhtzukp2pultaimq6ujwkyo4avevb3als654p6wsha", "carol_arm64_decode.acc", 25
+    one, gate = ("arm64_decode", "py4okzjq6zptnt6ljedkxbrwfxs7wvthnutsoluntrglzyqajdia"), ("arm64_text_gate", "jx7ucugaeruoonzgg4dkrvn6gtzivrlhobtkszhjj3ix63ylkajq")
+    program = "xjc3a4vhiiqcasqa4ceysr6iqa7nizocpfu7rxaalx7izjdffuca", "carol_arm64_decode.acc", 25
     source, means = "Arm64DecodeExec.lean", ("Arm64DecodeExec.word", "Arm64DecodeExec.program")
     definitions = {"Arm64DecodeExec.word": 14, "Arm64DecodeExec.program": 25}
     table, about, policies = "arm64.tab", "arm64", "0123"
@@ -284,8 +284,8 @@ class Arm64(Decoder, unittest.TestCase):
 
 
 class X86(Decoder, unittest.TestCase):
-    one, gate = ("x86_decode", "wuooy4dnwttl7ndnqmwxsnmxkodaa2o4vpdeixsaef4fjzw3ugfq"), ("x86_text_gate", "mdhdumevmi5mdlrkbteq7reiknsjgyt7rsiwdcrd6apoqexzvlsa")
-    program = "ae5spxjukcxpa4udv6rbkvqvhxtvbpluyegwxrjxz6i2xqsertjq", "carol_x86_decode.acc", 43
+    one, gate = ("x86_decode", "wuooy4dnwttl7ndnqmwxsnmxkodaa2o4vpdeixsaef4fjzw3ugfq"), ("x86_text_gate", "jmslxyesaqour4qkfr2eixgqpd7eqjv5wi5vpsnsupmj5kiieuoq")
+    program = "pks6tmjpj37er7rrc3yqz37wsutcoj5bsdih5tx2qjnc5x4zijaq", "carol_x86_decode.acc", 43
     source, means = "X86DecodeExec.lean", ("X86DecodeExec.one", "X86DecodeExec.program")
     definitions = {"X86DecodeExec.one": 24, "X86DecodeExec.program": 44}
     table, about, policies = "x86.tab", "x86_64", "0123456789"

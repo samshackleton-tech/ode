@@ -24,15 +24,15 @@ These are the definitions that `ValidX86TextElf` uses. The contract has the same
 
 /-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
-  b.getD off 0 + 256 * b.getD (off + 1) 0
+  InLean.readLE b 2 off
 
 /-- The number of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
-  rdU16 b off + 65536 * rdU16 b (off + 2)
+  InLean.readLE b 4 off
 
 /-- The number of 64 bits at `off`. -/
 def rdU64 (b : List Nat) (off : Nat) : Nat :=
-  rdU32 b off + 4294967296 * rdU32 b (off + 4)
+  InLean.readLE b 8 off
 
 /-- Where the name that begins at `pos` ends: at the first byte that is 0, or at `lim` if there is none before. -/
 def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
@@ -59,7 +59,7 @@ def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
 
 /-! ## What the contract of the program says -/
 
-definitions_of (include_str "carol_x86_decode.acc") "f1 rdU16 f29 rdU32 f36 rdU64 f2 cstrEnd f3 isTextName f30 secIsText f31 findTextSec f8 rel32TargetOk f32 rel8TargetOk f33 branchOk f7 needsAllowed f34 allInsnsOk f35 countTextSecs f37 secExecOkOne f38 allSecExecOk f39 scanTextStage f40 hdrStage f41 x86DecodeOk f42 x86DecodeByte f43 x86DecodeVerdict"
+definitions_of (include_str "carol_x86_decode.acc") "f14 rdU16 f1 rdU32 f11 rdU64 f2 cstrEnd f3 isTextName f7 secIsText f8 findTextSec f15 rel32TargetOk f36 rel8TargetOk f37 branchOk f10 needsAllowed f38 allInsnsOk f9 countTextSecs f12 secExecOkOne f13 allSecExecOk f39 scanTextStage f40 hdrStage f41 x86DecodeOk f42 x86DecodeByte f43 x86DecodeVerdict"
 
 /-! ## Declarative soundness predicate & live-table theorem -/
 

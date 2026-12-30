@@ -18,10 +18,10 @@
 // last instruction; 11 the result is not shown to be the contract's; 13 a register or the stack pointer is not as at entry;
 // 14 a call that the contract of the function called does not allow.
 
-use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use f = "mrmqf6al2qkwx7ycrauuqqn5w2nxuww23we263va2rxrhht5hznq"  // facts_spec.ode
-use c = "x6gmmwziqghllk4qdjtprp7dh3ldyodifg5sltozzfohzdir2hna"  // fn_contract_spec.ode
-use p = "tras7z2ccen4i76fjjm4srl5kn447vgs5cip4rak64rtdirnriaq"  // fn_proof_spec.ode
+use w = "cm2snb2koad2uu3g6kr4zluuc4upg3pq7hzzf32eolfkaut34jqa"  // words_spec.ode
+use f = "g3jh32ebh53se2gj3jfk6iaxicpedydqcqpc532bh3cemn7jpfmq"  // facts_spec.ode
+use c = "js4mewmzsxtqmwllska2ktoqpena4cggqdegdttcaxp7zraxqqxa"  // fn_contract_spec.ode
+use p = "to5oaq3mzrfn536f5r4cnad7sfknhe7irwf5senscmvhyrivdpsa"  // fn_proof_spec.ode
 
 // The state is a table. Its words 0..128 belong to the path, and are put aside when the path forks. Words 3 and 80..128 are
 // its facts.

@@ -105,7 +105,7 @@ def B3SoundOut (arm : Bool) (initial final : State) : Prop :=
 theorem b3_observed {arm : Bool} {initial final : State} (post : (GateBlake3.order arm).post GateBlake3.text initial final) : B3SoundOut arm initial final := by
   have out : b3OutBytes arm initial final = GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) :=
     Receipt.leaves post (.head _) (by cases arm <;> decide)
-      (InLean.Is.of_value fun _ => GateBlake3.f39.said _ _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
+      (InLean.Is.of_value fun _ => GateBlake3.f38.said _ _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
   exact ⟨out, fun inside most => out.trans (GateBlake3.b3SliceDigest_eq_blake3 _ _ _ inside most)⟩
 
 /-- The receipt for `b3_slice_256`. -/

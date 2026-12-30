@@ -11,8 +11,9 @@ use num_traits::{ToPrimitive, Zero};
 use crate::arith::Int;
 use crate::exec_read::{
     atom, closed_sexpr, const_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
-    slist, tokenize, view_of, Ast, Parser, Scope, Tok, Ty,
+    slist, tokenize, Ast, Parser, Scope, Tok, Ty,
 };
+use crate::expr::view_width;
 use crate::state::fn_trace_clean;
 use crate::parser::{check_post_facts, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
 
@@ -451,7 +452,7 @@ fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, 
         return Ok(None);
     }
     let (a, i, view) = match &**place {
-        Ast::Call(f, args) => match (view_of(f), args.as_slice()) {
+        Ast::Call(f, args) => match (view_width(f), args.as_slice()) {
             (Some(n), [a, i]) => (a, i, Some(n)),
             _ => return Ok(None),
         },
@@ -464,7 +465,7 @@ fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, 
     if view.is_some() && elem != 1 {
         return Ok(None);
     }
-    let (unit, size) = view.map_or((elem, elem), |n| (1, n));
+    let (unit, size) = view.map_or((elem, elem), |n| (1, n as u64));
     let (Some(i), Some(n)) = (const_of(i), const_of(n)) else { return no(format!("a bound in `{a}` that is no number")) };
     let n = if op == "<=" { n + 1u32 } else { n };
     match (i * unit).to_u64() {

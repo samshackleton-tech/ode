@@ -48,8 +48,7 @@ class DirectLowerer:
         self.target = target
         self.src = tm.file_ast.src
         self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.acc`
-        self.stands_for = {f"__ode2_rd_u{w}": f"u{w}" for w in (16, 32, 64)}        # their names, and what a coder knows them by
-        self._fields_read = set()    # the widths of the fields of records that a definition or a promise reads
+        self.stands_for = {}         # their names, and what a coder knows them by
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
         self._inv_comp_cache = {}    # (fn_name, buf_name, norm_body_str, free_vs) -> (def_name, call_args_str)
@@ -179,8 +178,7 @@ class DirectLowerer:
                     offset = IntLit(fl.offset, e.line)
                     if fl.elem_bytes == 1:
                         return IndexExpr(base, offset, e.line)
-                    self._fields_read.add(w := 8 * fl.elem_bytes)
-                    return CallExpr(IdentExpr(f"__ode2_rd_u{w}", e.line), [base, offset], e.line)
+                    return CallExpr(FieldExpr(base, f"u{8 * fl.elem_bytes}", e.line), [offset], e.line)
                 return replace(e, base=base)
             if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):     # (the name of a definition, whatever value has it too)
                 key = self._resolve_spec_fn_key(e.callee)
@@ -1477,7 +1475,7 @@ class DirectLowerer:
             # - If every arg is a plain IdentExpr/IntLit, emit `[h(A..., __i) for __i in 0..N]` directly so
             #   Core.lean `frameRunOf` holds `h(A..., k)` with zero wrapper.
             # - Otherwise wrap `h(A..., __i)` in `__ode2_elem(free_vs..., __i)` whose args are all plain names
-            #   so `frameRunOf` still succeeds for struct-field-derived arguments (`__ode2_rd_u64(a, 0)`).
+            #   so `frameRunOf` still succeeds for struct-field-derived arguments (`a.u64(0)`).
             direct_body = None
             direct_all_simple = False
             if len(exprs_rw) == 1 and _is_definition_call(exprs_rw[0]):
@@ -1670,8 +1668,7 @@ class DirectLowerer:
         return {
             "uses": [(u.alias, u.target, u.line) for u in self.tm.file_ast.uses],
             "consts": dict(self.tm.consts),
-            # (A proof has one number where it calls these, and as many as it has bytes where it does not.)
-            "acc_decls": const_acc + [f"spec fn __ode2_rd_u{w}(b: []u8, o: nat) -> u{w} {{\n    b.u{w}(o)\n}}" for w in sorted(self._fields_read)] + spec_acc + self.extra_spec_fns,
+            "acc_decls": const_acc + spec_acc + self.extra_spec_fns,
             "stands_for": self.stands_for,
             "fns": fn_recs,
         }

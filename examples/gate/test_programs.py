@@ -35,8 +35,8 @@ ALICE = {"elf_gate": bob_gate_runner.ELF_GATE_CID, "exec_gate": bob_exec_gate_ru
          "b3_hdr": bob_gate_runner.B3_HDR_CID, "b32_verdict": bob_gate_runner.B32_VERDICT_CID}
 BOB = {"bob_copy_want": "zdkvweuvqzcewlzz4i6yimozc3ylo6exs2pty2uhrcc3gempm43q", "bob_short": "ooiq2theuy7jmeetnn5xeqbhxzsvk6f2ggfv4ghlta7tl5jsufiq"}
 # each program: Bob's part, Alice's function for it, the contract, how many functions it has, what its contract means, and the longest input
-PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "wd3lysdthnlfhnkzsvfc4apoafcpl6vtnwjwkpouw2vpokbh52zq", 65, "GateExec", 1048576),
-            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "peprg7yavzdvvroj2gqv4progvvm6lbz5lvrxtgv427i2pszo2na", 71, "ExecGateExec", 1769472)}
+PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "ardzjecbuva6aiyoojtvagd3boemru4pqqentlbhuspkij5wn4ra", 65, "GateExec", 1048576),
+            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "lbt2dnflif7n5ao6mitigzcupm4qftgyfgbsshsv3xfdw3wadjja", 71, "ExecGateExec", 1769472)}
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}
 RUNS = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
 
@@ -82,7 +82,7 @@ class Programs(unittest.TestCase):
         for name, (_, _, cid, _, source, _) in PROGRAMS.items():
             files = [self.programs[name, arch] for arch in MACHINES]
             receipt.receive(HERE / f"{source}.lean", cid, *files)
-            self.assertEqual(receipt.controls(HERE / f"{source}.lean", files[0].read_bytes()), {"GateExec": 79, "ExecGateExec": 82}[source] + 3)
+            self.assertEqual(receipt.controls(HERE / f"{source}.lean", files[0].read_bytes()), {"GateExec": 78, "ExecGateExec": 81}[source] + 3)
 
     def says(self, name, data, asked):
         r = subprocess.run([self.programs[name, "x86_64"]], input=asked.encode() + data, capture_output=True)
