@@ -89,6 +89,8 @@ REFUSED = {
     "a feature that no processor has": "contract () -> u64 { ensures result == 1 needs(AVX) stack(0) }",
     "features of two processors": "contract () -> u64 { ensures result == 1 needs(avx, sha3) stack(0) }",
     "features of one, and arguments for the other": "contract (a: []u8, b: []u8, c: []u8, d: []u8) -> u64 { ensures result == 1 needs(avx) stack(0) }",
+    **{f"`[{n}]{t}`, too long to lie in memory": f"contract (a: [{n}]{t}, x: u64) -> u64 {{ ensures result == x stack(0) }}" for n in (2 ** 60, 2 ** 63, 2 ** 64) for t in ("u8", "u32", "u64")},
+    **{f"a definition of `[{n}]u32`, longer than any array": f"spec fn f(a: [{n}]u32) -> u32 {{ a[0] }} contract (a: [2]u32) -> u32 {{ ensures result == f(a) stack(0) }}" for n in (2 ** 60, 2 ** 64)},
     "a clause that is not known": "contract (x: u64) -> u64 { ensures result == x assumes x < 5 stack(0) }",
 }
 
@@ -112,7 +114,7 @@ SAID = {
 }
 GIVEN = {"x": "u64", "y": "u64", "f": "bool", "a": "[]u8", "b": "[16]u8", "w": "[4]u32", "q": "[2]u64"}
 OF_PROGRAMS = {
-    "requires": "stdin.len <= 9; stdin.len < 9; stdin.len < 0; stdin.len <= 9, stdin.len <= 8; 9 >= stdin.len; stdin[0] < 4; stdin.len <= 4 + 5; true",
+    "requires": "stdin.len <= 9; stdin.len < 9; stdin.len < 0; stdin.len <= 18446744073709551615; stdin.len <= 18446744073709551616; stdin.len < 18446744073709551616; stdin.len <= 9, stdin.len <= 8; 9 >= stdin.len; stdin[0] < 4; stdin.len <= 4 + 5; true",
     "ensures": "stdout == stdin; stdin == stdout; stdout == [1]; stdout == [300]; stdout == le_bytes(4, [1, 2]); stdout == [true]; stdout == [stdin.u32(0) % 9]; stdout.len < 9",
     "stack": "0; 8; 16; 1 + 15; 9223372036854775808; 18446744073709551616; stdin.len", "needs": "avx; ", "reveal": "stdin",
 }
@@ -229,10 +231,13 @@ class TestFunctionContracts(unittest.TestCase):
                 with self.subTest(what, verifier=name):
                     self.assertEqual(rc, 1, out)
                     self.assertIn("refused: ", out)
+                    if "long" in what: self.assertRegex(out, "is a number below 2\\^60|exceeds u64")
 
     def test_02a_both_verifiers_read_the_same(self):
         """And a contract has an ID only if they read it: the tool asks them, and says why not in the names of its author."""
-        texts = [*typed(), *said(SAID, True), *said(OF_PROGRAMS, False)]
+        longest = f"contract (a: [{2 ** 60 - 1}]u64) -> u64 {{ ensures result == a[1] stack(0) }}"
+        self.assertEqual([rc for got in self.read([longest]).values() for rc, _ in got], [0, 0])
+        texts = [longest, *typed(), *said(SAID, True), *said(OF_PROGRAMS, False)]
         got, ids = self.read(texts), 0
         for text, (lean, _), (rust, _) in zip(texts, got["lean"], got["rust"]):
             with self.subTest(text): self.assertEqual(lean, rust, "one of the two verifiers refuses it")

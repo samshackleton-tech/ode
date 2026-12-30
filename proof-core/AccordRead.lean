@@ -145,9 +145,15 @@ def parseIdent : P String
   | [] => .error "contract: expected identifier, got end of file"
 
 def parseNat : P Nat
-  | .num n :: rest | .const n _ :: rest => .ok (n, rest)
+  | .num n :: rest | .const n _ :: rest => if n < 2 ^ 64 then .ok (n, rest) else .error s!"contract: integer exceeds u64: {n}"
   | t :: _ => .error s!"contract: expected number, got `{t.text}`"
   | [] => .error "contract: expected number, got end of file"
+
+/-- The `N` of an array type `[N]T`: so small that the array has fewer than 2^63 bytes, whatever its elements are. -/
+def countOf (n : Option Nat) : Except String Nat :=
+  match n.filter (· < 2 ^ 60) with
+  | some n => .ok n
+  | none => .error "contract: the `N` of an array type `[N]T` is a number below 2^60"
 
 def parseType : Nat → P OType
   | 0, _ => .error "contract: type exceeded parser fuel"
@@ -163,7 +169,7 @@ def parseType : Nat → P OType
       let (n, rest) ← parseNat rest
       let ((), rest) ← expectSym "]" rest
       let (elem, rest) ← parseType fuel rest
-      .ok (.array elem n, rest)
+      .ok (.array elem (← countOf n), rest)
     | .ident nm :: rest => .ok (.prim nm, rest)
     | _ => .error "contract: expected type"
 

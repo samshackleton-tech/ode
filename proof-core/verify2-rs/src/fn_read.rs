@@ -10,7 +10,7 @@ use num_traits::{ToPrimitive, Zero};
 
 use crate::arith::Int;
 use crate::accord_read::{
-    atom, closed_sexpr, const_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
+    atom, closed_sexpr, const_of, count_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
     slist, tokenize, Ast, Parser, Scope, Tok, Ty,
 };
 use crate::expr::view_width;
@@ -77,7 +77,7 @@ fn read_type(p: &mut Parser) -> Res<Param> {
         }
         let n = match n {
             None => None,
-            Some(n) => Some(const_of(&n).and_then(|n| n.to_u64()).filter(|n| *n > 0).ok_or("contract: the length of an array is no number")?),
+            Some(n) => Some(count_of(const_of(&n).and_then(|n| n.to_u64()))?),
         };
         if n.is_none() && e.ty != Ty::Int(8) {
             return no("an array of a length given with it has elements of one byte");
@@ -125,7 +125,7 @@ fn read_params(p: &mut Parser) -> Res<Vec<Param>> {
         };
         p.expect_sym(":")?;
         let t = read_type(p)?;
-        if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) {
+        if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) || matches!(t.ty, Ty::Arr(_, Some(0))) {
             return no(format!("a parameter of a type that is not read: `{name}`"));
         }
         out.push(Param { name, mode, ..t });

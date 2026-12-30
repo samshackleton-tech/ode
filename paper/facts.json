@@ -77,7 +77,7 @@
   "lean": {
     "core_lines": 8509,
     "model_files": 21,
-    "model_lines": 18035,
+    "model_lines": 18040,
     "sound_files": 30,
     "sound_lines": 54444
   },
@@ -87,7 +87,7 @@
   },
   "rust": {
     "files": 22,
-    "lines": 20685
+    "lines": 20690
   },
   "tables": {
     "arm64_rows": 84,

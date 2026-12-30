@@ -120,7 +120,7 @@ def other_contracts(text):
     end = found[-1].end() if found else 0
     head, promise = text[:end], text[end:]
     for what, pattern, new in (("stack", r"\bstack\((\d+)\)", lambda m: f"stack({int(m[1]) + 16})"),
-                               ("limit", r"(?m)(^    requires .* <=? |in 0\.\.)(\d+)", lambda m: m[1] + str(int(m[2]) + 1)),
+                               ("limit", r"(?m)(^    requires .* <=? |in 0\.\.)(\d+)", lambda m: m[1] + str(int(m[2]) + (-1 if int(m[2]) > 1 else 1))),
                                ("needs", r"(?m)^    stack\(", lambda m: "    needs(sha)\n" + m[0] if "needs(" not in promise else None),
                                ("trace", r"([(,] ?\w+: (?:\[\d*\])?)vartime ", lambda m: m[1])):
         m = re.search(pattern, promise)

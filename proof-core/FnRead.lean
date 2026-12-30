@@ -56,8 +56,7 @@ def parsePType : Nat → P Param
         let ((), rest) ← expectSym "]" rest
         let (t, rest) ← parsePType fuel rest
         element t
-        let some n := constOf n | throw "contract: the length of an array is no number"
-        pure ({ t with ty := .array t.ty n }, rest)
+        pure ({ t with ty := .array t.ty (← AccordRead.countOf (constOf n)) }, rest)
       | .sym "{" :: .ident x :: .sym ":" :: rest => do
         let (t, rest) ← parsePType fuel rest
         let ((), rest) ← expectSym "|" rest

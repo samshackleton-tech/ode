@@ -211,7 +211,7 @@ impl Parser {
             return Err("contract: legacy `&` syntax is not accepted in mode syntax".to_string());
         }
         if self.eat_sym("[") {
-            let n = if matches!(self.peek(), Tok::Sym(s) if s == "]") { None } else { Some(self.expect_int()?) };
+            let n = if matches!(self.peek(), Tok::Sym(s) if s == "]") { None } else { Some(count_of(Some(self.expect_int()?))?) };
             self.expect_sym("]")?;
             return Ok(Ty::arr(self.parse_ty()?, n));
         }
@@ -600,6 +600,11 @@ pub(crate) enum Ty {
     Arr(Box<Ty>, Option<u64>),
     /// One written out: `[x, y]`, `[e for i in 0..n]`.
     List(Box<Ty>, Option<u64>),
+}
+
+/// The `N` of an array type `[N]T`: so small that the array has fewer than 2^63 bytes, whatever its elements are.
+pub(crate) fn count_of(n: Option<u64>) -> Result<u64, String> {
+    n.filter(|n| *n < 1 << 60).ok_or_else(|| "contract: the `N` of an array type `[N]T` is a number below 2^60".to_string())
 }
 
 impl Ty {

@@ -495,7 +495,7 @@ suffix        ::= '[' expr ']' | '[' expr? '..' expr? ']' | '.' 'len' | '.' ( 'u
 // Functions of the language: aligned bits bytes_of disjoint le_bytes u8 u16 u32 u64 words")
 ]
 
-An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER. A result has no type `{ x: T | P }`, and `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.
+An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER below $2^64$. In an array type `[N]T`, $N < 2^60$, so 8 bytes for each element are fewer than $2^63$. A result has no type `{ x: T | P }`, and `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.
 
 #v(-0.20em)
 #block(width: 100%, breakable: false)[
