@@ -20,4 +20,4 @@ From the repository root (after building both verifiers):
 python3 examples/chacha20/test_chacha20.py
 ```
 
-`test_chacha20.py` verifies both targets against that single contract ID with both verifiers, checks that flipping a byte in `.text` or tampering with the source (nine double-rounds instead of ten, or a rotation changed by one bit) is refused, and on Linux links the verified object into a shared library and executes it against the RFC 8439 Section 2.3.2 and 2.4.2 test vectors plus 20 randomized inputs.
+`test_chacha20.py` verifies both targets against that single contract ID with both verifiers, checks that flipping a byte in `.text` or tampering with the source (nine double-rounds instead of ten, or a rotation changed by one bit) is refused, and on Linux or an Apple M series links the verified object into a shared library and executes it against the RFC 8439 Section 2.3.2 and 2.4.2 test vectors plus 20 randomized inputs.

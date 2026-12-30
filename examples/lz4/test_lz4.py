@@ -6,7 +6,7 @@
 Packs and verifies `lz4_decompress` on both targets with both verifiers
 (`accord-verify-lean` and `accord-verify-rust`), checks that single-byte machine-code
 tampering and CVE-style source mutations (dropping zero-offset or bounds
-checks) are refused, and on Linux links the verified object and runs it
+checks) are refused, and on Linux or an Apple M series links the verified object and runs it
 against structured LZ4 blocks (overlapping RLE, repeating motifs, extended
 literal/match lengths, 256-byte boundaries), 100 randomized LZ4 compressor
 roundtrips, and 200 randomized malformed/truncated adversarial streams
@@ -14,20 +14,19 @@ compared with a reference Python LZ4 block decoder.
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "lz4_block.ode"
@@ -174,11 +173,6 @@ def _lz4_decompress_ref(src, cap=256):
 
 class Lz4BlockTests(unittest.TestCase):
     def test_verified_both_targets_and_native_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"lz4_{arch}_") as d:
                 obj = Path(d) / "lz4.o"
@@ -195,11 +189,8 @@ class Lz4BlockTests(unittest.TestCase):
                 bad_audit = ode_audit.audit(bytes(raw), CONTRACT_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
 
-                if arch == native_arch:
-                    so = Path(d) / "lz4.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(obj)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{CONTRACT_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [
                         ctypes.POINTER(ctypes.c_uint8),
                         ctypes.POINTER(ctypes.c_uint8),

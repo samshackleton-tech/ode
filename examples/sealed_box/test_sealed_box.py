@@ -17,7 +17,7 @@ contract hashes across four composition layers:
      operation with no re-proving, and Carol audits each complete 98-function /
      101-function binary with both standalone verifiers (`accord-verify-lean` and
      `accord-verify-rust`) and checks single-byte `.text` tamper refusal.
-  4. On Linux, the linked libraries run natively end-to-end against RFC 7748
+  4. On Linux or an Apple M series, the linked libraries run natively end-to-end against RFC 7748
      §6.1 keys cross-checked with an independent Python RFC 7748 + RFC 5869 +
      RFC 8439 reference, five single-bit forgery mutations (confirming `False`
      and all-zero plaintext output), and five randomized sender/receiver pairs.
@@ -26,21 +26,20 @@ import ctypes
 import hashlib
 import hmac
 from pathlib import Path
-import platform
 import random
 import shutil
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_link
 
@@ -119,11 +118,6 @@ def _hkdf_sha256_64_ref(salt, ikm):
 
 class SealedBoxCompositionTests(unittest.TestCase):
     def test_bob_before_alice_8_object_link_and_native_end_to_end(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"sealed_box_{arch}_") as d:
                 td = Path(d)
@@ -207,24 +201,17 @@ class SealedBoxCompositionTests(unittest.TestCase):
                 bad_aud = ode_audit.audit(bytes(bad), SEAL_CID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_aud), bad_aud)
 
-                # Phase 4: Native Linux end-to-end execution + RFC reference cross-check + forgery rejection.
-                if arch == native_arch:
-                    seal_so = td / "seal.so"
-                    open_so = td / "open.so"
-                    x_so = td / "x25519.so"
-                    subprocess.run(["cc", "-shared", "-o", str(seal_so), str(seal_linked_p)], check=True)
-                    subprocess.run(["cc", "-shared", "-o", str(open_so), str(open_linked_p)], check=True)
-                    subprocess.run(["cc", "-shared", "-o", str(x_so), str(sup_dir / "x25519.o")], check=True)
-
-                    fn_seal = getattr(ctypes.CDLL(str(seal_so)), f"accord_{SEAL_CID}")
+                # Phase 4: Native end-to-end execution + RFC reference cross-check + forgery rejection.
+                if arch == native.MACHINE:
+                    fn_seal = native.function(seal_linked_p, SEAL_CID)
                     fn_seal.argtypes = [ctypes.POINTER(ctypes.c_uint8)] * 6
                     fn_seal.restype = None
 
-                    fn_open = getattr(ctypes.CDLL(str(open_so)), f"accord_{OPEN_CID}")
+                    fn_open = native.function(open_linked_p, OPEN_CID)
                     fn_open.argtypes = [ctypes.POINTER(ctypes.c_uint8)] * 6
                     fn_open.restype = ctypes.c_bool
 
-                    fn_x = getattr(ctypes.CDLL(str(x_so)), f"accord_{X25519_CID}")
+                    fn_x = native.function(sup_dir / "x25519.o", X25519_CID)
                     fn_x.argtypes = [ctypes.POINTER(ctypes.c_uint8)] * 3
                     fn_x.restype = None
 

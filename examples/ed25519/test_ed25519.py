@@ -17,7 +17,7 @@ Composes all three standard RFC 8032 Ed25519 operations (`ed25519_pubkey`,
      re-proving, and Carol audits each linked library with both standalone
      verifiers (`accord-verify-lean` and `accord-verify-rust`), checking single-byte `.text`
      tampering and cryptographic source mutations are refused.
-  4. On Linux, all three linked libraries run natively against official RFC
+  4. On Linux or an Apple M series, all three linked libraries run natively against official RFC
      8032 §7.1 vectors (TEST 1 empty, TEST 2 1-byte, TEST 3 2-byte, TEST
      SHA(abc) 64-byte, plus an OpenSSL-verified 1,023-byte 9-block message on
      the TEST 1024 keypair), malleability rejection (`S + L`), non-canonical
@@ -27,21 +27,20 @@ Composes all three standard RFC 8032 Ed25519 operations (`ed25519_pubkey`,
 import ctypes
 import hashlib
 from pathlib import Path
-import platform
 import random
 import shutil
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_link
 
@@ -128,11 +127,6 @@ def _text_offset(elf_bytes):
 
 class Ed25519Tests(unittest.TestCase):
     def test_composed_both_targets_and_rfc8032_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"ed25519_{arch}_") as d:
                 dp = Path(d)
@@ -180,19 +174,14 @@ class Ed25519Tests(unittest.TestCase):
                     self.assertFalse(ode_audit.holds(bad_au), bad_au)
                     linked_paths[fn_name] = linked
 
-                if arch == native_arch:
-                    sos = {}
-                    for fn_name in ("ed25519_pubkey", "ed25519_sign", "ed25519_verify"):
-                        so = dp / f"{fn_name}.so"
-                        subprocess.run(["cc", "-shared", "-o", str(so), str(linked_paths[fn_name])], check=True)
-                        sos[fn_name] = ctypes.CDLL(str(so))
-                    f_pk = getattr(sos["ed25519_pubkey"], f"accord_{PUBKEY_CID}")
+                if arch == native.MACHINE:
+                    f_pk = native.function(linked_paths["ed25519_pubkey"], PUBKEY_CID)
                     f_pk.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
                     f_pk.restype = None
-                    f_sg = getattr(sos["ed25519_sign"], f"accord_{SIGN_CID}")
+                    f_sg = native.function(linked_paths["ed25519_sign"], SIGN_CID)
                     f_sg.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
                     f_sg.restype = None
-                    f_vf = getattr(sos["ed25519_verify"], f"accord_{VERIFY_CID}")
+                    f_vf = native.function(linked_paths["ed25519_verify"], VERIFY_CID)
                     f_vf.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p]
                     f_vf.restype = ctypes.c_uint8
 

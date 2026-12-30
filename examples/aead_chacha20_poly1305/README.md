@@ -47,7 +47,7 @@ python3 examples/aead_chacha20_poly1305/test_aead_chacha20_poly1305.py
 The test proves Bob's objects before either supplier compiles code, links
 all three objects on x86-64 and AArch64, verifies both composed objects
 with both verifiers, checks single-byte `.text` tampering and wrong-algorithm
-source mutations, and on Linux links the composed objects and checks the
+source mutations, and on Linux or an Apple M series links the composed objects and checks the
 official RFC 8439 Section 2.8.2 test vector, forgery rejection (zeroed
 plaintext on any AAD, ciphertext, or tag bit flip), and 32 randomized
 seal/open roundtrips against an independent Python RFC 8439 reference.

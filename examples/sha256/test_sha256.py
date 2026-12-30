@@ -5,26 +5,25 @@
 
 Packs and verifies `sha256_compress` on both targets with both verifiers
 (`accord-verify-lean` and `accord-verify-rust`), checks that tampered variants are refused,
-and on Linux links the verified object and runs it against FIPS 180-4 test
+and on Linux or an Apple M series links the verified object and runs it against FIPS 180-4 test
 vectors and randomized multi-block inputs compared with `hashlib.sha256`.
 """
 import ctypes
 import hashlib
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_canon
 
@@ -79,11 +78,6 @@ def _text_offset(elf_bytes):
 
 class Sha256Tests(unittest.TestCase):
     def test_verified_both_targets_and_fips180_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"sha256_{arch}_") as d:
                 obj = Path(d) / "sha256.o"
@@ -101,10 +95,8 @@ class Sha256Tests(unittest.TestCase):
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
                 self.assertTrue(all(not v["ok"] for v in bad_audit["verifiers"].values()), bad_audit)
 
-                if native_arch == arch:
-                    shared = obj.with_suffix(".so")
-                    subprocess.run(["cc", "-shared", "-o", shared, obj], check=True)
-                    fn = getattr(ctypes.CDLL(str(shared)), ode_canon.accord_symbol(CONTRACT_ID))
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
                     fn.restype = None
 

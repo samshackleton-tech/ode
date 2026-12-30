@@ -27,6 +27,6 @@ python3 examples/blake2b/test_blake2b.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte code tampering and wrong-algorithm source changes are refused, and
-on Linux links the verified object and checks full multi-block BLAKE2b-512,
+on Linux or an Apple M series links the verified object and checks full multi-block BLAKE2b-512,
 BLAKE2b-256, and keyed BLAKE2b hashing against RFC 7693 test vectors and
 randomized inputs compared with Python's `hashlib.blake2b`.

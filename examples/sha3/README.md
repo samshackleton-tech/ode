@@ -29,7 +29,7 @@ python3 examples/sha3/test_sha3.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte code tampering and wrong-algorithm source changes are refused, and
-on Linux links the verified object and runs all six FIPS 202 sponge
+on Linux or an Apple M series links the verified object and runs all six FIPS 202 sponge
 instantiations (SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128, and
 SHAKE256) against official vectors and randomized multi-block / multi-squeeze
 inputs compared with Python's `hashlib`.

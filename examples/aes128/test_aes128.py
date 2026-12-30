@@ -7,27 +7,26 @@ Packs and verifies `aes128_encrypt` on both targets with both standalone
 verifiers (`accord-verify-lean` and `accord-verify-rust`), checks `trace == "nothing"`,
 confirms that single-byte machine-code tampering and cryptographic source
 mutations (wrong round constant, wrong S-box affine mask, dropped MixColumns
-reduction term) are refused, and on Linux links the verified object and runs
+reduction term) are refused, and on Linux or an Apple M series links the verified object and runs
 it against FIPS 197 Appendix B, FIPS 197 Appendix C.1, NIST SP 800-38A
 Section F.1.1 (ECB-AES128), and 50 randomized (key, plaintext) pairs checked
 against an independent pure-Python FIPS 197 reference implementation.
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "aes128.ode"
@@ -109,11 +108,6 @@ def _text_offset(elf_bytes):
 
 class Aes128Tests(unittest.TestCase):
     def test_verified_both_targets_and_fips197_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"aes128_{arch}_") as d:
                 obj = Path(d) / "aes128.o"
@@ -131,11 +125,8 @@ class Aes128Tests(unittest.TestCase):
                 bad_audit = ode_audit.audit(bytes(raw), CONTRACT_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
 
-                if arch == native_arch:
-                    so = Path(d) / "aes128.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(obj)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{CONTRACT_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [ctypes.POINTER(ctypes.c_uint8)] * 3
                     fn.restype = None
 

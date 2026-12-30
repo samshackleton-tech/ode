@@ -8,26 +8,25 @@ contract ID of `keccak_f1600` (`nrhn2y7x...`) before Alice compiles any
 Keccak-f[1600] machine code, joins both objects via `ode_link.join` with
 no re-proving on x86-64 and AArch64, audits the linked objects with both
 verifiers (`accord-verify-lean` and `accord-verify-rust`), checks tamper refusal on both
-machine code and source, and on Linux executes the linked library natively
+machine code and source, and on Linux or an Apple M series executes the linked library natively
 against FIPS 202 SHA3-256 vectors and randomized lengths 0..1000 bytes.
 """
 import ctypes
 import hashlib
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_link
 
@@ -69,11 +68,6 @@ def _text_offset(elf_bytes):
 
 class Sha3256ComposeTests(unittest.TestCase):
     def test_bob_before_alice_link_and_native_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"sha3_256_{arch}_") as d:
                 bob_o = Path(d) / "sha3_256.o"
@@ -110,11 +104,8 @@ class Sha3256ComposeTests(unittest.TestCase):
                 bad_aud = ode_audit.audit(bytes(bad), SHA3_256_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_aud), bad_aud)
 
-                if arch == native_arch:
-                    so = Path(d) / "sha3_256.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(linked_o)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{SHA3_256_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(linked_o, SHA3_256_ID)
                     fn.argtypes = [
                         ctypes.POINTER(ctypes.c_uint8),
                         ctypes.POINTER(ctypes.c_uint8),

@@ -33,6 +33,6 @@ python3 examples/lz4/test_lz4.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte code tampering and dropped bounds/zero-offset guards are refused,
-and on Linux links the verified object and runs it against structured LZ4
+and on Linux or an Apple M series links the verified object and runs it against structured LZ4
 blocks, 100 randomized compressor roundtrips, and 200 fuzzed byte streams
 compared with a reference Python LZ4 block decoder.

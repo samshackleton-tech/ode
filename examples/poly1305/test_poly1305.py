@@ -5,26 +5,25 @@
 
 Packs and verifies `poly1305_mac` on both targets with both verifiers
 (`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
-are refused, and on Linux links the verified object and runs it against the
+are refused, and on Linux or an Apple M series links the verified object and runs it against the
 RFC 8439 Section 2.5.2 test vector and randomized inputs across empty,
 partial, exact-block, and multi-block lengths.
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "poly1305.ode"
@@ -99,17 +98,9 @@ class Poly1305Tests(unittest.TestCase):
             for name, v in bad["verifiers"].items():
                 self.assertFalse(v["ok"], (name, v))
 
-            # Native C-ABI execution on Linux (x86_64 or arm64).
-            arch_map = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
-            native = arch_map.get(platform.machine().lower())
-            if sys.platform == "linux" and native in objs:
-                so = Path(tmp) / "libpoly1305.so"
-                subprocess.run(
-                    ["cc", "-shared", "-Wl,-z,noexecstack", str(objs[native]), "-o", str(so)],
-                    check=True,
-                )
-                lib = ctypes.CDLL(str(so))
-                fn = getattr(lib, f"accord_{ids[native]}")
+            # Native C-ABI execution.
+            if native.MACHINE in objs:
+                fn = native.function(objs[native.MACHINE], ids[native.MACHINE])
                 fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
                 fn.restype = None
 

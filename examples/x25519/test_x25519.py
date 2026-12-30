@@ -6,27 +6,26 @@
 Packs and verifies `x25519` on both targets with both verifiers (`accord-verify-lean`
 and `accord-verify-rust`), checks that single-byte machine-code tampering and
 cryptographic implementation bugs (wrong `a24` constant, dropped scalar
-clamping, broken constant-time swap) are refused, and on Linux links the
+clamping, broken constant-time swap) are refused, and on Linux or an Apple M series links the
 verified object and runs it against all RFC 7748 §5.2 vectors (including
 1,000 iterated multiplications), §6.1 Alice-Bob key exchange, low-order /
 non-canonical curve points, and 20 randomized Diffie-Hellman exchanges.
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "x25519.ode"
@@ -50,11 +49,6 @@ def _text_offset(elf_bytes):
 
 class X25519Tests(unittest.TestCase):
     def test_verified_both_targets_and_rfc7748_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"x25519_{arch}_") as d:
                 obj = Path(d) / "x25519.o"
@@ -72,11 +66,8 @@ class X25519Tests(unittest.TestCase):
                 bad_audit = ode_audit.audit(bytes(raw), CONTRACT_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
 
-                if arch == native_arch:
-                    so = Path(d) / "x25519.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(obj)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{CONTRACT_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [ctypes.POINTER(ctypes.c_uint8)] * 3
                     fn.restype = None
 

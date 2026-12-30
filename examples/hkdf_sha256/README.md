@@ -58,6 +58,6 @@ python3 examples/hkdf_sha256/test_hkdf_sha256.py
 The test proves Bob's objects before HMAC-SHA256 or SHA-256 are compiled,
 links all three layers on x86-64 and AArch64, verifies every composed
 object with both verifiers, checks `ode check`, single-byte `.text`
-tampering, and source-mutation refusals, and on Linux links the composed
+tampering, and source-mutation refusals, and on Linux or an Apple M series links the composed
 objects and checks all three RFC 5869 Appendix A test vectors plus
 randomized length grids against Python's `hmac` and `hashlib.sha256`.

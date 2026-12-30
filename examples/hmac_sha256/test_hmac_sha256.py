@@ -14,7 +14,7 @@ Demonstrates independent composition on both x86-64 and AArch64:
    `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 4. Checks that single-byte `.text` tampering and wrong-algorithm source
-   changes are refused, and on Linux links the composed object and runs
+   changes are refused, and on Linux or an Apple M series links the composed object and runs
    it against all 7 RFC 4231 test vectors plus an 81-case key/message
    length grid compared with Python's `hmac` + `hashlib.sha256`.
 """
@@ -22,20 +22,19 @@ import ctypes
 import hashlib
 import hmac
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_canon
 import ode_link
@@ -146,17 +145,9 @@ class HmacSha256Tests(unittest.TestCase):
             for name, v in bad["verifiers"].items():
                 self.assertFalse(v["ok"], (name, v))
 
-            # Native Linux C-ABI execution against RFC 4231 + 81-case length grid.
-            arch_map = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
-            native = arch_map.get(platform.machine().lower())
-            if sys.platform == "linux" and native in composed_objs:
-                so = tmp / "libhmac_sha256.so"
-                subprocess.run(
-                    ["cc", "-shared", "-Wl,-z,noexecstack", str(composed_objs[native]), "-o", str(so)],
-                    check=True,
-                )
-                lib = ctypes.CDLL(str(so))
-                fn = getattr(lib, f"accord_{CONTRACT_ID}")
+            # Native C-ABI execution against RFC 4231 + 81-case length grid.
+            if native.MACHINE in composed_objs:
+                fn = native.function(composed_objs[native.MACHINE], CONTRACT_ID)
                 fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64]
                 fn.restype = None
 

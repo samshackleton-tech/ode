@@ -35,6 +35,6 @@ python3 examples/sha3_256/test_sha3_256.py
 The test proves Bob's caller before Alice's supplier, compiles Alice's
 Keccak-f[1600], joins both objects with `accord link`, verifies the linked
 binary with both verifiers on x86-64 and AArch64, checks single-byte code and
-source tamper refusals, and on Linux links and runs the C-ABI library against
+source tamper refusals, and on Linux or an Apple M series links and runs the C-ABI library against
 official FIPS 202 SHA3-256 vectors and randomized lengths 0..1000 bytes
 compared with `hashlib.sha3_256`.

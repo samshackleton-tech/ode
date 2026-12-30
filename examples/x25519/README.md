@@ -33,7 +33,7 @@ python3 examples/x25519/test_x25519.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte machine-code tampering and mutated `a24`/clamping/swap variants are
-refused, and on Linux links the verified object and runs all RFC 7748 §5.2 test
+refused, and on Linux or an Apple M series links the verified object and runs all RFC 7748 §5.2 test
 vectors (including 1,000 iterated multiplications), §6.1 Alice-Bob key
 exchange, 12 low-order / non-canonical curve points, and 20 randomized
 Diffie-Hellman exchanges.

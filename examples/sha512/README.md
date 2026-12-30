@@ -29,6 +29,6 @@ python3 examples/sha512/test_sha512.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte code tampering and wrong-algorithm source changes are refused, and
-on Linux links the verified object and checks full multi-block SHA-512 and
+on Linux or an Apple M series links the verified object and checks full multi-block SHA-512 and
 SHA-384 hashing against FIPS 180-4 test vectors and randomized inputs compared
 with Python's `hashlib.sha512` and `hashlib.sha384`.

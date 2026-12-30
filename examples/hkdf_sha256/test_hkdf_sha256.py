@@ -18,7 +18,7 @@ Demonstrates three-layer independent composition on both x86-64 and AArch64:
    `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 5. Checks `ode check`, single-byte `.text` tampering, and wrong-algorithm
-   source mutations, and on Linux links the three-layer composed objects and
+   source mutations, and on Linux or an Apple M series links the three-layer composed objects and
    runs all three RFC 5869 Appendix A test vectors plus randomized length
    grids against Python's `hmac` + `hashlib.sha256`.
 """
@@ -26,7 +26,6 @@ import ctypes
 import hashlib
 import hmac
 from pathlib import Path
-import platform
 import random
 import struct
 import subprocess
@@ -36,10 +35,11 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_canon
 import ode_link
@@ -114,19 +114,6 @@ def _text_offset(elf_bytes):
         if shstr[sh_name:end] == b".text":
             return struct.unpack_from("<QQ", elf_bytes, sh + 24)
     raise AssertionError("no .text section")
-
-
-def _load_so(obj_path: Path, sym: str, argtypes, tmp: Path):
-    so = tmp / f"lib_{obj_path.stem}.so"
-    subprocess.run(
-        ["cc", "-shared", "-Wl,-z,noexecstack", str(obj_path), "-o", str(so)],
-        check=True,
-    )
-    lib = ctypes.CDLL(str(so))
-    fn = getattr(lib, sym)
-    fn.argtypes = argtypes
-    fn.restype = None
-    return lib, fn
 
 
 class HkdfSha256Tests(unittest.TestCase):
@@ -208,17 +195,15 @@ class HkdfSha256Tests(unittest.TestCase):
             for name, v in bad["verifiers"].items():
                 self.assertFalse(v["ok"], (name, v))
 
-            # Native Linux C-ABI execution against RFC 5869 Appendix A + randomized grids.
-            arch_map = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
-            native = arch_map.get(platform.machine().lower())
-            if sys.platform == "linux" and ("hkdf_sha256", native) in composed:
+            # Native C-ABI execution against RFC 5869 Appendix A + randomized grids.
+            if ("hkdf_sha256", native.MACHINE) in composed:
                 slice_args = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64]
-                _l1, fn_ext = _load_so(composed[("hkdf_extract", native)], f"accord_{EXTRACT_ID}", slice_args, tmp)
-                _l2, fn_hkdf = _load_so(composed[("hkdf_sha256", native)], f"accord_{HKDF_ID}", slice_args, tmp)
-                _l3, fn_exp32 = _load_so(
-                    composed[("hkdf_expand_label32", native)], f"accord_{EXPAND32_ID}",
-                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], tmp,
-                )
+                fn_ext = native.function(composed[("hkdf_extract", native.MACHINE)], EXTRACT_ID)
+                fn_ext.argtypes, fn_ext.restype = slice_args, None
+                fn_hkdf = native.function(composed[("hkdf_sha256", native.MACHINE)], HKDF_ID)
+                fn_hkdf.argtypes, fn_hkdf.restype = slice_args, None
+                fn_exp32 = native.function(composed[("hkdf_expand_label32", native.MACHINE)], EXPAND32_ID)
+                fn_exp32.argtypes, fn_exp32.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], None
 
                 def run_slice(fn, out_len, a: bytes, b: bytes) -> bytes:
                     out = (ctypes.c_uint8 * out_len)()
@@ -267,18 +252,16 @@ class HkdfSha256Tests(unittest.TestCase):
                         inst_o = tmp / f"hkdf_info{n}.o"
                         ri = ode_audit.pack_verified(
                             str(inst_path), str(inst_o), fn_name="hkdf_expand_label32",
-                            target=native, verifier="both", stores=[str(HERE)],
+                            target=native.MACHINE, verifier="both", stores=[str(HERE)],
                         )
                         full_i = tmp / f"hkdf_info{n}_full.o"
                         ji = ode_link.join(
-                            [inst_o.read_bytes(), hmac_objs[native].read_bytes(), sha_objs[native].read_bytes()],
+                            [inst_o.read_bytes(), hmac_objs[native.MACHINE].read_bytes(), sha_objs[native.MACHINE].read_bytes()],
                             str(full_i), verifier="both",
                         )
                         self.assertEqual(ji["verdict"], "shown", (label, ji))
-                        _li, fn_i = _load_so(
-                            full_i, f"accord_{ri['contract_b32']}",
-                            [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], tmp,
-                        )
+                        fn_i = native.function(full_i, ri['contract_b32'])
+                        fn_i.argtypes, fn_i.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], None
                         out_i = (ctypes.c_uint8 * 96)()
                         prk_b = bytes.fromhex(exp_prk)
                         fn_i(out_i, (ctypes.c_uint8 * 32)(*prk_b), (ctypes.c_uint8 * n)(*info))

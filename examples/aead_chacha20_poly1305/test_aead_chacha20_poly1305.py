@@ -16,26 +16,25 @@ Demonstrates two-supplier composition on both x86-64 and AArch64:
    `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 4. Checks single-byte `.text` tampering and wrong-algorithm source mutations,
-   and on Linux links the composed objects and checks the official RFC 8439
+   and on Linux or an Apple M series links the composed objects and checks the official RFC 8439
    Section 2.8.2 test vector, forgery rejection (zeroed plaintext on any AAD,
    ciphertext, or tag tamper), and 32 randomized seal/open roundtrips.
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_canon
 import ode_link
@@ -124,19 +123,6 @@ def _text_offset(elf_bytes):
     raise AssertionError("no .text section")
 
 
-def _load_so(obj_path: Path, sym: str, argtypes, restype, tmp: Path):
-    so = tmp / f"lib_{obj_path.stem}.so"
-    subprocess.run(
-        ["cc", "-shared", "-Wl,-z,noexecstack", str(obj_path), "-o", str(so)],
-        check=True,
-    )
-    lib = ctypes.CDLL(str(so))
-    fn = getattr(lib, sym)
-    fn.argtypes = argtypes
-    fn.restype = restype
-    return lib, fn
-
-
 class AeadChaCha20Poly1305Tests(unittest.TestCase):
     def test_two_supplier_composition_and_rfc8439_vectors(self):
         with TemporaryDirectory() as tmp:
@@ -199,18 +185,12 @@ class AeadChaCha20Poly1305Tests(unittest.TestCase):
             for name, v in bad["verifiers"].items():
                 self.assertFalse(v["ok"], (name, v))
 
-            # Native Linux C-ABI execution against RFC 8439 Section 2.8.2 + forgery + roundtrips.
-            arch_map = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
-            native = arch_map.get(platform.machine().lower())
-            if sys.platform == "linux" and ("aead_seal", native) in composed:
-                _ls, fn_seal = _load_so(
-                    composed[("aead_seal", native)], f"accord_{SEAL_ID}",
-                    [ctypes.c_void_p] * 5, None, tmp,
-                )
-                _lo, fn_open = _load_so(
-                    composed[("aead_open", native)], f"accord_{OPEN_ID}",
-                    [ctypes.c_void_p] * 5, ctypes.c_uint8, tmp,
-                )
+            # Native C-ABI execution against RFC 8439 Section 2.8.2 + forgery + roundtrips.
+            if ("aead_seal", native.MACHINE) in composed:
+                fn_seal = native.function(composed[("aead_seal", native.MACHINE)], SEAL_ID)
+                fn_seal.argtypes, fn_seal.restype = [ctypes.c_void_p] * 5, None
+                fn_open = native.function(composed[("aead_open", native.MACHINE)], OPEN_ID)
+                fn_open.argtypes, fn_open.restype = [ctypes.c_void_p] * 5, ctypes.c_uint8
 
                 def run_seal(key: bytes, nonce: bytes, aad: bytes, pt: bytes) -> bytes:
                     out = (ctypes.c_uint8 * 130)()

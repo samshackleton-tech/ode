@@ -5,27 +5,26 @@
 
 Packs and verifies `blake2b_compress` on both targets with both verifiers
 (`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
-are refused, and on Linux links the verified object and runs it against
+are refused, and on Linux or an Apple M series links the verified object and runs it against
 RFC 7693 test vectors (512-bit, 256-bit, and keyed) plus randomized
 multi-block inputs compared with `hashlib.blake2b`.
 """
 import ctypes
 import hashlib
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "blake2b.ode"
@@ -104,11 +103,6 @@ def _run_blake2b(fn, msg, *, digest_size=64, key=b""):
 
 class Blake2bTests(unittest.TestCase):
     def test_verified_both_targets_and_rfc7693_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"blake2b_{arch}_") as d:
                 obj = Path(d) / "blake2b.o"
@@ -125,11 +119,8 @@ class Blake2bTests(unittest.TestCase):
                 bad_audit = ode_audit.audit(bytes(raw), CONTRACT_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
 
-                if arch == native_arch:
-                    so = Path(d) / "blake2b.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(obj)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{CONTRACT_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [
                         ctypes.POINTER(ctypes.c_uint64),
                         ctypes.POINTER(ctypes.c_uint64),

@@ -5,7 +5,7 @@
 
 Packs and verifies `keccak_f1600` on both targets with both verifiers
 (`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
-are refused, and on Linux links the verified object and runs all six
+are refused, and on Linux or an Apple M series links the verified object and runs all six
 FIPS 202 standards (SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128,
 and SHAKE256) against official vectors and randomized multi-block /
 multi-squeeze inputs compared with Python's `hashlib`.
@@ -13,20 +13,19 @@ multi-squeeze inputs compared with Python's `hashlib`.
 import ctypes
 import hashlib
 from pathlib import Path
-import platform
 import random
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 
 SOURCE = HERE / "keccak_f1600.ode"
@@ -109,11 +108,6 @@ def _run_sponge(fn, msg, rate, suffix, out_len):
 
 class Sha3Tests(unittest.TestCase):
     def test_verified_both_targets_and_fips202_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"sha3_{arch}_") as d:
                 obj = Path(d) / "keccak.o"
@@ -130,11 +124,8 @@ class Sha3Tests(unittest.TestCase):
                 bad_audit = ode_audit.audit(bytes(raw), CONTRACT_ID, verifier="both")
                 self.assertFalse(ode_audit.holds(bad_audit), bad_audit)
 
-                if arch == native_arch:
-                    so = Path(d) / "keccak.so"
-                    subprocess.run(["cc", "-shared", "-o", str(so), str(obj)], check=True)
-                    lib = ctypes.CDLL(str(so))
-                    fn = getattr(lib, f"accord_{CONTRACT_ID}")
+                if arch == native.MACHINE:
+                    fn = native.function(obj, CONTRACT_ID)
                     fn.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
                     fn.restype = None
 

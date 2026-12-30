@@ -20,4 +20,4 @@ From the repository root (after building both verifiers):
 python3 examples/sha256/test_sha256.py
 ```
 
-`test_sha256.py` verifies both targets against that single contract ID with both verifiers, checks that flipping a byte in `.text` or tampering with the source (a round constant off by one, a rotation off by one, or fifteen schedule shifts instead of sixteen) is refused, and on Linux links the verified object into a shared library and executes it against `hashlib.sha256` on FIPS 180-4 single-block and multi-block test vectors plus 20 randomized inputs.
+`test_sha256.py` verifies both targets against that single contract ID with both verifiers, checks that flipping a byte in `.text` or tampering with the source (a round constant off by one, a rotation off by one, or fifteen schedule shifts instead of sixteen) is refused, and on Linux or an Apple M series links the verified object into a shared library and executes it against `hashlib.sha256` on FIPS 180-4 single-block and multi-block test vectors plus 20 randomized inputs.

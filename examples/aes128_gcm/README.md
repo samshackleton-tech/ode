@@ -55,6 +55,6 @@ The test proves Bob's objects in isolation without Alice's AES-128 source,
 compiles Alice's `aes128_encrypt`, links both objects with no re-proving,
 audits the linked libraries on both targets with both verifiers, checks that
 single-byte `.text` edits and mutated GHASH / `J0` / forgery-zeroing variants
-are refused, and on Linux executes official NIST SP 800-38D Test Cases 1–4,
+are refused, and on Linux or an Apple M series executes official NIST SP 800-38D Test Cases 1–4,
 single-bit forgery rejection (all-zero plaintext), and 30 randomized
 variable-length roundtrips against an independent pure-Python reference.

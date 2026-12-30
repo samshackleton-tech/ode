@@ -51,6 +51,6 @@ python3 examples/sealed_box/test_sealed_box.py
 The test runs Bob's isolated proof before compiling any supplier, compiles all
 seven suppliers independently, links all eight objects with no re-proving,
 audits both final binaries on both verifiers (and checks single-byte `.text`
-tamper refusal), and on Linux executes end-to-end sealing, opening, RFC
+tamper refusal), and on Linux or an Apple M series executes end-to-end sealing, opening, RFC
 reference verification, five single-bit forgery rejections (confirming `False`
 and all-zero output), and five randomized sender/receiver roundtrips.

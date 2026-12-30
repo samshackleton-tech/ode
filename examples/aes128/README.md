@@ -33,7 +33,7 @@ python3 examples/aes128/test_aes128.py
 
 The test compiles and verifies both targets with both verifiers, checks that
 single-byte machine-code tampering and mutated round-constant, S-box, and
-`MixColumns` variants are refused, and on Linux links the verified object and
+`MixColumns` variants are refused, and on Linux or an Apple M series links the verified object and
 runs FIPS 197 Appendix B, Appendix C.1, NIST SP 800-38A Section F.1.1
 (ECB-AES128), and 50 randomized `(key, plaintext)` pairs checked against an
 independent pure-Python FIPS 197 reference.

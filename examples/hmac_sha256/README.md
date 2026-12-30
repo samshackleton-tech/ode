@@ -35,6 +35,6 @@ python3 examples/hmac_sha256/test_hmac_sha256.py
 The test proves Bob's object before Alice compiles SHA-256, links both
 objects on x86-64 and AArch64, verifies the composed object with both
 verifiers, checks single-byte `.text` and source tampering refusals, and
-on Linux links the composed object and checks all 7 RFC 4231 test vectors
+on Linux or an Apple M series links the composed object and checks all 7 RFC 4231 test vectors
 plus an 81-case key/message length grid against Python's `hmac` and
 `hashlib.sha256`.

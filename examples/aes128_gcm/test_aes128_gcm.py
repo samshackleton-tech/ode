@@ -16,7 +16,7 @@ contract hash with `examples/aes128/aes128.ode`:
      Carol audits each self-contained 70-function library with both standalone
      verifiers (`accord-verify-lean` and `accord-verify-rust`), checking single-byte `.text`
      tampering and cryptographic source mutations are refused.
-  4. On Linux, both linked libraries run natively against official NIST SP
+  4. On Linux or an Apple M series, both linked libraries run natively against official NIST SP
      800-38D Test Cases 1–4 (empty/empty, 16 B, 64 B, and 60 B partial PT +
      20 B partial AAD), single-bit forgery mutations (confirming `False` and
      all-zero plaintext output), and 30 randomized variable-length roundtrips
@@ -24,21 +24,20 @@ contract hash with `examples/aes128/aes128.ode`:
 """
 import ctypes
 from pathlib import Path
-import platform
 import random
 import shutil
 import struct
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for d in (ROOT / "lang", ROOT / "proof-core"):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples"):
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import native
 import ode_audit
 import ode_link
 
@@ -157,11 +156,6 @@ def _text_offset(elf_bytes):
 
 class Aes128GcmTests(unittest.TestCase):
     def test_composed_both_targets_and_nist_vectors(self):
-        native_arch = (
-            "x86_64" if platform.system() == "Linux" and platform.machine() == "x86_64"
-            else "arm64" if platform.system() == "Linux" and platform.machine() == "aarch64"
-            else None
-        )
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"aes128_gcm_{arch}_") as d:
                 dp = Path(d)
@@ -216,15 +210,9 @@ class Aes128GcmTests(unittest.TestCase):
                     self.assertFalse(ode_audit.holds(bad_au), bad_au)
                     linked_paths[label] = linked
 
-                if arch == native_arch:
-                    seal_so = dp / "seal.so"
-                    open_so = dp / "open.so"
-                    subprocess.run(["cc", "-shared", "-o", str(seal_so), str(linked_paths["seal"])], check=True)
-                    subprocess.run(["cc", "-shared", "-o", str(open_so), str(linked_paths["open"])], check=True)
-                    ls = ctypes.CDLL(str(seal_so))
-                    lo = ctypes.CDLL(str(open_so))
-                    f_seal = getattr(ls, f"accord_{SEAL_CID}")
-                    f_open = getattr(lo, f"accord_{OPEN_CID}")
+                if arch == native.MACHINE:
+                    f_seal = native.function(linked_paths["seal"], SEAL_CID)
+                    f_open = native.function(linked_paths["open"], OPEN_CID)
                     f_seal.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
                     f_seal.restype = None
                     f_open.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
