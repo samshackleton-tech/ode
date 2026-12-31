@@ -1,6 +1,7 @@
 """Fresh readers say what contracts in the Accord language mean, with no explanation of the language.
 
-    python3 paper/EXPERIMENTS/accord_readers.py OUT.json      (needs a model key; about 30 calls)
+    python3 paper/EXPERIMENTS/accord_readers.py OUT.json               (needs a model key; about 30 calls)
+    python3 paper/EXPERIMENTS/accord_readers.py OUT.json REPORT.txt    (the readers have the report)
 """
 import concurrent.futures, json, os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -58,15 +59,19 @@ def ask(job):
             return {"model": model, "role": role, "order": order, **json.loads(re.search(r"\{.*\}", reply, re.S)[0])}
         except Exception as x: err = repr(x)[:300]
     return {"model": model, "role": role, "order": order, "error": err}
-def main(out):
+def main(out, report_text=None):
     jobs = []
-    for order in ("first", "last"):
+    if report_text:
+        MODELS[1], MODELS[3] = "google/gemini-3.8-flash", "mistralai/mistral-large-4-0"
+    for order in ("first",) if report_text else ("first", "last"):
         text = []
         for n in SHOWN:
             with open(os.path.join(ROOT, "paper", "examples", "accord-language", n + ".acc")) as f: s = f.read()
             for a, b in SUFFIX.get(n, []) if order == "last" else []:
                 assert s.count(a) == 1, (n, a); s = s.replace(a, b)
             text.append("--- %s ---\n%s" % (n, re.sub(r"@(\w+)", lambda m: "<ID of the contract of %s>" % m[1], s)))
+        if report_text:
+            with open(report_text) as f: text = ["The report on the language:\n\n" + f.read() + "\n\nThe contracts:\n"] + text
         jobs += [(m, r, order, "\n".join(text)) for m in MODELS for r in ROLES]
     with concurrent.futures.ThreadPoolExecutor(15) as ex: got = list(ex.map(ask, jobs))
     with open(out, "w") as f: json.dump(got, f, indent=1)
@@ -80,4 +85,4 @@ def report(got):
         r = {o: [norm(g["answers"].get(n)) == a for g in good if g["order"] == o] for o in ("first", "last")}
         wrong = sorted({str(g["answers"].get(n)) for g in good if norm(g["answers"].get(n)) != a})
         print("%-13s %2d/%2d  %2d/%2d  %s" % (n, sum(r["first"]), len(r["first"]), sum(r["last"]), len(r["last"]), wrong or ""))
-if __name__ == "__main__": main(sys.argv[1])
+if __name__ == "__main__": main(*sys.argv[1:])
