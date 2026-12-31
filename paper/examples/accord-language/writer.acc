@@ -12,6 +12,7 @@ procedure write
     may change written
     may reveal everything
     may use 64 bytes of stack
+    may run forever
     ensures -1 <= count <= len(data)
     ensures written = (if count > 0 then old written ++ data[0..<count] else old written)
     leaves open count
