@@ -1376,6 +1376,8 @@ def tail_call_eligible(expr, lowerer):
     Shared by frame planning (`allocate_vars`) and emission (`ode_hl.py`)."""
     if not _expr_is_tail_call(expr, lowerer.fn_names, lowerer.fn_name):
         return False
+    if {expr.name, lowerer.fn_name} & lowerer.ensures_fact:      # (such as `ensures result < 9`: the verifiers take what a callee promises at its return, which a jump does not come back to)
+        return False
     if lowerer.extra_preserves:
         return False
     c_abi_regs = ARM_ARGS if lowerer.arch == "arm64" else X86_ARGS

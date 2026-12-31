@@ -96,10 +96,11 @@ def _check_calls_and_returns(stmts, fn):
 
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), has_return=True):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, ensures_fact=frozenset(), allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), has_return=True):
         self.fn_name = fn_name
         self.fn_line = int(fn_line or 1)
         self.extra_preserves = tuple(extra_preserves or ())
+        self.ensures_fact = ensures_fact      # the functions whose contracts say more of a result, or of numbers given, than an equation
         self.has_return = bool(has_return)
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -2953,7 +2954,7 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True, source_lines=(), first_line=1, param_storage=None):
+def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True, source_lines=(), first_line=1, param_storage=None, ensures_fact=frozenset()):
     """Deterministically lower pre-typed Ode 2.0 `hl_ast` statements to `odec` assembly + metadata."""
     import copy as _copy
     stmts = _copy.deepcopy(stmts)
@@ -2972,14 +2973,14 @@ def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, exp
             _declared_on_stack(stmts, local_on_stack, arch)
 
     def _run_once(ep, allow_r11=True):
-        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, ensures_fact=ensures_fact, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
         try:
             return lw, lw.lower()
         except HLErr as exc:
             if arch == "x86_64" and allow_r11 and lw._alloc_scratch_regs and (
                 "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
             ):
-                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, ensures_fact=ensures_fact, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
                 return lw2, lw2.lower()
             raise
 

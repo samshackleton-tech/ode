@@ -972,7 +972,7 @@ class DirectLowerer:
         }
         ret_var = "result"
         ret_eq_line = None
-        has_ret_postfact = False
+        has_ret_postfact = has_fact = False      # (what is said of the result other than an equation; anything of that kind, of the result or not)
         ret_below_from_ensures = None
         bool_param_names = {
             p.name for p in fn.params
@@ -1344,6 +1344,7 @@ class DirectLowerer:
                         pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, err_cls=Ode2LowerErr, src=self.src)
                         for part in split_conj_clauses([pf_e]):
                             acc_clauses.append(f"ensures {format_expr(part)}")
+                            has_fact = True
                             if fn.ret is not None and ("result" in self._free_vars(part, set())):
                                 has_ret_postfact = True
                         continue
@@ -1385,7 +1386,7 @@ class DirectLowerer:
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact and ret_below_from_ensures is not None:
             acc_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")
-            has_ret_postfact = True
+            has_ret_postfact = has_fact = True
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact:
             raise Ode2LowerErr(
@@ -1517,6 +1518,7 @@ class DirectLowerer:
             "acc_ret": acc_ret,
             "ret_interval": ret_interval,
             "acc_clauses": acc_clauses,
+            "ensures_fact": has_fact,
             "explicit_stack": explicit_stack,
             "stack_budget": stack_budget,
             "base_needs": base_needs,

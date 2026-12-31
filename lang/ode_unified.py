@@ -251,6 +251,7 @@ def _lower_all_hl(fns, src, target, *, file_consts=None, spec_def_names=None):
                 ret_e = e_s
                 break
         callee_ret_specs[f["name"]] = (cparams, ret_e, (lo, hi))
+    ensures_fact = frozenset(f["name"] for f in fns if f["ensures_fact"])
     callee_needs = {}
     callee_stack = {}
 
@@ -305,6 +306,7 @@ def _lower_all_hl(fns, src, target, *, file_consts=None, spec_def_names=None):
                 stack_budget=budget,
                 on_stack=on_stack,
                 param_storage=fn_rec.get("param_storage"),
+                ensures_fact=ensures_fact,
                 fn_line=fn_rec["line"],
                 file_consts=file_consts,
                 spec_def_names=spec_def_names,
