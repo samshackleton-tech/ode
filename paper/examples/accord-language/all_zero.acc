@@ -9,6 +9,9 @@ program spec
     may change input, output
     may reveal everything
     may use any stack
+    may run forever
+    requires input.received = [] and not input.ended
+    requires output.written = []
     ensures if status = 0 then input.ended and output.written = answer
     leaves open input, output, status
     where answer = (if every byte in input.received has byte = 0 then "1\n" else "0\n")

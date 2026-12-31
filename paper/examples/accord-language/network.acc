@@ -1,6 +1,6 @@
 accord 1
 
-definition Connection = { host: []u8, received: []u8, sent: []u8 }
+definition Connection = kind { host: []u8, received: []u8, sent: []u8 }
 
 definition opened(before: []Connection, after: []Connection, number: i64) =
     if number = -1 then after = before

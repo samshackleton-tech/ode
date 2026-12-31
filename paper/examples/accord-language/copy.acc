@@ -4,12 +4,16 @@ definition Reader = spec @reader
 definition Writer = spec @writer
 
 // Even if it is stopped halfway, the output is a beginning of the input.
+// It may run forever, since the input may never end.
 program spec
     takes input: Reader, output: Writer
     returns status: u8
     may change input, output
     may reveal everything
     may use any stack
+    may run forever
+    requires input.received = [] and not input.ended
+    requires output.written = []
     always len(output.written) <= len(input.received)
     always output.written = input.received[0..<len(output.written)]
     ensures if status = 0 then input.ended and output.written = input.received

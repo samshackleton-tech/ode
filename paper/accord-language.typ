@@ -194,7 +194,7 @@
 
 #v(0.75em)
 
-An Accord contract says exactly what a piece of code does, so that you can use the code without reading it. You write the contract, or you read one that somebody offers you. The code arrives as machine code with a proof attached. A verifier reads all three and tells you whether the code keeps the contract, on every input and not just on those that somebody tried. You can then rely on the contract, whoever wrote the code, in whatever language, with whatever compiler.
+An Accord contract says exactly what a piece of code does, so that you can use the code without reading it. You write the contract, or you read one that somebody offers you. The code arrives as machine code with a proof attached. A verifier reads all three and tells you whether the proof shows that the code keeps the contract, on every input and not just on those that somebody tried. If it does, you can rely on the contract, whoever wrote the code, in whatever language, with whatever compiler.
 
 So the contract is the part that people have to understand, and Accord is designed for reading. Its readers are people who want to be certain what a program does before they use it, security auditors, and programmers. It describes a procedure of forty bytes and a program that uses files and the network with the same few words.
 
@@ -209,7 +209,7 @@ Read it aloud and it says most of what it means. The procedure takes a buffer `a
 #block(width: 100%, above: 0.55em, below: 0.60em)[
   #set par(justify: false, leading: 0.55em, spacing: 0.34em)
   - `index` is at most the length of `a`.
-  - No element before `index` is `b`. Elements are counted from 0, and `0..<index` is the list of numbers from 0 up to, and without, `index`.
+  - No element before `index` is `b`. Elements are counted from 0, and `0..<index` stops just before `index`: `0..<3` is `[0, 1, 2]`.
   - If `index` is less than the length, the element there is `b`.
 ]
 
@@ -217,43 +217,47 @@ Together they leave one answer. For `[7, 9, 9]` and `9` it is 1. For `[7, 9, 9]`
 
 The line `may reveal a, b` is about time. A search that stops at the first match takes longer when the match is further on, so somebody who times it learns something about the buffer. This contract allows that. A contract for comparing passwords would not.
 
-*What a contract does not permit is forbidden.* This one says nothing about writing to memory or using the stack, so the procedure does neither. You never have to wonder what a contract forgot to mention.
+*What a contract does not permit is forbidden.* This one says nothing about writing to memory or using the stack, so the procedure does neither. What a contract leaves out, it rules out.
 
 To find out whether a file keeps the contract, you ask for the contract's ID and then verify the file against it:
 
 #listing(label: "From a contract and a file to a verdict", size: 7.2pt)[#mono("accord id find.acc\naccord verify find.o --contract " + id("find"))]
 
-The ID is a hash of what the contract says (Section 7). Send the contract to a supplier, and the ID tells you whether the code that comes back was proved against the contract that you sent.
+The ID is a hash of what the contract says (Section 7). Send the contract to a supplier, and the ID ties the code that comes back to the contract that you sent.
 
 = The Questions That a Contract Answers
 
-Each clause answers a question that you would otherwise put to the author. Table 1 lists them all. The clauses of a contract may come in any order.
+Each clause answers a question that you would otherwise put to the author. Table 1 lists them. They may come in any order, but `takes` and `returns` come at most once each.
 
 #booktable(
   1, [The clauses, and the question that each one answers],
-  columns: (1.75in, 2.10in, 2.95in),
+  columns: (1.95in, 2.00in, 2.85in),
   breakable: false,
   ([Question], [Clause], [Without the clause]),
   [What do I pass?], [`takes a: []u8, b: u8`], [Nothing. The order is that of the caller's arguments.],
   [What do I get back?], [`returns index: u64`], [Nothing.],
-  [Does it come back?], [`never returns`], [It returns.],
-  [What must I see to first?], [`requires len(buf) > 0`], [Nothing.],
+  [Does an object begin or end here?], [`creates object`, `ends object`], [Neither (Section 5).],
+  [What must be true before I call it?], [`requires len(buf) > 0`], [Nothing.],
   [What can it change?], [`may change acc`], [It changes nothing.],
   [What can others learn from its timing?], [`may reveal a, b` \ `may reveal everything`], [Lengths and addresses, and nothing else (Section 4).],
   [What does it need?], [`may use 64 bytes of stack` \ `may use avx2`], [No stack, and no optional feature of the processor.],
-  [Can others use this at the same time?], [`others may use count`], [No. What it takes is its own until it returns.],
+  [Will it come back?], [`may run forever`], [It returns.],
+  [Can others use this meanwhile?], [`others may use count`], [No. What it takes is its own until it returns.],
   [What is true when it returns?], [`ensures index <= len(a)`], [],
-  [What is true at every moment?], [`always len(sent) <= 8`], [],
-  [What does the contract not settle?], [`leaves open buf`], [Nothing. Every correct implementation gives the same outcome.],
+  [What is true at every moment?], [`always len(c.sent) <= 8`], [],
+  [What does the contract not settle?], [`leaves open buf`], [Nothing. Only one outcome is possible.],
+  [What do these names stand for?], [`where d = decode(src, 0, 0)`], [],
 )
 
 *Before and after.* In a promise, `acc` is the value when the procedure returns, and `old acc` is the value when it was called.
 
-*Together.* All the clauses hold together. An outcome that makes one of them false is ruled out, whatever the others say. In `find`, an `index` of 100 in a buffer of 10 bytes is ruled out by the first promise, so it does not matter that `a[100]` in the third one means nothing.
+*Together.* An outcome is allowed when every clause is true. One false clause rules it out, whatever the others say. Suppose `find` looked for 4 in `[7, 9, 9]` and returned 100. The first promise is false, and that settles it. It does not matter that the second would have to look at `a[3]`, which does not exist.
 
-*Every moment.* A program can be stopped halfway, or run for ever, and then `ensures` says nothing about it. `always` does. Section 6 uses it for a file copy that may be killed and for a server that never ends.
+*Every moment.* A program can be stopped halfway, or run forever, and then `ensures` says nothing about it. `always` does: what it says is true from the call to the return, both included. Section 6 uses it for a file copy that may be killed and for a server that never ends.
 
-*Gaps are visible.* Some contracts settle everything. Others leave a choice on purpose: what is in the rest of a buffer, say, or when a program gives up. The author then has to write `leaves open`, and `accord id` refuses a contract in which two different outcomes are possible for something that is not listed. A reader sees at a glance where to ask further questions.
+*Gaps are visible.* Some contracts settle everything. Others leave a choice on purpose: what is in the rest of a buffer, say, or when a program gives up. Then the author writes `leaves open`. It is a claim that these are the only gaps: once the places that are left open have their values, everything else that the code returns or changes can have only one. A reader sees at a glance where to ask further questions.
+
+*Mistakes in a contract.* `accord check find.acc` looks for gaps that are not listed, for clauses without a value (Section 3), and for requirements that nobody can meet. It can miss some, because no tool can settle every such question. The proof that comes with the code has to show that there are none.
 
 = Definitions
 
@@ -261,7 +265,7 @@ Promises often need mathematics. A _definition_ gives a name to a value, and it 
 
 #listing(label: "quarter_round.acc", size: 7.3pt)[#mono(written("quarter_round"))]
 
-A name followed by parentheses, such as `rotl32(x, 16)`, is always a definition applied to values. The lines after `where` name parts of the expression above them. A definition may state what it `requires` of its values.
+A name followed by parentheses, such as `rotl32(x, 16)`, is a definition applied to values. The only one that is built in is `len`, the length of a list. The lines after `where` name parts of the expression above them, in any order. A definition may state what it `requires` of its values.
 
 *Numbers are exact.* A number is any integer, negative ones included, and adding never overflows. Where a processor's arithmetic wraps round, the contract says so: `(a + b) mod 2**32`. The kinds `u8` to `u64` and `i8` to `i64` say which numbers fit in a place; they do not change what `+` means. `div` and `mod` round down, so `-7 div 2` is $-4$ and `-7 mod 5` is $3$, and the divisor must be above zero.
 
@@ -273,20 +277,22 @@ A name followed by parentheses, such as `rotl32(x, 16)`, is always a definition 
   breakable: false,
   ([], [Forms]),
   [Numbers], [`+`, `-`, `*`, `div`, `mod`, and powers, `2**32`. On numbers from 0 up: `xor`, `bitand`, `bitor`.],
-  [True or false], [`=`, `!=`, `<`, `<=`, `>`, `>=`, and chains such as `0 <= i < n`. `and`, `or`, `not`. `if P then Q`, which is true when `P` is false.],
+  [True or false], [`=`, `!=`, `<`, `<=`, `>`, `>=`, and chains such as `0 <= i < n`. `and`, `or`, `not`. `if P then Q` says nothing when `P` is false, and is then true.],
   [Choice], [`if P then x else y`],
-  [Lists], [`[7, 9, 9]`, `"text"` (its bytes), `len(a)`, `a[i]`, `a ++ b` (one after the other), and `lo..<hi` (the numbers from `lo` up to, and without, `hi`). `a[0..<4]` is the first four elements.],
-  [Going through a list], [`every x in a has P`, `some x in a has P`, `sum x in a of E`, and `list x in a of E`, the list of the values of `E`. They reach as far to the right as they can.],
-  [Records], [`{ ok = true, used = 2 }`, and `r.used` for a part. A dot is used for nothing else.],
+  [Lists], [`[7, 9, 9]`, `"text"` (its bytes), `len(a)`, `a[i]`, `a ++ b` (one after the other), and `lo..<hi` (the numbers `x` with `lo <= x < hi`). `a[0..<4]` is the first four elements.],
+  [Going through a list], [`every x in a has P`, `some x in a has P`, `sum x in a of E`, and `list x in a of E`, the list of the values of `E`. ],
+  [Records], [`{ ok = true, used = 2 }`, and `r.used` for a part. The dot also names the state of an object, as in `input.received`.],
 )
 
-*What could be read in two ways needs parentheses or does not exist.* There is no `^`, which is a power to some readers and an exclusive or to others. `a and b or c` is refused until parentheses say which is meant, as is `a xor b + 1`.
+*What could be read in two ways needs parentheses or does not exist.* There is no `^`, which is a power to some readers and an exclusive or to others. `a and b or c` is refused until parentheses say which is meant, as is `a xor b + 1`. An `if` and the four words that go through a list reach as far to the right as they can, so they too stand in parentheses inside a larger expression.
 
-*Recursion.* A definition may use itself if it names a number that shrinks each time, so that one can see that it comes to an end. Here is a number of variable length, as many file formats write it:
+*Some expressions have no value:* `a[i]` where `a` has no such element, `div` or `mod` by a number that is not above zero, a power or a bit operation with a number below zero, and a definition whose `requires` is not met. Neither has anything that is computed from them, with these exceptions. `and` is false when either side is false, and `or` is true when either is true, whatever the other side is. `every` and `some` are like a long `and` and a long `or`. `if` needs only its condition and the part that it chooses. In a sound contract, every outcome makes some clause false or gives every clause a value.
+
+*Recursion.* A definition may use itself if it names, after `decreases`, a number that is never below 0 where it does so and is smaller each time. So it comes to an end. Definitions may not use each other in a circle. Here is a number of variable length, as many file formats write it:
 
 #listing(label: "varint.acc", size: 7.2pt)[#mono(written("varint"))]
 
-For the bytes `[172, 2]` the value is $44 + 2 dot 128 = 300$, and `used` is 2. When no number can be read, `used` is $-1$, and `leaves open value` tells the caller not to look at `value`.
+For the bytes `[172, 2]` the value is $44 + 2 dot 128 = 300$, and `used` is 2. The caller passes a place for the number, `value`, as a C program would. When no number can be read, `used` is $-1$, and `leaves open value` tells the caller not to look there.
 
 *Sharing.* A definition has an ID of its own, and another contract can use it by that ID:
 
@@ -304,13 +310,15 @@ A procedure is a piece of machine code that is called and returns. Accord descri
   breakable: false,
   ([Kind], [In C], [Rule]),
   [`u8` … `u64`, `i8` … `i64`], [`uint8_t` … `int64_t`], [A register may have more bits than the number. The rest may hold anything, and the code ignores them.],
-  [`bool`], [`bool`], [],
+  [`bool`], [`bool`], [The lowest byte is 0 or 1. The rest of the register may hold anything.],
   [`[8]u32`], [`uint32_t *`, to 8 of them], [The address is a multiple of the size of an element.],
   [`[]u8`], [`uint8_t *`, `size_t`], [Two arguments: the address and the number of elements.],
   [An object], [A pointer to its storage], [Section 5.],
 )
 
-What a procedure may change does not overlap anything else that it is given. The caller sees to this, and to what `requires` says. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use.
+Nothing else can be taken. A result is a number or a `bool`, returned as C returns it. The calling conventions are those of System V for x86-64 and of AAPCS64 for AArch64, and one contract serves both.
+
+The memory that a procedure may change does not overlap any other memory passed to it. The caller sees to this, and to what `requires` says. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use.
 
 #paired(
   "add_into.acc", written("add_into"),
@@ -318,7 +326,7 @@ What a procedure may change does not overlap anything else that it is given. The
   cols: (1.10fr, 10pt, 1fr), size: 6.5pt,
 )
 
-*Timing.* The contract on the right has no `may reveal`, so the code cannot take one path when `c` is true and another when it is false. The exact rule is about the _trace_ of a run: the addresses of the instructions that it executes and of the memory that it reads and writes, in order. Take two runs that start with the same addresses and the same lengths, and in which every expression named by `may reveal` has the same value. Their traces are equal. Such an expression can be any fact about the arguments or the result: `may reveal c` permits everything about `c`, and `may reveal n mod 16` only that much. How long one instruction takes, speculative execution, and the use of power are outside this rule.
+*Timing.* The contract on the right has no `may reveal`, so the code cannot take one path when `c` is true and another when it is false. The exact rule is about the _trace_ of a run: the addresses of the instructions that it executes and of the memory that it reads and writes, in order. Take two runs that start with the same addresses and the same lengths, and in which every expression named by `may reveal` has the same value. Their traces are equal. The contents of memory may differ between the two runs, and that is the point: a difference that the contract does not reveal must not show. Such an expression can be any fact about the arguments or the result: `may reveal c` permits everything about `c`, and `may reveal n mod 16` only that much. How long one instruction takes, speculative execution, and the use of power are outside this rule.
 
 = Objects
 
@@ -328,7 +336,7 @@ Some procedures belong together because they share something that they remember.
 
 *State is what the object means.* The lines `state` name the values that a caller can reason about. How the bytes in storage represent them is the supplier's affair. A supplier of a checksum may say that its state is all the input so far, and store eight bytes. The proof has to connect the two, in one way for all the procedures. State that a procedure may not change stays as it is.
 
-*Storage belongs to the caller*, who sets aside the bytes that the contract asks for and leaves them alone. `creates object` turns them into an object, and `ends object` turns an object back into plain bytes, about which the procedure can then promise, for example, that they are all zero. The address of the object is the first argument of each procedure.
+*Storage belongs to the caller*, who sets aside the bytes that the contract asks for and leaves them alone. A procedure that `creates object` turns them into an object and gives each state its first value, for which it needs no `may change`. One that `ends object` turns the object back into plain bytes, and none of the other procedures may be called on it any more. In its promises, `storage` is the list of those bytes, so it can say that they are all zero. The address of the object is the first argument of each procedure.
 
 *Used by others.* While `next` runs, other threads may be calling it too, and the contract says so: `others may use count`. Each call then takes effect at one instant between its start and its end. `old count` is the count just before that instant, and `count` just after it. Two callers can therefore never get the same ticket until the count has gone all the way round. Such a procedure cannot require anything of `count`, because another thread could change it before the call takes effect.
 
@@ -346,9 +354,9 @@ With such contracts for its input and output, a program that copies one to the o
 
 *A program can touch only what it takes.* This one takes two streams. It cannot open a file or use the network, because it was given neither. For many programs, that is the most useful thing that a contract says.
 
-*Whatever happens, the output is right so far.* The promises marked `always` hold at every moment. If the program is killed, or the disk is full, what it has written is a beginning of what it read. If it returns 0, it has copied everything.
+*Whatever happens, the output is right so far.* The two streams start out unused, as the `requires` lines say, and from then on the promises marked `always` hold at every moment. If the program is killed, or the disk is full, what it has written is a beginning of what it read. If it returns 0, it has copied everything. If it returns another number, the contract does not say how far it got, and it may even have copied everything.
 
-*The outside may do as it likes, within its contract.* Which bytes arrive, how many at a time, and who connects first are not for the program to decide. The contracts of the objects say what can happen, and the program keeps its promises in every case. A program returns, unless its contract says otherwise, provided that each call that it makes to the outside returns.
+*The outside may do as it likes, within its contract.* Which bytes arrive, how many at a time, and who connects first are not for the program to decide. The contracts of the objects say what can happen, and the program keeps its promises in every case. A program without `may run forever` returns, provided that each call that it makes to the outside does. The copy may run forever, because its input may never end.
 
 *What you rely on.* A supplier proves that a program keeps its contract if the objects keep theirs. For `reader.acc` that is the operating system's part, and you rely on it for that. The contract states exactly what you are relying on it to do.
 
@@ -356,7 +364,7 @@ With such contracts for its input and output, a program that copies one to the o
 
 #listing(label: "tickets.acc", size: 7.0pt)[#mono(written("tickets"))]
 
-A server's promises are all about every moment. Clients connect in an order that nobody controls, and in every case no two of them receive the same ticket. The contract does not promise that everybody gets one: a server that sends nothing keeps it too. `leaves open net` is there to make you ask.
+A server that is not meant to stop makes its promises for every moment. Here `tickets` is the list of what has been sent on each connection. Clients connect in an order that nobody controls, and in every case no two of them receive the same ticket. The contract does not promise that everybody gets one: a server that sends nothing keeps it too. `leaves open net` is there to make you ask.
 
 == A large program and a small promise
 
@@ -364,11 +372,11 @@ A contract need not describe everything. This one says nothing about how a text 
 
 #listing(label: "editor.acc", size: 7.0pt)[#mono(written("editor"))]
 
-Whatever else it does, the editor connects to one host only and sends it one fixed question, so no document can leave by the network. The contract is short although the program may be huge. It also shows its limits. The editor may damage your documents, since `documents` is left open. And it could still pass something on by when and how often it asks.
+Whatever else it does, the editor connects to one host only, and what it sends on a connection is a beginning of one fixed question. It cannot send the text of a document. The contract is short although the program may be huge. It also shows its limits. The editor may damage your documents, since `documents` is left open. And it could still pass something on by how much of the question it sends, when, and how often.
 
 = The ID of a Contract
 
-The ID is the BLAKE3 hash of the _canonical text_ of a contract, written as 52 characters. Two contracts have the same ID when they differ only in things that have no meaning:
+The ID is the hash of the _canonical text_ of a contract: BLAKE3 with its usual 256 bits, written in base 32 (RFC 4648) in lower case and without padding, which makes 52 characters. Every contract that follows the grammar has one. Two contracts have the same ID when they differ only in things that have no meaning:
 
 #block(width: 100%, above: 0.55em, below: 0.60em)[
   #set par(justify: false, leading: 0.55em, spacing: 0.34em)
@@ -388,13 +396,13 @@ It is made as follows.
 
 #block(width: 100%, above: 0.42em, below: 0.68em)[
   #set par(justify: false, leading: 0.54em, spacing: 0.38em)
-  1. *Words.* The text is a sequence of words, one space between two of them, and every line ends with a line feed. The first line is `accord 1`, and the second is `procedure`, `object` or `program`. Numbers are decimal. A text such as `"1\n"` is the list of its bytes.
-  2. *Names.* Parameters become `p0`, `p1`, … in order, and the result `r`. The variable of `every`, `some`, `sum` or `list` becomes `v0`, or `v1` inside another one, and so on. A state is written with a dot before it, `. count`. A definition is written as its ID, and as `self` inside itself.
-  3. *Parentheses* stand around every operation with an operator, `if`, `not`, a minus sign, `every`, `some`, `sum` and `list`, and nowhere else but after a definition or `len`. An `if` without `else` gets `else true`. A chain `a <= b < c` is `a <= b and b < c`.
-  4. *Clauses.* Each item of a list in a clause becomes a clause, except in `takes`. A promise or a requirement that is an `and` becomes two. The clauses then come in the order of Table 1, but with `requires` after `creates object` and `ends object`, which follow `never returns`; clauses of one sort are sorted by their bytes, and repeated ones are written once.
-  5. *Where.* A name given by `where` becomes the hash of its expression. After the clauses come lines `where` _hash_ `=` _expression_, sorted.
-  6. *Definitions.* The ID of a definition is the hash of a text of its own: `accord 1`, then `definition` with the kinds of its parameters in parentheses, then `=` and its expression, then its `where`, `requires` and `decreases` lines. A named kind has one line, `definition` and the kind.
-  7. *Objects.* After `object` come the states, sorted, then `storage`, and then each procedure, in the order of their names: `procedure` and its name, and its clauses. The parts of a record are sorted by name.
+  1. *Words.* The text is a sequence of words with one space between two of them, in lines that end with a line feed. The words are those of the grammar, so `p0 [ v0 ]` has four and `input.received` three. The first line is `accord 1`, and the second is `procedure`, `object` or `program`, without `spec`. Numbers are decimal, without leading zeros. A text is written as the list of its bytes, `[ 49 , 10 ]`.
+  2. *Names.* The parameters become `p0`, `p1`, … in order, and the result `r`. The variable of `every`, `some`, `sum` or `list` becomes `v` and the number of such words that it stands inside: `v0` if there is none, `v1` inside one. A state of the object itself has a dot before its name, `. count`. A definition is written as its ID, and as `self` inside itself. A name for a specification or a definition given by its ID is written as that ID.
+  3. *Parentheses* stand around each operation with an operator before or between its parts (`not`, a minus sign, `and`, `+`, `=`, `..<`, …), around each `if`, `every`, `some`, `sum` and `list`, and after a definition or `len`. There are no others: `old`, `[ ]` and the dot get none. An `if` without `else` gets `else true`, and a chain `a <= b < c` is `a <= b and b < c`. Operators of equal rank are taken from the left.
+  4. *Clauses.* Each clause has a line. A list in a clause, except in `takes`, becomes a clause for each item. A `requires`, `ensures` or `always` whose outermost operation is `and` becomes two, as often as possible. `takes` and `returns` give only the kinds: `takes [ ] u8 , u8`. The clauses come in the order of Table 1. Those that begin with the same words of Table 1 are sorted by their bytes, and repeated ones are written once.
+  5. *Where.* A name given by `where` is written as the hash of its expression, in 52 characters as above. The lines `where` _hash_ `=` _expression_ follow the clauses, sorted. A name that is not used is an error.
+  6. *Definitions.* The ID of a definition is the hash of a text of its own. After `accord 1` comes the line `definition` with the kinds of its parameters, `definition ( u32 , int )`, or `definition` alone if it has none. Then come `=` and the expression, the `where` lines, the `requires` lines, sorted, and `decreases`. The text of a kind has one line after the first: `definition kind` and the kind.
+  7. *Objects.* After `object` come the states, `state count : u64`, sorted, and `storage 8 bytes aligned 8`. Then comes each procedure, in the order of their names: a line `procedure next`, then its clauses. The parts of a record are sorted by name.
 ]
 
 = Limits
@@ -408,35 +416,40 @@ It is made as follows.
 
 #block(width: 100%, above: 0pt, below: 0.35em)[
   #set par(justify: false)
-  A contract is printable ASCII text in one file. White space separates words and has no other meaning, and `//` begins a comment that goes on to the end of its line. Single quotes mark words of the language, `?` means optional, `*` any number of times, and `|` a choice. A list `x, …` has one or more items with commas between them.
+  A contract is printable ASCII text in one file. White space separates words and has no other meaning, and `//` begins a comment that goes on to the end of its line. Words in single quotes belong to the language and cannot be used as names. `?` means optional, `*` any number of times, `+` at least once, and `|` a choice. `x, …` is one or more items with commas between them.
 ]
 
-#listing(width: 100%, size: 6.5pt)[
-  #raw(block: true, "file        ::= 'accord' '1' definition* ( procedure | program | object )
-procedure   ::= 'procedure' 'spec' clause*
-program     ::= 'program' 'spec' clause*
-object      ::= 'object' 'spec' ( 'state' NAME ':' kind )* 'storage' expr 'bytes' 'aligned' expr ( 'procedure' NAME clause* )*
-definition  ::= 'definition' NAME '=' ( 'spec' ID | 'definition' ID | kind )
-              | 'definition' NAME ( '(' ( NAME ':' kind, … )? ')' )? '=' expr where? ( 'requires' expr, … )? ( 'decreases' expr )?
+#listing(width: 100%, size: 6.2pt)[
+  #raw(block: true, "file        ::= 'accord' '1' definition* ( ( 'procedure' | 'program' ) 'spec' clause* | object )
+object      ::= 'object' 'spec' ( 'state' NAME ':' kind )* 'storage' expr 'bytes' 'aligned' expr
+                ( 'procedure' NAME clause* )*
+definition  ::= 'definition' NAME '=' ( 'spec' ID | 'definition' ID | 'kind' kind )
+              | 'definition' NAME ( '(' NAME ':' kind, … ')' )? '=' expr where? ( 'requires' expr )* ( 'decreases' expr )?
 where       ::= 'where' ( NAME '=' expr )+
-clause      ::= 'takes' NAME ':' kind, … | 'returns' NAME ':' kind | 'never' 'returns' | 'creates' 'object' | 'ends' 'object'
-              | 'requires' expr, … | 'ensures' expr, … | 'always' expr, … | 'leaves' 'open' place, … | where
-              | 'may' 'change' place, … | 'may' 'reveal' ( 'everything' | expr, … ) | 'others' 'may' 'use' place, …
-              | 'may' 'use' ( expr 'bytes' 'of' 'stack' | 'any' 'stack' | NAME ), …
+clause      ::= 'takes' NAME ':' kind, … | 'returns' NAME ':' kind | ( 'creates' | 'ends' ) 'object'
+              | ( 'requires' | 'ensures' | 'always' ) expr | 'leaves' 'open' place, … | where
+              | 'may' 'change' place, … | 'may' 'reveal' ( 'everything' | expr, … ) | 'may' 'use' need, …
+              | 'may' 'run' 'forever' | 'others' 'may' 'use' place, …
+need        ::= expr 'bytes' 'of' 'stack' | 'any' 'stack' | NAME
 place       ::= NAME ( '.' NAME )*
 kind        ::= 'u8' | 'u16' | 'u32' | 'u64' | 'i8' | 'i16' | 'i32' | 'i64' | 'bool' | 'int' | NAME
               | '[' expr? ']' kind | '{' NAME ':' kind, … '}'
-expr        ::= 'if' expr 'then' expr ( 'else' expr )? | ( 'every' | 'some' ) NAME 'in' bits 'has' expr
-              | ( 'sum' | 'list' ) NAME 'in' bits 'of' expr
-               | test ( ( 'and' test )* | ( 'or' test )* )
-test        ::= 'not' test | bits ( ( '=' | '!=' | '<' | '<=' | '>' | '>=' ) bits )*
+
+expr        ::= 'if' expr 'then' expr ( 'else' expr )?           (no 'if' directly after 'then')
+              | ( 'every' | 'some' ) NAME 'in' bits 'has' expr | ( 'sum' | 'list' ) NAME 'in' bits 'of' expr
+              | test ( 'and' test )* | test ( 'or' test )*
+test        ::= 'not' test | bits ( ( '=' | '!=' ) bits )?
+              | bits ( ( '<' | '<=' ) bits )+ | bits ( ( '>' | '>=' ) bits )+
 bits        ::= range | operand ( 'xor' operand )+ | operand ( 'bitand' operand )+ | operand ( 'bitor' operand )+
 range       ::= sum ( '..<' sum )?
 sum         ::= product ( ( '+' | '-' | '++' ) product )*
-product     ::= operand ( ( '*' operand )* | 'div' operand | 'mod' operand )
-operand     ::= '-' operand | 'old' NAME suffix* | atom suffix*
-suffix      ::= '[' expr ']' | '.' NAME | '**' operand
-atom        ::= NUMBER | TEXT | 'true' | 'false' | 'storage' | NAME ( '(' ( expr, … )? ')' )? | '(' expr ')'
-              | '[' ( expr, … )? ']' | '{' NAME '=' expr, … '}'
-NAME        ::= [A-Za-z_] [A-Za-z0-9_]*        NUMBER ::= [0-9]+        ID ::= [a-z2-7], 52 times")
+product     ::= operand ( '*' operand )* | operand ( 'div' | 'mod' ) operand
+operand     ::= '-' operand | part ( '**' part )?
+part        ::= ( 'old' NAME | atom ) ( '[' expr ']' | '.' NAME )*
+atom        ::= NUMBER | TEXT | 'true' | 'false' | 'storage' | NAME | ( NAME | 'len' ) '(' expr, … ')'
+              | '(' expr ')' | '[' ( expr, … )? ']' | '{' NAME '=' expr, … '}'
+
+NAME        ::= a letter or _, then letters, digits and _        NUMBER ::= digits
+ID          ::= 52 of a to z and 2 to 7                          TEXT   ::= characters between two \", where \\n is a line
+                feed, \\t a tab, \\\" and \\\\ stand for \" and \\, and \\x41 is the byte with that number in base 16")
 ]
