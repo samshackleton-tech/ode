@@ -245,7 +245,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     [Scalar & strided memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `[N]Rec`], [Read-only `[]u8` accepts dynamic `a.len`; writable outputs take fixed `N`. `std/bytes.ode` loads 16-bit values. Arrays of records use strided byte runs.],
     [Preconditions, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`], [`requires` accepts linear comparisons, `aligned(x, A)` ($A >= 2$ power of two), and `disjoint(a, b, G)` ($G > 0$). Prefetches are trace-checked; `vmovntdq` needs 16/64 B alignment.],
     [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant dst[0..i] == [...]`.],
-    [Compile-time staging], [`unroll i in lo..hi { ... }`, `inline fn`], [Expansion precedes lowering. Long straight paths can reach `ODE_PROVE_MAX_FACTS` (default `1600`). The prover identifies the source line.],
+    [Compile-time staging], [`unroll i in lo..hi { ... }`, `inline fn`], [Expansion precedes lowering.],
     [Acyclic branch merge], [`join invariant fact1, fact2`], [Both arms must establish both facts.],
     [Calls & tail calls], [`let r = helper(a, b)`\ `dst[i] := r`\ `return helper(a, b)`], [Bind a call before storing its result. A helper can fill `out` and return a scalar. `return helper(...)` makes a tail jump when the frame and calling convention permit it.],
   )

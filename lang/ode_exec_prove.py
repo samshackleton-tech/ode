@@ -175,7 +175,7 @@ def _derive_refute(facts, extra):
 def _entail(facts, goal, items):
     if not goal[1] and goal[0] >= 0:
         return
-    if goal in facts:
+    if any(f[1] == goal[1] and f[0] <= goal[0] for f in facts):       # (`Arithmetic.follows`)
         return
     pf = _derive_refute(facts, [r_neg(goal)])
     if pf is None:

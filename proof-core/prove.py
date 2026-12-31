@@ -69,7 +69,7 @@ def locate_failure(statement_path, proof_path, msg, symbol=None):
     """Locate only the failed function. Later sections need not exist yet."""
     if symbol is None and (failure := re.search(r'no proof of (\S+) found', msg)):
         symbol = failure[1]
-    if not is_fact_cap_msg(msg) and statement_path and proof_path:
+    if statement_path and proof_path:
         pc, fn, detail = locate(statement_path, proof_path, only_fn=symbol)
         if detail and not detail.startswith('shown') and (not symbol or fn == symbol):
             return pc, fn, detail
@@ -1488,7 +1488,7 @@ class SearchAttempt:
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, open_new=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None, has_range_ensures=True):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, open_new=False, max_churn=None, max_fact_work=None, max_solver_work=None, history=None, has_range_ensures=True):
         self.observer = SearchAttempt(history) if history is not None else None
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
@@ -1499,7 +1499,6 @@ class Prover:
         self.max_churn = max_churn          # backtracking across goals since the deepest prefix
         self.max_fact_work = max_fact_work  # deterministic total fact-inspection work cap across all queries
         self.max_solver_work = max_solver_work  # deterministic total arithmetic solver work cap across all queries
-        self.max_facts = max_facts          # optional per-session ODE_PROVE_MAX_FACTS override (e.g. secondary diagnostics)
         self.fact_work = 0
         self._solver_work_start = get_solver_work()
         self.max_step_depth = 0
@@ -1745,7 +1744,7 @@ class Prover:
         if self.session is None:
             names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
             if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
-            self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=True, max_facts=self.max_facts)
+            self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=True)
         ans = self.session.ask(proof)
         # Prefer actionable `need ` obligations as the deepest failure point; never let a
         # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite a recorded
@@ -2761,12 +2760,6 @@ _ORIG_SESSION_EXE = session.EXE
 BOTH_SEARCHES = "the quick search stopped early, and the long search found no proof either"
 
 
-def is_fact_cap_msg(msg):
-    """True when the prover stopped at the deterministic `ODE_PROVE_MAX_FACTS` linear-fact cap."""
-    s = msg or ""
-    return "prover resource limit reached" in s or "symbolic state grew past" in s
-
-
 def goes_on(stopped):
     """After the quick search stopped saying `stopped`: may the long search find a proof? It may where the
     verifier's last word is a `need` (a question a longer search may answer) or a refusal that only says a
@@ -2825,7 +2818,7 @@ EFFORTS = ((True, False), (False, False), (False, True))
 
 
 def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, reg_list, *,
-                        max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None, history=None):
+                        max_asks_cap=None, max_work_cap=None, max_solver_cap=None, history=None):
     """Find the proof of one function `symbol`; return `(done_lines, queries, n_lines)` or raise `SystemExit`."""
     p, early = None, False
     previous_queries = 0
@@ -2863,17 +2856,6 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 max_fact_work = min(max_fact_work, max_work_cap) if max_fact_work > 0 else max_work_cap
             if max_solver_cap is not None:
                 max_solver_work = min(max_solver_work, max_solver_cap) if max_solver_work > 0 else max_solver_cap
-            env_mf = os.environ.get("ODE_PROVE_MAX_FACTS")
-            eff_max_facts = None
-            if max_facts_cap is not None:
-                try:
-                    cur_mf = int(env_mf) if env_mf is not None else 1600
-                except ValueError:
-                    cur_mf = 1600
-                if cur_mf > 0:
-                    eff_max_facts = min(cur_mf, max_facts_cap)
-                elif env_mf is None:
-                    eff_max_facts = max_facts_cap
             timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
             fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
             prev_place_lines = None
@@ -2926,8 +2908,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                            fast_fail=fast_fail, open_new=open_new,
                            max_churn=max_churn if max_churn > 0 else None,
                            max_fact_work=rem_fact_work,
-                           max_solver_work=rem_solver_work,
-                           max_facts=eff_max_facts)
+                           max_solver_work=rem_solver_work)
                 p.last = ""
                 p.last_proof = []
                 try:
@@ -3103,7 +3084,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if proof is None:
                     fin_last = p.best_last or p.last
                     fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
-                    if preseeded and not (p.hard_refusal and ("path returned to" in (fin_last or "") or is_fact_cap_msg(fin_last))):
+                    if preseeded and not (p.hard_refusal and "path returned to" in (fin_last or "")):
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
@@ -3249,10 +3230,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         return lines
 
     def _secondary_from_err(sym_k, ex_msg, pf_path):
-        # The short diagnostic has a smaller budget. The fact
-        # cap itself says 'refused:' but concerns only this probe.
-        if is_fact_cap_msg(ex_msg):
-            return None
         if ("search budget exceeded" in ex_msg or "fast-fail:" in ex_msg or
                 "stopped early" in ex_msg) and not re.search(r"(?m)^refused:", ex_msg):
             return None
@@ -3264,7 +3241,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         extra_asks = int(os.environ.get("ODE_PROVE_EXTRA_MAX_ASKS", "64"))
         extra_work = int(os.environ.get("ODE_PROVE_EXTRA_MAX_WORK", "40000"))
         extra_solver = int(os.environ.get("ODE_PROVE_EXTRA_MAX_SOLVER_WORK", "2000000"))
-        extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
         pre_outcomes = pre_outcomes or {}
 
         def _check_extra(item):
@@ -3296,7 +3272,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
                     max_asks_cap=extra_asks,
                     max_work_cap=extra_work,
                     max_solver_cap=extra_solver,
-                    max_facts_cap=extra_facts,
                     history=record(sym_k, 'search'),
                 )
                 return None

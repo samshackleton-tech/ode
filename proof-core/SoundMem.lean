@@ -14,11 +14,11 @@ def V.at {α : Type} (v : V α) (items : Items) := v items
 /-- `split at h`, also where `h` says what a rule by cases does with some items. -/
 macro "vsplit" "at" h:ident : tactic => `(tactic| first | split at $h:ident | ((change V.at _ _ = _ at $h:ident; split at $h:ident) <;> try unfold V.at at $h:ident))
 
-theorem atOnce_sound {facts : List Row} {g : Row} (h : atOnce facts g = true) {ρ : Nat → Int}
+theorem atOnce_sound {facts : Facts} {g : Row} (h : atOnce facts g = true) {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold atOnce at h
-  simp only [Bool.or_eq_true, Bool.and_eq_true] at h
-  rcases h with (h | h) | ⟨_, h⟩
+  simp only [Bool.or_eq_true] at h
+  rcases h with (h | h) | h
   · exact plain_sound h ρ hf
   · exact (tightenRow_holds_iff g ρ).mp (plain_sound h ρ hf)
   · cases hl : rowLowerBound facts g with
@@ -60,12 +60,12 @@ theorem newest_filter {ρ : Nat → Int} {a : Area} {x : Int} {keep : Piece → 
       · rw [newest_cons_not hp, newest_cons_not hp, ih]
     · rw [List.filter_cons_of_neg hk, newest_cons_not (h p (List.mem_cons_self ..) (by simpa using hk)), ih]
 
-theorem Piece.apart_sound {facts : List Row} {p : Piece} {lo hi : Row} (h : p.apart facts lo hi = true) {ρ : Nat → Int}
+theorem Piece.apart_sound {facts : Facts} {p : Piece} {lo hi : Row} (h : p.apart facts lo hi = true) {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) {a : Area} {x : Int} (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) : ¬ p.has ρ a x := fun ⟨_, g1, g2⟩ => by
   unfold Piece.apart at h
   rcases Bool.or_eq_true .. ▸ h with h | h <;> have := atOnce_sound h hf <;> rw [ev_sub] at this <;> omega
 
-theorem Piece.clip_sound {facts : List Row} {p : Piece} {lo hi l h : Row} (c : p.clip facts lo hi = some (l, h)) {ρ : Nat → Int}
+theorem Piece.clip_sound {facts : Facts} {p : Piece} {lo hi l h : Row} (c : p.clip facts lo hi = some (l, h)) {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) :
     (ev ρ lo ≤ ev ρ l ∧ ev ρ p.lo ≤ ev ρ l ∧ (ev ρ l = ev ρ lo ∨ ev ρ l = ev ρ p.lo)) ∧
     (ev ρ h ≤ ev ρ hi ∧ ev ρ h ≤ ev ρ p.hi ∧ (ev ρ h = ev ρ hi ∨ ev ρ h = ev ρ p.hi)) ∧ ev ρ l ≤ ev ρ h := by
@@ -91,7 +91,7 @@ theorem Piece.clip_sound {facts : List Row} {p : Piece} {lo hi l h : Row} (c : p
       · cases hh
 
 /-- The stretches lie within the bytes asked about, have them all, and the piece of each is the newest that has its bytes. -/
-theorem stretches_sound {facts : List Row} {a : Area} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) : ∀ (mem : List Piece) (lo hi : Row),
+theorem stretches_sound {facts : Facts} {a : Area} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) : ∀ (mem : List Piece) (lo hi : Row),
     (∀ t ∈ stretches facts a mem lo hi, ev ρ lo ≤ ev ρ t.lo ∧ ev ρ t.hi ≤ ev ρ hi ∧
       ∀ p, t.piece = some p → ∀ x, ev ρ t.lo ≤ x → x < ev ρ t.hi → newest ρ a x mem = some p) ∧
     ∀ x, ev ρ lo ≤ x → x < ev ρ hi → ∃ t ∈ stretches facts a mem lo hi, ev ρ t.lo ≤ x ∧ x < ev ρ t.hi
@@ -145,7 +145,7 @@ theorem stretches_sound {facts : List Row} {a : Area} {ρ : Nat → Int} (hf : �
           rw [List.mem_singleton.mp m]; exact ⟨Int.le_refl _, Int.le_refl _, fun _ h => nomatch h⟩
 
 /-- A stretch ends where the bytes asked about or a piece end, and its piece is one of those. -/
-theorem stretches_from {facts : List Row} {a : Area} {P : Row → Prop} : ∀ (mem : List Piece) {lo hi : Row}, P lo → P hi → (∀ p ∈ mem, P p.lo ∧ P p.hi) →
+theorem stretches_from {facts : Facts} {a : Area} {P : Row → Prop} : ∀ (mem : List Piece) {lo hi : Row}, P lo → P hi → (∀ p ∈ mem, P p.lo ∧ P p.hi) →
     ∀ t ∈ stretches facts a mem lo hi, P t.lo ∧ P t.hi ∧ ∀ p, t.piece = some p → p ∈ mem ∧ p.area = a
   | [], lo, hi, h1, h2, _, t, m => by
     unfold stretches at m
@@ -193,7 +193,7 @@ theorem stretches_from {facts : List Row} {a : Area} {P : Row → Prop} : ∀ (m
             · exact old ends.2 h2 m
         · rw [List.mem_singleton.mp m]; exact ⟨h1, h2, fun _ h => nomatch h⟩
 
-theorem wholeAt_sound {facts : List Row} {a : Area} {lo hi : Row} {mem : List Piece} {p : Piece} (h : wholeAt facts a lo hi mem = some p)
+theorem wholeAt_sound {facts : Facts} {a : Area} {lo hi : Row} {mem : List Piece} {p : Piece} (h : wholeAt facts a lo hi mem = some p)
     {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) (x : Int) (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) : newest ρ a x mem = some p := by
   unfold wholeAt at h
   split at h
@@ -205,7 +205,7 @@ theorem wholeAt_sound {facts : List Row} {a : Area} {lo hi : Row} {mem : List Pi
   · cases h
 
 /-- Bytes that are said to be quiet: each has a newest piece, and that is quiet. -/
-theorem quietAt_sound {facts : List Row} {a : Area} {lo hi : Row} {mem : List Piece} (h : quietAt facts a lo hi mem = true)
+theorem quietAt_sound {facts : Facts} {a : Area} {lo hi : Row} {mem : List Piece} (h : quietAt facts a lo hi mem = true)
     {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) (x : Int) (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) :
     ∃ p, newest ρ a x mem = some p ∧ p.quiet = true := by
   obtain ⟨s1, s2⟩ := stretches_sound (a := a) hf mem lo hi

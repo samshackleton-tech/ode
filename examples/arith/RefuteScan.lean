@@ -457,21 +457,6 @@ private theorem proofScan_sound_aux (g s : List Nat) (p phase : Nat)
 termination_by s.length - p
 decreasing_by all_goals omega
 
-private theorem mem_among (r : Row) : ∀ gs : List Row, r ∈ gs → among r gs = true
-  | [], h => by contradiction
-  | x :: xs, h => by
-    rcases List.mem_cons.mp h with rfl | h'
-    · simp [among]
-    · simp [among, mem_among r xs h']
-
-private theorem allAmong_of_subset (gs : List Row) :
-    ∀ starts : List Row, (∀ r ∈ starts, r ∈ gs) → allAmong gs starts = true
-  | [], _ => rfl
-  | a :: as, h => by
-    simp only [allAmong, Bool.and_eq_true]
-    exact ⟨mem_among a gs (h a (List.mem_cons_self ..)),
-           allAmong_of_subset gs as (fun r hr => h r (List.mem_cons_of_mem _ hr))⟩
-
 theorem proofScan_sound {g s : List Nat} {gLines : List (List (List Nat))} {gs : List Row}
     (hgSp : splitLinesBytes g 0 = some gLines) (hgPg : parseGivenLines gLines = some gs)
     (hok : proofScan g s 0 0 0 0 0 0 = 1) :
@@ -479,14 +464,14 @@ theorem proofScan_sound {g s : List Nat} {gLines : List (List (List Nat))} {gs :
       parseProof s = some (starts, steps) ∧
       starts.length = proofScan g s 0 0 0 0 0 1 ∧
       steps.length = proofScan g s 0 0 0 0 0 2 ∧
-      allAmong gs starts = true ∧
+      starts.all (follows gs) = true ∧
       (∀ r ∈ starts, r.coeff.length + 1 ≤ proofScan g s 0 0 0 0 0 3) ∧
       ProofIndexOk s 0 starts steps 0 := by
   have ⟨lines, starts, steps, hsp, hpp, _, h1, h2, hmem, hmc, hidx⟩ :=
     proofScan_sound_aux g s 0 0 [] [] 0 gLines gs hgSp hgPg ⟨fun _ => rfl, fun h => absurd rfl h⟩
       (fun _ h => by simp at h) (fun _ h => by simp at h) hok
   simp only [List.reverse_nil, List.nil_append, List.length_nil, Nat.zero_add] at hpp h1 h2 hmem hmc hidx
-  refine ⟨starts, steps, ?_, h1.symm, h2.symm, allAmong_of_subset gs starts hmem, hmc, hidx⟩
+  refine ⟨starts, steps, ?_, h1.symm, h2.symm, follows_given hmem, hmc, hidx⟩
   unfold parseProof; rw [hsp, Option.bind_some]; exact hpp
 
 end RefuteMath

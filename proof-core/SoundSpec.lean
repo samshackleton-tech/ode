@@ -251,14 +251,14 @@ theorem hasNeq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List S
     have hne : ev ρ r ≠ 0 := hf _ mf
     simp only [Bool.or_eq_true] at hf'
     rcases hf' with h1 | h2
-    · rw [Lin.same_iff.mp h1] at hne
+    · rw [beq_iff_eq.mp h1] at hne
       have hne' : ev ρ (Lin.sub a b) ≠ 0 := fun h0 => hne ((primNeqRow_ev_eq_zero_iff _ ρ).mpr h0)
       rw [ev_sub] at hne'; omega
-    · rw [Lin.same_iff.mp h2] at hne
+    · rw [beq_iff_eq.mp h2] at hne
       have hne' : ev ρ (Lin.sub b a) ≠ 0 := fun h0 => hne ((primNeqRow_ev_eq_zero_iff _ ρ).mpr h0)
       rw [ev_sub] at hne'; omega
 
-theorem isBit_sound {facts : List Row} {x : Row} {ρ : Nat → Int}
+theorem isBit_sound {facts : Facts} {x : Row} {ρ : Nat → Int}
     (h : isBit facts x = true) (hf : ∀ g ∈ facts, g.holds ρ) : 0 ≤ ev ρ x ∧ ev ρ x ≤ 1 := by
   unfold isBit at h
   simp only [Bool.and_eq_true] at h
@@ -267,7 +267,7 @@ theorem isBit_sound {facts : List Row} {x : Row} {ρ : Nat → Int}
   simp only [ev_sub, ev_const] at h2
   omega
 
-theorem bitCmp_sound {facts : List Row} {op : String} {x y r : Row} {ρ : Nat → Int} {n : Nat}
+theorem bitCmp_sound {facts : Facts} {op : String} {x y r : Row} {ρ : Nat → Int} {n : Nat}
     (h : bitCmp facts op x y = some r) (hf : ∀ g ∈ facts, g.holds ρ)
     (hx : bounded n x) (hy : bounded n y) (hop : op = "==" ∨ op = "!=") :
     bounded n r ∧ 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧
@@ -1095,7 +1095,7 @@ theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) 
       exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (heldValues_mem h)
 
-theorem sameRegionSlice_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int}
+theorem sameRegionSlice_sound (ctx : Ctx) (s0 : State) {facts : Facts} {ρ : Nat → Int}
     (hf : ∀ g ∈ facts, g.holds ρ) (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r)
     {k1 k2 : Nat} {o l : Row} {items rest : Items}
     (h : sameRegionSlice ctx facts k1 k2 o l items = .ok ((), rest)) :
@@ -1124,7 +1124,7 @@ theorem sameRegionSlice_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : 
   next => exact (refuse_ok h).elim
 
 /-- The things two uses are used with, shown the same, mean the same. -/
-theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int}
+theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : Facts} {ρ : Nat → Int}
     (hf : ∀ g ∈ facts, g.holds ρ) (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) :
     ∀ (as bs : List SVal) {items rest : Items}, sameArgs ctx facts as bs items = .ok ((), rest) →
     as.map (semv ctx s0 ρ) = bs.map (semv ctx s0 ρ)
@@ -1266,7 +1266,7 @@ theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
   have H' := H.agree wf ag
   have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
   refine ⟨ag, { H' with facts := fun r hr => ?_, spec := fun f hf => ?_ }, ?_⟩
-  · rcases List.mem_append.mp hr with hr | hr
+  · rcases Facts.mem_append.mp hr with hr | hr
     · exact hfh r hr
     · exact H'.facts r hr
   · rcases List.mem_append.mp hf with hf | hf
@@ -1277,7 +1277,7 @@ theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
       reg := fun r hr => bounded_mono le (wf.reg r hr)
       zf := Flag.bounded_mono le wf.zf
       cf := Flag.bounded_mono le wf.cf
-      facts := fun r hr => (List.mem_append.mp hr).elim (hfb r) fun h => bounded_mono le (wf.facts r h)
+      facts := fun r hr => (Facts.mem_append.mp hr).elim (hfb r) fun h => bounded_mono le (wf.facts r h)
       spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩
       spec := fun f hf => (List.mem_append.mp hf).elim (hsb f) fun h => SFact.bounded_mono le (wf.spec f h)
       words := wf.words.mono rfl rfl le
@@ -2231,7 +2231,7 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
 
 mutual
 theorem findAnyMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
-    {facts : List Row} {f : String} {args : List SVal} :
+    {facts : Facts} {f : String} {args : List SVal} :
     ∀ {act m : SVal}, findAnyMutCallIn facts f args act = some m →
       act.bounded nvars → act.valid ctx s0 ρ →
       ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
@@ -2256,7 +2256,7 @@ theorem findAnyMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvar
     unfold findAnyMutCallIn at h; cases h
 
 private theorem findAnyMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
-    {facts : List Row} {f : String} {args : List SVal} :
+    {facts : Facts} {f : String} {args : List SVal} :
     ∀ {vs : List SVal} {m : SVal}, findAnyMutCallInList facts f args vs = some m →
       SVal.boundedList nvars vs → SVal.validList ctx s0 ρ vs →
       ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
@@ -2274,7 +2274,7 @@ private theorem findAnyMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat �
 end
 
 private theorem findMutCallInSpec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
-    {facts : List Row} {f : String} {args : List SVal} :
+    {facts : Facts} {f : String} {args : List SVal} :
     ∀ {sp : List SFact} {m : SVal}, findMutCallInSpec facts f args sp = some m →
       (∀ sf ∈ sp, sf.bounded nvars) → (∀ sf ∈ sp, sf.holds ctx s0 ρ) →
       ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
@@ -2407,7 +2407,7 @@ theorem thing_sound {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : DeeperSound 
   obtain ⟨j, ej⟩ : ∃ j : Nat, ev ρ q = j := ⟨_, (Int.toNat_of_nonneg p1).symm⟩
   have lt : j < l.n := by omega
   obtain ⟨N, small, elem⟩ := all j lt ej
-  let s0' := if (Lin.isConst q).isSome then s else { s with facts := q :: Lin.sub (Lin.const ((l.n : Int) - 1)) q :: s.facts }
+  let s0' := if (Lin.isConst q).isSome then s else { s with facts := [q, Lin.sub (Lin.const ((l.n : Int) - 1)) q] ++ s.facts }
   have c0 : Carried ctx s0 ρ s ρ s0' st := by
     dsimp only [s0']; split
     · exact Carried.here H wf
@@ -4672,7 +4672,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 fun v0 => [Lin.sub v0 v, Lin.sub v v0]) ++ s1.facts,
               spec := .value c v :: s1.spec } st :=
             { c1.holds with
-              facts := fun f mf => (List.mem_append.mp mf).elim (fun m => (heq_ok f m).1) (c1.holds.facts f),
+              facts := fun f mf => (Facts.mem_append.mp mf).elim (fun m => (heq_ok f m).1) (c1.holds.facts f),
               spec := fun f mf => by
                 rcases List.mem_cons.mp mf with rfl | mf
                 · exact ⟨hcv1, by simp only [CallValue, hd]; exact sem⟩
@@ -4682,7 +4682,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 fun v0 => [Lin.sub v0 v, Lin.sub v v0]) ++ s1.facts,
               spec := .value c v :: s1.spec } :=
             { c1.wf with
-              facts := fun f mf => (List.mem_append.mp mf).elim (fun m => (heq_ok f m).2) (c1.wf.facts f),
+              facts := fun f mf => (Facts.mem_append.mp mf).elim (fun m => (heq_ok f m).2) (c1.wf.facts f),
               spec := fun f mf => by
                 rcases List.mem_cons.mp mf with rfl | mf
                 · exact ⟨hc1, bd⟩
@@ -5334,7 +5334,7 @@ theorem thing_shape {deeper : Deeper} (hdeep : DeeperShape deeper) {s : Sym} {l 
   | val _ | tail _ _ =>
     cases V.pure_ok h
     have e := hdeep.text h1
-    have hsh : (if (Lin.isConst q).isSome then s else { s with facts := q :: Lin.sub (Lin.const ((l.n : Int) - 1)) q :: s.facts }).shape = s.shape := by split <;> rfl
+    have hsh : (if (Lin.isConst q).isSome then s else { s with facts := [q, Lin.sub (Lin.const ((l.n : Int) - 1)) q] ++ s.facts }).shape = s.shape := by split <;> rfl
     exact e.trans hsh
   | _ => exact (refuse_ok h).elim
 

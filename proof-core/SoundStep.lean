@@ -146,7 +146,7 @@ theorem signed_ev (ρ : Nat → Int) (r : Row) : ev ρ (signed r) = ev ρ r ∨ 
     · left; rfl
   next => left; rfl
 
-theorem lookupSpan_spec {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
+theorem lookupSpan_spec {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
     {src : SVal} {o : Row} {w : Nat} {l : List (Nat × SVal × Row × Nat)} {v : Nat} (h : lookupSpan facts src o w l = some v) :
     ∃ o', (v, src, o', w) ∈ l ∧ ev ρ o = ev ρ o' := by
   have find : ∀ {at_ : Row → Bool}, (∀ o', at_ o' = true → ev ρ o = ev ρ o') →
@@ -265,7 +265,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       vecIntact := H'.vecIntact
       entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, spans := H'.spans,
       spec := H'.spec, mem := H'.mem, words := H'.words,
-      facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
+      facts := fun f m => (Facts.mem_append.mp m).elim (hrows f) (H'.facts f),
       known := fun k' m => by
         rcases List.mem_cons.mp m with rfl | m
         · exact hknown
@@ -279,7 +279,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       cf := Flag.bounded_mono le wf.cf
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       words := wf.words.mono rfl rfl le
-      facts := fun f m => (List.mem_append.mp m).elim (hb f) (fun m => bounded_mono le (wf.facts f m))
+      facts := fun f m => (Facts.mem_append.mp m).elim (hb f) (fun m => bounded_mono le (wf.facts f m))
       known := fun k' m => by
         rcases List.mem_cons.mp m with rfl | m
         · exact hk
@@ -290,10 +290,10 @@ theorem carried_addFacts {ctx : Ctx} {s0 st : State} {ρ ρ' : Nat → Int} {s s
     (h1 : ∀ f ∈ rows, Row.holds ρ' f) (h2 : ∀ f ∈ rows, bounded s1.nvars f) :
     Carried ctx s0 ρ s ρ' { s1 with facts := rows ++ s1.facts } st := by
   refine ⟨c1.agree, c1.mono, ?_, ?_, c1.ext⟩
-  · exact { c1.holds with facts := fun f m => (List.mem_append.mp m).elim (h1 f) (c1.holds.facts f) }
+  · exact { c1.holds with facts := fun f m => (Facts.mem_append.mp m).elim (h1 f) (c1.holds.facts f) }
   · exact { c1.wf with
       words := c1.wf.words.mono rfl rfl (Nat.le_refl _),
-      facts := fun f m => (List.mem_append.mp m).elim (h2 f) (c1.wf.facts f) }
+      facts := fun f m => (Facts.mem_append.mp m).elim (h2 f) (c1.wf.facts f) }
 
 theorem inWord32_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {v : Nat} :
     ∀ {ks : List Known}, (∀ k ∈ ks, k.holds ctx s0 ρ T) → inWord32 v ks = true → 0 ≤ ρ v ∧ ρ v < W32i
@@ -344,7 +344,7 @@ private theorem freshSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
     let s1 : Sym := { s with
       nvars := s.nvars + 1
       spans := (s.nvars, src, o, w) :: s.spans
-      facts := Lin.var s.nvars :: Lin.sub (Lin.const (spanPow256 w - 1)) (Lin.var s.nvars) :: s.facts }
+      facts := [Lin.var s.nvars, Lin.sub (Lin.const (spanPow256 w - 1)) (Lin.var s.nvars)] ++ s.facts }
     ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ρ' s.nvars = (loadN f (ev ρ o).toNat w : Int) := by
   intro s1
   let val := loadN f (ev ρ o).toNat w
@@ -362,7 +362,7 @@ private theorem freshSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
       entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf,
       spec := H'.spec, mem := H'.mem, words := H'.words, known := H'.known,
       facts := fun fl hf => by
-        simp only [s1, List.mem_cons] at hf
+        simp only [s1, Facts.mem_more, Facts.mem_none, List.mem_cons] at hf
         rcases hf with rfl | rfl | hf
         · rw [holds_iff, ev_var, hnew]; exact Int.natCast_nonneg _
         · rw [holds_iff, ev_sub, ev_const, ev_var, hnew, hpow]; omega
@@ -384,7 +384,7 @@ private theorem freshSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
       words := wf.words.mono rfl rfl le
       known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m)
       facts := fun fl hf => by
-        simp only [s1, List.mem_cons] at hf
+        simp only [s1, Facts.mem_more, Facts.mem_none, List.mem_cons] at hf
         rcases hf with rfl | rfl | hf
         · exact bounded_var (Nat.lt_succ_self _)
         · exact bounded_sub (bounded_const _ _) (bounded_var (Nat.lt_succ_self _))
@@ -1202,7 +1202,7 @@ theorem divided_known {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   unfold divided at hd
   dsimp only at hd
   rcases either hd with h | h
-  · exact found (fun x' hx => by rw [Lin.same_iff.mp hx]) h
+  · exact found (fun x' hx => by rw [beq_iff_eq.mp hx]) h
   · exact found (fun x' hx => plainEq_sound (Bool.and_eq_true_iff.mp hx).2 ρ H.facts) h
 
 /-- So its two unknowns are the quotient and the remainder. -/
@@ -1251,7 +1251,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
         · exact H'.known k hk
       facts := by
         intro f hf
-        simp only [Sym.divide, List.mem_cons] at hf
+        simp only [Sym.divide, Facts.mem_more, Facts.mem_none] at hf
         rcases hf with rfl | rfl | rfl | rfl | hf
         · rw [holds_iff, dv]; omega
         · rw [holds_iff, ev_scale, dv]; omega
@@ -1277,7 +1277,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
         · exact Known.wf_mono le (Nat.le_refl _) (wf.known k hk)
       facts := by
         intro f hf
-        simp only [Sym.divide, List.mem_cons] at hf
+        simp only [Sym.divide, Facts.mem_more, Facts.mem_none] at hf
         rcases hf with rfl | rfl | rfl | rfl | hf
         · exact bd
         · exact bounded_scale _ bd
@@ -1341,7 +1341,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
         spec := c.holds.spec, mem := c.holds.mem, spans := c.holds.spans, words := c.holds.words, known := c.holds.known,
         facts := by
           intro f hf
-          rcases List.mem_append.mp hf with hb | hf
+          rcases Facts.mem_append.mp hf with hb | hf
           · -- the quotient's bound
             unfold quotientBound at hb
             split at hb
@@ -1351,8 +1351,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
               have le := Int.ediv_le_ediv pos (boundOf_sound hk ρ H.facts)
               omega
             next => cases hb
-          · simp only [List.mem_cons] at hf
-            rcases hf with rfl | hf
+          · rcases Facts.mem_more.mp hf with rfl | hf
             · rw [holds_iff, ev_var, hq]; exact Int.ediv_nonneg x0 (by omega)
             · exact c.holds.facts f hf }
     · exact {
@@ -1361,15 +1360,14 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
         spans := c.wf.spans, words := c.wf.words.mono rfl rfl (Nat.le_refl _), known := c.wf.known,
         facts := by
           intro f hf
-          rcases List.mem_append.mp hf with hb | hf
+          rcases Facts.mem_append.mp hf with hb | hf
           · unfold quotientBound at hb
             split at hb
             next k hk =>
               simp only [List.mem_cons, List.not_mem_nil, or_false] at hb; subst hb
               exact bounded_sub (bounded_const _ _) bq
             next => cases hb
-          · simp only [List.mem_cons] at hf
-            rcases hf with rfl | hf
+          · rcases Facts.mem_more.mp hf with rfl | hf
             · exact bq
             · exact c.wf.facts f hf }
 
@@ -1438,7 +1436,7 @@ theorem quotRem_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ
     exact ⟨ρ', c, by rw [ev_var]; exact hq, by rw [ev_var]; exact hr,
            bounded_var (show s.nvars < s.nvars + 2 by omega), bounded_var (show s.nvars + 1 < s.nvars + 2 by omega)⟩
 
-theorem rowUpperAux_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Row} {known : List Known} {ρ : Nat → Int}
+theorem rowUpperAux_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : Facts} {known : List Known} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (hk : ∀ kn ∈ known, kn.holds ctx s0 ρ T) :
     ∀ (cs : List Int) (i : Nat) {u : Int}, rowUpperAux facts known cs i = some u →
       0 ≤ dot cs (fun k => ρ (i + k)) ∧ dot cs (fun k => ρ (i + k)) ≤ u
@@ -1506,7 +1504,7 @@ theorem rowUpperAux_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List
             simp only [dot, Nat.add_zero, hfn]
             omega
 
-theorem rowUpper_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Row} {known : List Known} {ρ : Nat → Int}
+theorem rowUpper_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : Facts} {known : List Known} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (hk : ∀ kn ∈ known, kn.holds ctx s0 ρ T)
     {r : Row} {u : Int} (h : rowUpper facts known r = some u) : 0 ≤ ev ρ r ∧ ev ρ r ≤ u := by
   unfold rowUpper at h
@@ -1524,7 +1522,7 @@ theorem rowUpper_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Ro
       simp only [ev]
       omega
 
-theorem symSplit_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Row} {known : List Known} {ρ : Nat → Int}
+theorem symSplit_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : Facts} {known : List Known} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (hk : ∀ kn ∈ known, kn.holds ctx s0 ρ T)
     {n : Nat} {x q r : Row} {m : Int} (hx : bounded n x) (pos : 0 < m)
     (h : symSplit facts known x m = some (q, r)) :
@@ -1550,45 +1548,27 @@ theorem symSplit_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Ro
       · exact Nat.le_trans (strip_length _) (by rw [List.length_map]; exact hx)
     · cases h
 
-theorem rowBoundedBy_sound {facts : List Row} {r : Row} {hi : Int} {ρ : Nat → Int}
-    (hf : ∀ f ∈ facts, f.holds ρ) (h : rowBoundedBy facts r hi = true) : ev ρ r ≤ hi := by
-  unfold rowBoundedBy at h
-  simp only [Bool.or_eq_true] at h
-  rcases h with hp | hub
-  · have g := plain_sound hp ρ hf
-    rw [ev_sub, ev_const] at g
-    omega
-  · cases hu : rowUpperBound facts r with
-    | none => simp [hu] at hub
-    | some u =>
-      simp only [hu, Bool.and_eq_true, decide_eq_true_eq] at hub
-      exact Int.le_trans (rowUpperBound_sound hf hu) hub.2
-
-private theorem bitCeiling_sound {facts : List Row} {r : Row} {u : Int} {ρ : Nat → Int}
+private theorem bitCeiling_sound {facts : Facts} {r : Row} {u : Int} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : bitCeiling facts r = some u) : ev ρ r ≤ u := by
   unfold bitCeiling at h
   split at h
   next c hc => injection h with e; rw [ev_isConst hc, e]; exact Int.le_refl _
   next =>
-    split at h
-    · rcases List.mem_append.mp (least_mem h) with hd | hi
-      · exact boundOf_sound (Option.mem_toList.mp hd) ρ hf
-      · exact rowUpperBound_sound hf (Option.mem_toList.mp hi)
-    · exact boundOf_sound h ρ hf
+    rcases List.mem_append.mp (least_mem h) with hd | hi
+    · exact boundOf_sound (Option.mem_toList.mp hd) ρ hf
+    · exact rowUpperBound_sound hf (Option.mem_toList.mp hi)
 
-theorem productCeiling_sound {facts : List Row} {x y : Row} {u : Int} {ρ : Nat → Int}
+theorem productCeiling_sound {facts : Facts} {x y : Row} {u : Int} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : productCeiling facts x y = some u) (hx : 0 ≤ ev ρ x) (hy : 0 ≤ ev ρ y) : ev ρ x * ev ρ y ≤ u := by
   have of {a b : Int} (ha : (bitCeiling facts x).filter (decide <| · < top) = some a) (hb : (bitCeiling facts y).filter (decide <| · < top) = some b) :
       ev ρ x * ev ρ y ≤ a * b := by
     have ax := bitCeiling_sound hf (Option.filter_eq_some_iff.mp ha).1
     exact Int.mul_le_mul ax (bitCeiling_sound hf (Option.filter_eq_some_iff.mp hb).1) hy (Int.le_trans hx ax)
-  unfold productCeiling at h
-  dsimp only at h
-  split at h <;> obtain ⟨a, ha, h⟩ := Option.bind_eq_some_iff.mp h <;> obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp h
-  · exact of hb ha
-  · exact of ha hb
+  obtain ⟨a, ha, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp h
+  exact of ha hb
 
-private theorem commonWidth_sound {facts : List Row} {x y : Row} {k xa xb : Nat} {ρ : Nat → Int}
+private theorem commonWidth_sound {facts : Facts} {x y : Row} {k xa xb : Nat} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : commonWidth facts x y = some k)
     (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) : xa < 2 ^ k ∧ xb < 2 ^ k := by
   unfold commonWidth at h
@@ -1695,7 +1675,7 @@ private theorem or_and_sum (a b : Nat) : (a ||| b) + (a &&& b) = a + b := by
 termination_by a
 decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero ha) (by decide)
 
-private theorem bitWidthBound_wf {facts : List Row} {x y : Row} {v n : Nat} (hv : v < n) :
+private theorem bitWidthBound_wf {facts : Facts} {x y : Row} {v n : Nat} (hv : v < n) :
     ∀ f ∈ bitWidthBound facts x y v, bounded n f := by
   intro f m
   unfold bitWidthBound at m
@@ -1704,7 +1684,7 @@ private theorem bitWidthBound_wf {facts : List Row} {x y : Row} {v n : Nat} (hv 
     exact bounded_sub (bounded_const _ _) (bounded_var hv)
   · cases m
 
-private theorem bitWidthBound_holds {facts : List Row} {x y : Row} {v : Nat} {ρ : Nat → Int}
+private theorem bitWidthBound_holds {facts : Facts} {x y : Row} {v : Nat} {ρ : Nat → Int}
     (hf : ∀ g ∈ facts, g.holds ρ) {xa xb z : Nat}
     (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) (hv : ρ v = (z : Int))
     (hstep : ∀ k : Nat, xa < 2 ^ k → xb < 2 ^ k → z < 2 ^ k) :
@@ -1804,7 +1784,7 @@ theorem emod_two_pow_toNat {k : Int} (k0 : 0 ≤ k) (j : Nat) : k % (2 : Int) ^ 
   rw [Int.natCast_emod, Int.toNat_of_nonneg k0]; simp
 
 /-- If `disjointOr facts known x y = some j`, then `y < 2^j` and `x` is a multiple of `2^j`, so `xa ||| xb = xa + xb`. -/
-theorem disjointOr_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Row} {known : List Known} {x y : Row} {j : Nat} {ρ : Nat → Int}
+theorem disjointOr_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : Facts} {known : List Known} {x y : Row} {j : Nat} {ρ : Nat → Int}
     (h : disjointOr facts known x y = some j) (hf : ∀ f ∈ facts, f.holds ρ) (hk : ∀ kn ∈ known, kn.holds ctx s0 ρ T)
     (xa xb : Nat) (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) :
     xa ||| xb = xa + xb := by
@@ -2113,10 +2093,10 @@ private theorem and_parts (a m n : Nat) :
 
 theorem Holds.more {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (rows : List Row) (hr : ∀ r ∈ rows, r.holds ρ) : Holds ctx s0 ρ { s with facts := rows ++ s.facts } st :=
-  ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun f m => (List.mem_append.mp m).elim (hr f) (H.facts f), H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun f m => (Facts.mem_append.mp m).elim (hr f) (H.facts f), H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
 
 theorem WF.more {ctx : Ctx} {s : Sym} (wf : WF ctx s) (rows : List Row) (hb : ∀ r ∈ rows, bounded s.nvars r) : WF ctx { s with facts := rows ++ s.facts } :=
-  ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun f m => (List.mem_append.mp m).elim (hb f) (wf.facts f), wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun f m => (Facts.mem_append.mp m).elim (hb f) (wf.facts f), wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
 
 private theorem maskDividend_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     {x a : Row} {c d limit : Int} (h : maskDividend s x limit = (a,c,d))
@@ -2599,7 +2579,7 @@ theorem symOrBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ :
               · rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
           · exact ⟨by rw [ex]; exact hx0, by rw [ey]; exact hy0, by rw [new, ex, ey]⟩
 
-theorem knownBinEq_mem {op : KnownBinOp} {facts : List Row} {x y : Row} :
+theorem knownBinEq_mem {op : KnownBinOp} {facts : Facts} {x y : Row} :
     ∀ {l : List Known} {v : Nat}, knownBinEq op facts x y l = some v →
       ∃ x' y', Known.bin op v x' y' ∈ l ∧
         ((plainEq facts x' x = true ∧ plainEq facts y' y = true) ∨
@@ -2892,10 +2872,10 @@ theorem symAndVar_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : E
     show ((xa &&& xb : Nat) : Int) = ev ρ' (symAndBitKnown s x y).1
     rw [erv, ← hx2, ← hy2]; simp
   · simp only [hbit, ite_false] at h
-    by_cases hsm : Lin.same x y = true
+    by_cases hsm : (x == y) = true
     · simp only [hsm, ite_true] at h
       have := V.pure_ok h; injection this with hp _; injection hp with hv hs; subst hv hs
-      have es : x = y := Lin.same_iff.mp hsm
+      have es : x = y := beq_iff_eq.mp hsm
       subst es
       have hab : xa = xb := by omega
       subst hab
@@ -3463,18 +3443,18 @@ theorem symRor64_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {k : Nat} {�
     have hf2 : hi.holds ρ' := by
       change 0 ≤ ev ρ' hi; simp only [hi, ev_sub, ev_const, hev]; unfold M64 at hlt; unfold top; omega
     have bf2 : bounded d.2.2.nvars hi := bounded_sub (bounded_const _ _) bout
-    let fs1 := if plain d.2.2.facts out then d.2.2.facts else out :: d.2.2.facts
-    let fs2 := if plain fs1 hi then fs1 else hi :: fs1
+    let fs1 := if plain d.2.2.facts out then d.2.2.facts else [out] ++ d.2.2.facts
+    let fs2 := if plain fs1 hi then fs1 else [hi] ++ fs1
     have hfs1 : ∀ f ∈ fs1, f.holds ρ' ∧ bounded d.2.2.nvars f := fun f m => by
       dsimp only [fs1] at m; split at m
       · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
-      · rcases List.mem_cons.mp m with rfl | m
+      · rcases Facts.mem_more.mp m with rfl | m
         · exact ⟨hf1, bout⟩
         · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
     have hfs2 : ∀ f ∈ fs2, f.holds ρ' ∧ bounded d.2.2.nvars f := fun f m => by
       dsimp only [fs2] at m; split at m
       · exact hfs1 f m
-      · rcases List.mem_cons.mp m with rfl | m
+      · rcases Facts.mem_more.mp m with rfl | m
         · exact ⟨hf2, bf2⟩
         · exact hfs1 f m
     have hH : Holds ctx s0 ρ' { d.2.2 with facts := fs2 } st :=
@@ -4616,14 +4596,14 @@ theorem holdCallRow_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
       · rw [List.mem_singleton.mp hf]; exact ⟨by rw [holds_iff, new]; omega, b⟩
     refine ⟨extend ρ s.nvars n, ⟨ag, le, ?_, ?_, Ext.refl _⟩, b, new⟩
     · exact { H' with
-        facts := fun f hf => (List.mem_append.mp hf).elim (fun h => (rows f h).1) (H'.facts f)
+        facts := fun f hf => (Facts.mem_append.mp hf).elim (fun h => (rows f h).1) (H'.facts f)
         spec := fun f hf => (List.mem_cons.mp hf).elim (fun e => by subst e; exact ⟨(SCall.valid_agree hc ag).mp hv, by rw [new]; exact (CallValue_agree hc ag _).mp val⟩) (H'.spec f) }
     · exact {
         regs := Nat.le_trans wf.regs le
         reg := fun r hr => bounded_mono le (wf.reg r hr)
         zf := Flag.bounded_mono le wf.zf
         cf := Flag.bounded_mono le wf.cf
-        facts := fun f hf => (List.mem_append.mp hf).elim (fun h => (rows f h).2) fun h => bounded_mono le (wf.facts f h)
+        facts := fun f hf => (Facts.mem_append.mp hf).elim (fun h => (rows f h).2) fun h => bounded_mono le (wf.facts f h)
         spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩
         spec := fun f hf => (List.mem_cons.mp hf).elim (fun e => by subst e; exact ⟨SCall.bounded_mono le hc, b⟩) fun h => SFact.bounded_mono le (wf.spec f h)
         words := wf.words.mono rfl rfl le

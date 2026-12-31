@@ -92,24 +92,6 @@ theorem allZero_of_getD (cs : List Int) (h : ∀ k, cs.getD k 0 = 0) : allZero c
     simp only [allZero, Bool.and_eq_true, beq_iff_eq]
     exact ⟨h 0, ih fun k => h (k + 1)⟩
 
-theorem among_of_mem {r : Row} {gs : List Row} (h : r ∈ gs) : among r gs = true := by
-  induction gs with
-  | nil => contradiction
-  | cons g gs ih =>
-    simp only [among, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-    cases h with
-    | head => exact Or.inl ⟨rfl, rfl⟩
-    | tail _ hm => exact Or.inr (ih hm)
-
-theorem allAmong_of_subset {given starts : List Row} (h : ∀ r ∈ starts, r ∈ given) :
-    allAmong given starts = true := by
-  induction starts with
-  | nil => rfl
-  | cons r rs ih =>
-    simp only [allAmong, Bool.and_eq_true]
-    exact ⟨among_of_mem (h r (List.mem_cons_self ..)),
-           ih fun x hx => h x (List.mem_cons_of_mem _ hx)⟩
-
 /-! ## Canonical sparse pairs -> dense `List Int` -/
 
 /-- Build canonical dense coefficient vector from strictly-ascending `(col, val)` pairs. -/
@@ -1755,8 +1737,8 @@ theorem checkQLine_sound {s : List Nat} {dictStart gStart ql qend : Nat} {dict g
                   rcases checkQPremises_bin s dictStart gStart ql (a + 1) pipe nr 0 with h0 | h1'
                   · exact absurd h0 h6
                   · exact h1'
-                have hall_given : allAmong given starts = true := by
-                  apply allAmong_of_subset
+                have hall_given : starts.all (follows given) = true := by
+                  apply follows_given
                   intro r hr
                   obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hr
                   have hj_nr : j < nr := by omega

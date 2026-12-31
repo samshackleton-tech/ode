@@ -722,11 +722,7 @@ fn bit_ceiling(facts: &FactList, r: &Row) -> Option<Int> {
     if r.v.is_empty() {
         return Some(r.c.clone());
     }
-    let direct = facts.bound_of(r);
-    if r.v.len() == 1 && r.v[0].1.is_one() {
-        return direct;
-    }
-    direct.into_iter().chain(facts.row_upper_bound(r)).min()
+    facts.bound_of(r).into_iter().chain(facts.row_upper_bound(r)).min()
 }
 
 /// Record the common operand width for AND, XOR or OR. Full words already have a bound.

@@ -387,7 +387,7 @@ pub fn cut_span(x: &Row, m: &Int, st: &mut SymState) -> Option<(Row, Row)> {
     let lo = span_sum(st, &src, &o, part, k / part);
     let hi = span_sum(st, &src, &r_add(&o, &r_const_u64(k as u64)), part, (w - k) / part);
     let same = r_sub(x, &r_add(&lo, &r_scale(m, &hi)));
-    if !st.facts.contains_exact(&same) {
+    if !(st.facts.plain(&same) && st.facts.plain(&r_scale_i64(-1, &same))) {
         st.facts.push(r_scale_i64(-1, &same));
         st.facts.push(same);
     }
@@ -1406,7 +1406,7 @@ pub fn read_array(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size
 }
 
 fn known_below(st: &SymState, r: &Row, lim: &Int) -> bool {
-    crate::memory::at_once(&st.facts, r) && st.facts.row_upper_bound(r).is_some_and(|u| u < *lim)
+    crate::memory::at_once(&st.facts, r) && st.facts.row_bounded_by(r, &(lim - Int::one()))
 }
 
 /// The number is no less than zero: of a word or bounded sum that is known, else it is shown. (`Core.nonneg`)

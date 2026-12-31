@@ -1250,9 +1250,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "`x >> 1` means `x / 2` and `x << 1` means `x * 2`. A word in a specification "
             "has right shift `>>` and right rotation `>>>`, but no left shift."
         )
-    if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
-        return ('hint: the prover reached its limit on linear facts. Give repeated work a helper contract '
-                'or use a loop with an `invariant` for the facts the next iteration needs.')
     return None
 
 

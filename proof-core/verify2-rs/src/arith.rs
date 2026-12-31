@@ -1,6 +1,6 @@
 //! Linear inequalities (`c + sum_i v_i * x_i >= 0`) and the Farkas/Gomory refutation verifier.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -325,12 +325,11 @@ pub fn mask_span(m: &Int) -> Option<(u32, u32)> {
     (rest == 0).then_some((k, w))
 }
 
-/// Ordered list of linear facts with `O(1)` minimum-constant and exact-membership indices.
+/// Linear facts in order, and for the multiples of each the least constant that a fact has beside them.
 #[derive(Clone, Debug, Default)]
 pub struct FactList {
     pub items: Vec<Row>,
     min_by_v: HashMap<Vec<(usize, Int)>, Int>,
-    exact: HashSet<Row>,
 }
 
 impl FactList {
@@ -349,7 +348,6 @@ impl FactList {
                 self.min_by_v.insert(row.v.clone(), row.c.clone());
             }
         }
-        self.exact.insert(row.clone());
         self.items.push(row);
     }
 
@@ -385,28 +383,6 @@ impl FactList {
     pub fn bound_of(&self, row: &Row) -> Option<Int> {
         let neg_v: Vec<(usize, Int)> = row.v.iter().map(|(i, c)| (*i, -c)).collect();
         self.min_by_v.get(&neg_v).map(|cf| cf + &row.c)
-    }
-
-    /// Seen immediately to satisfy `ev r <= hi`: either `self.plain(hi - r)` or variable-wise upper bound
-    /// `r.c + sum_{c > 0} c * var_hi(v) <= hi` (with `plain(v >= 0)` for `c < 0`). (`Core.plainBelow`)
-    pub fn plain_below(&self, r: &Row, hi: &Int) -> bool {
-        if self.plain(&r_sub(&r_const(hi.clone()), r)) {
-            return true;
-        }
-        let mut ub = r.c.clone();
-        for (v, c) in &r.v {
-            if c.is_positive() {
-                let Some(u) = self.min_by_v.get(&vec![(*v, Int::from(-1))]) else {
-                    return false;
-                };
-                ub += c * u;
-            } else if c.is_negative() {
-                if !self.plain(&r_var(*v)) {
-                    return false;
-                }
-            }
-        }
-        ub <= *hi
     }
 
     /// Tightest single-variable upper bound `x_i <= u` read from unit facts `u - x_i >= 0`.
@@ -446,14 +422,10 @@ impl FactList {
             None => false,
         }
     }
-
-    pub fn contains_exact(&self, row: &Row) -> bool {
-        self.exact.contains(row)
-    }
 }
 
 /// Independent verifier of explicit-row Farkas/Gomory refutations (`r ...`),
-/// checking start rows in `O(1)` against a `FactList` plus any extra premise rows.
+/// each start row of which follows from one of the facts or of the extra premise rows.
 pub fn r_refutes_rows_in(
     facts: &FactList,
     extra: &[Row],
@@ -462,7 +434,7 @@ pub fn r_refutes_rows_in(
 ) -> bool {
     let mut rows = Vec::with_capacity(start_rows.len() + steps.len());
     for r in start_rows {
-        if !facts.contains_exact(r) && !extra.contains(r) {
+        if !facts.plain(r) && !extra.iter().any(|g| g.v == r.v && g.c <= r.c) {
             return false;
         }
         rows.push(r.clone());

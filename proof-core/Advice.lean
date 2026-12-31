@@ -170,7 +170,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
   let goalVars : List Nat :=
     if goalVars0.isEmpty then []
     else
-      s.facts.foldl (fun acc r =>
+      s.facts.list.foldl (fun acc r =>
         let vs := rVars r
         if vs.length >= 2 && vs.length <= 24 && vs.any goalVars0.contains then
           vs.foldl (fun a v => if a.contains v then a else v :: a) acc
@@ -520,7 +520,7 @@ def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
     let trail' := match branchKind with
       | none => trail
       | some isSel =>
-        let addedFacts := nx.1.facts.take (nx.1.facts.length - sBefore.facts.length)
+        let addedFacts := nx.1.facts.list.take (nx.1.facts.list.length - sBefore.facts.list.length)
         let addedNeqs := (nx.1.spec.take (nx.1.spec.length - sBefore.spec.length)).filterMap fun
           | .neq r => some r | _ => none
         let toPc := match nx.2 with | .at p => p | .returned => fromPc
@@ -532,7 +532,7 @@ def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
     let trail' := match branchKind with
       | none => trail
       | some isSel =>
-        let addedFacts := nx.1.facts.take (nx.1.facts.length - sBefore.facts.length)
+        let addedFacts := nx.1.facts.list.take (nx.1.facts.list.length - sBefore.facts.list.length)
         let addedNeqs := (nx.1.spec.take (nx.1.spec.length - sBefore.spec.length)).filterMap fun
           | .neq r => some r | _ => none
         let toPc := match nx.2 with | .at p => p | .returned => fromPc

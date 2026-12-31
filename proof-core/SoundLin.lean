@@ -104,24 +104,11 @@ theorem V.pure_ok {a : α} {items : Items} {r : α × Items}
 theorem refuse_ok {why : String} {items : Items} {r : α × Items} (h : (refuse why : V α) items = .ok r) : False := by
   unfold refuse at h; contradiction
 
-theorem need_ok {what : String} {facts goals : List Row} {items : Items} {r : α × Items}
+theorem need_ok {what : String} {facts : Facts} {goals : List Row} {items : Items} {r : α × Items}
     (h : (need what facts goals : V α) items = .ok r) : False := by
   unfold need at h; contradiction
 
 /-! ## What follows from facts -/
-
-theorem Lin.sameList_iff : ∀ {xs ys : List Int}, Lin.sameList xs ys = true ↔ xs = ys
-  | [], [] => by simp [Lin.sameList]
-  | [], _ :: _ => by simp [Lin.sameList]
-  | _ :: _, [] => by simp [Lin.sameList]
-  | x :: xs, y :: ys => by
-    simp only [Lin.sameList, Bool.and_eq_true, beq_iff_eq, List.cons.injEq]
-    rw [Lin.sameList_iff]
-
-theorem Lin.same_iff {a b : Row} : Lin.same a b = true ↔ a = b := by
-  cases a; cases b
-  simp only [Lin.same, Bool.and_eq_true, beq_iff_eq, Lin.sameList_iff, Row.mk.injEq]
-  exact And.comm
 
 /-- The second list is `c` times the first: so is what they add up to. -/
 theorem dot_timesCoeff (c : Int) : ∀ (xs ys : List Int) (ρ : Nat → Int), Lin.timesCoeff c xs ys = true → dot ys ρ = c * dot xs ρ
@@ -175,65 +162,58 @@ theorem dot_sameCoeff : ∀ (xs ys : List Int) (ρ : Nat → Int), Lin.sameCoeff
     simp only [Lin.sameCoeff, Bool.and_eq_true, beq_iff_eq] at h
     simp only [dot, h.1, dot_sameCoeff xs ys _ h.2]
 
-theorem plain_sound {facts : List Row} {g : Row} (h : plain facts g = true) (ρ : Nat → Int)
+/-- What `least` finds is a fact with these multiples. -/
+theorem Facts.found {facts : Facts} {m : List Int} {f : Row} (h : facts.least[m]? = some f) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
+    0 ≤ dot m ρ + f.constant := by
+  obtain ⟨fin, rfl⟩ := facts.ok m f h
+  exact hf f fin
+
+theorem Facts.mem_add {facts : Facts} {r f : Row} : f ∈ facts.add r ↔ f = r ∨ f ∈ facts := by
+  have : f ∈ (facts.add r).list ↔ f ∈ r :: facts.list := by unfold Facts.add; split <;> rfl
+  exact this.trans List.mem_cons
+
+/-- The facts after some more. -/
+@[simp] theorem Facts.mem_append {rows : List Row} {facts : Facts} {f : Row} : f ∈ rows ++ facts ↔ f ∈ rows ∨ f ∈ facts := by
+  induction rows with
+  | nil => exact ⟨.inr, fun h => h.resolve_left (nomatch ·)⟩
+  | cons r rows ih =>
+    have : r :: rows ++ facts = (rows ++ facts).add r := rfl
+    rw [this, Facts.mem_add, ih, List.mem_cons, or_assoc]
+
+theorem Facts.mem_more {rows : List Row} {facts : Facts} {r f : Row} : f ∈ r :: rows ++ facts ↔ f = r ∨ f ∈ rows ++ facts := Facts.mem_add
+theorem Facts.mem_none {facts : Facts} {f : Row} : f ∈ ([] : List Row) ++ facts ↔ f ∈ facts := Iff.rfl
+
+theorem Facts.not_mem_empty {f : Row} : ¬ f ∈ ({} : Facts) := fun h => nomatch (show f ∈ ([] : List Row) from h)
+
+theorem plain_sound {facts : Facts} {g : Row} (h : plain facts g = true) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold plain at h
   split at h
   next k hk => rw [ev_isConst hk]; simpa using h
   next =>
-    obtain ⟨f, fin, hfk⟩ := List.any_eq_true.mp h
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hfk
-    have f0 := hf f fin
-    rw [holds_iff] at f0
-    have e := dot_sameCoeff g.coeff f.coeff ρ hfk.2
-    simp only [ev] at f0 ⊢
-    omega
+    obtain ⟨f, e, le⟩ := Option.any_eq_true _ _ |>.mp h
+    have := Facts.found e ρ hf
+    have le := of_decide_eq_true le
+    simp only [ev]; omega
 
-private theorem findSome_mem {α β : Type} {p : α → Option β} {xs : List α} {b : β}
-    (h : xs.findSome? p = some b) : ∃ x ∈ xs, p x = some b := by
-  induction xs with
-  | nil => simp at h
-  | cons a rest ih =>
-    simp only [List.findSome?] at h
-    cases ha : p a with
-    | some v =>
-      rw [ha] at h
-      injection h with hv
-      subst hv
-      exact ⟨a, List.mem_cons_self .., ha⟩
-    | none =>
-      rw [ha] at h
-      obtain ⟨x, hx, hpx⟩ := ih h
-      exact ⟨x, List.mem_cons_of_mem _ hx, hpx⟩
-
-theorem constOf_sound {facts : List Row} {r : Row} {k : Int} (h : constOf facts r = some k)
+theorem constOf_sound {facts : Facts} {r : Row} {k : Int} (h : constOf facts r = some k)
     (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ r = k := by
   unfold constOf at h
-  cases hc : Lin.isConst r with
-  | some k' =>
-    simp only [hc, Option.some.injEq] at h
-    subst h
-    exact ev_isConst hc
-  | none =>
-    simp only [hc] at h
-    obtain ⟨f, fin, hfk⟩ := findSome_mem h
-    split at hfk
-    next hsc =>
-      split at hfk
-      next hpl =>
-        injection hfk with hk
-        subst hk
-        have f0 := hf f fin
-        rw [holds_iff] at f0
-        have e := dot_sameCoeff r.coeff f.coeff ρ hsc
-        have hi := plain_sound hpl ρ hf
-        simp only [ev_sub, ev_const] at hi
-        simp only [ev] at f0 hi ⊢
-        omega
-      next => cases hfk
-    next => cases hfk
+  split at h
+  next k' hc => cases h; exact ev_isConst hc
+  next =>
+    obtain ⟨f, e, h⟩ := Option.bind_eq_some_iff.mp h
+    dsimp only at h
+    split at h
+    next hpl =>
+      cases h
+      have f0 := Facts.found e ρ hf
+      have hi := plain_sound hpl ρ hf
+      simp only [ev_sub, ev_const] at hi
+      simp only [ev] at hi ⊢; omega
+    next => cases h
 
-theorem plainTimes_sound {facts : List Row} {g : Row} (h : plainTimes facts g = true) (ρ : Nat → Int)
+theorem plainTimes_sound {facts : Facts} {g : Row} (h : plainTimes facts g = true) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold plainTimes at h
   rcases Bool.or_eq_true_iff.mp h with h | h
@@ -271,33 +251,20 @@ theorem least_mem : ∀ {l : List Int} {c : Int}, least l = some c → c ∈ l
       next => subst h; exact List.mem_cons_self ..
       next => subst h; exact List.mem_cons_of_mem _ (least_mem hl)
 
-/-- Two lists of multiples that sum to zero everywhere have opposite dot products. -/
-theorem dot_negCoeff : ∀ (xs ys : List Int) (ρ : Nat → Int), Lin.negCoeff xs ys = true → dot xs ρ + dot ys ρ = 0
-  | [], ys, ρ, h => by simp only [Lin.negCoeff] at h; simp [dot, dot_allZero ys ρ h]
-  | x :: xs, [], ρ, h => by simp only [Lin.negCoeff] at h; rw [dot_allZero (x :: xs) ρ h]; simp [dot]
-  | x :: xs, y :: ys, ρ, h => by
-    simp only [Lin.negCoeff, Bool.and_eq_true, beq_iff_eq] at h
-    have ih := dot_negCoeff xs ys (fun n => ρ (n + 1)) h.2
-    simp only [dot]
-    have : x * ρ 0 + y * ρ 0 = (x + y) * ρ 0 := by rw [Int.add_mul]
-    rw [h.1, Int.zero_mul] at this
-    omega
+theorem dot_neg (cs : List Int) (ρ : Nat → Int) : dot (cs.map (- ·)) ρ = - dot cs ρ := by
+  induction cs generalizing ρ with
+  | nil => rfl
+  | cons c cs ih => simp only [List.map_cons, dot, ih, Int.neg_mul]; omega
 
 /-- A number the facts say at once that a row is no more than: it is no more than that. -/
-theorem boundOf_sound {facts : List Row} {x : Row} {c : Int} (h : boundOf facts x = some c) (ρ : Nat → Int)
+theorem boundOf_sound {facts : Facts} {x : Row} {c : Int} (h : boundOf facts x = some c) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ x ≤ c := by
-  obtain ⟨f, fin, hk⟩ := List.mem_filterMap.mp (least_mem h)
-  split at hk
-  next hneg =>
-    injection hk with hk
-    have ed := dot_negCoeff f.coeff x.coeff ρ hneg
-    have f0 := hf f fin
-    rw [holds_iff] at f0
-    simp only [ev] at f0 ⊢
-    omega
-  next => cases hk
+  obtain ⟨f, e, rfl⟩ := Option.map_eq_some_iff.mp h
+  have f0 := Facts.found e ρ hf
+  rw [dot_neg] at f0
+  simp only [ev]; omega
 
-theorem entailAs_sound {what : String} {facts : List Row} {g : Row} {items : Items} {r : Unit × Items}
+theorem entailAs_sound {what : String} {facts : Facts} {g : Row} {items : Items} {r : Unit × Items}
     (h : entailAs what facts g items = .ok r) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold entailAs at h
   split at h
@@ -314,16 +281,16 @@ theorem entailAs_sound {what : String} {facts : List Row} {g : Row} {items : Ite
         intro row hrow
         cases hrow with
         | head => rw [holds_iff]; simp only [negation, ev_sub, ev_const]; omega
-        | tail _ hm => exact hf row hm
+        | tail _ hm => exact holds_iff.mpr (plain_sound (List.mem_filter.mp hm).2 ρ hf)
       next => exact (refuse_ok h2).elim
     next => exact (refuse_ok h2).elim
     next => exact (need_ok h2).elim
 
-theorem entail_sound {facts : List Row} {g : Row} {items : Items} {r : Unit × Items}
+theorem entail_sound {facts : Facts} {g : Row} {items : Items} {r : Unit × Items}
     (h : entail facts g items = .ok r) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g :=
   entailAs_sound (what := "entail") h ρ hf
 
-theorem staysBelow_sound {facts : List Row} {x : Row} {m : Int} {items rest : Items}
+theorem staysBelow_sound {facts : Facts} {x : Row} {m : Int} {items rest : Items}
     (h : staysBelow facts x m items = .ok (true, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
     ev ρ x ≤ m - 1 := by
   have goal : ∀ {items : Items} {r : Unit × Items}, entail facts (Lin.sub (Lin.const (m - 1)) x) items = .ok r → ev ρ x ≤ m - 1 := by
@@ -357,7 +324,7 @@ theorem staysBelow_sound {facts : List Row} {x : Row} {m : Int} {items rest : It
     next => exact (refuse_ok h2).elim
     next => exact (need_ok h2).elim
 
-theorem isBelow_sound {facts : List Row} {a b : Row} {items : Items} {t : Bool} {rest : Items}
+theorem isBelow_sound {facts : Facts} {a b : Row} {items : Items} {t : Bool} {rest : Items}
     (h : isBelow facts a b items = .ok (t, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
     t = decide (ev ρ a < ev ρ b) := by
   cases hk : Lin.sameCoeff a.coeff b.coeff with
@@ -397,7 +364,7 @@ theorem isBelow_sound {facts : List Row} {a b : Row} {items : Items} {t : Bool} 
     next => exact (refuse_ok h2).elim
     next => exact (need_ok h2).elim
 
-theorem compare_sound {facts : List Row} {a b : Row} {items : Items} {c : Cmp} {rest : Items}
+theorem compare_sound {facts : Facts} {a b : Row} {items : Items} {c : Cmp} {rest : Items}
     (h : compare facts a b items = .ok (c, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
     (c = .lt → ev ρ a < ev ρ b) ∧ (c = .eq → ev ρ a = ev ρ b) ∧ (c = .gt → ev ρ b < ev ρ a) := by
   cases hk : Lin.sameCoeff a.coeff b.coeff with
@@ -481,249 +448,66 @@ theorem dot_map_ediv_mul {cs : List Int} {g : Int} (hg : ∀ c ∈ cs, g ∣ c) 
     have hrest := ih (fun x hx => hg x (List.mem_cons_of_mem _ hx)) (fun n => ρ (n + 1))
     simp only [List.map_cons, Arithmetic.dot, Int.mul_add, ← Int.mul_assoc, hmul, hrest]
 
-private theorem dot_all_zero {ρ : Nat → Int} :
-    ∀ (cs : List Int) (base : Nat), cs.all (· == 0) = true → Arithmetic.dot cs (fun t => ρ (base + t)) = 0
-  | [], _, _ => rfl
-  | c :: cs, base, h => by
-    simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at h
-    have hshift : Arithmetic.dot cs (fun t => ρ (base + (t + 1))) =
-        Arithmetic.dot cs (fun t => ρ (base + 1 + t)) := by
-      apply congrArg (Arithmetic.dot cs); funext t; congr 1; omega
-    simp only [Arithmetic.dot, h.1, Int.zero_mul, Int.zero_add, hshift]
-    exact dot_all_zero cs (base + 1) h.2
+theorem varHi_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {v : Nat} {u : Int} (h : varHi facts v = some u) : ρ v ≤ u := by
+  obtain ⟨f, e, rfl⟩ := Option.map_eq_some_iff.mp h
+  have f0 := Facts.found e ρ hf
+  have n : (List.replicate v 0 ++ [-1] : List Int) = (List.replicate v 0 ++ [1] : List Int).map (- ·) := by simp
+  rw [n, dot_neg, dot_var] at f0; omega
 
-private theorem dot_singleUnit {ρ : Nat → Int} {lim : Nat} :
-    ∀ (cs : List Int) (base : Nat) {vi : Nat} {sgn : Int},
-      singleUnit lim cs base = some (vi, sgn) →
-      Arithmetic.dot cs (fun t => ρ (base + t)) = sgn * ρ vi
-  | [], _, _, _, h => by simp [singleUnit] at h
-  | c :: cs, base, vi, sgn, h => by
-    unfold singleUnit at h
-    have hshift : Arithmetic.dot cs (fun t => ρ (base + (t + 1))) =
-        Arithmetic.dot cs (fun t => ρ (base + 1 + t)) := by
-      apply congrArg (Arithmetic.dot cs); funext t; congr 1; omega
+theorem varLo_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {v : Nat} {l : Int} (h : varLo facts v = some l) : l ≤ ρ v := by
+  obtain ⟨f, e, rfl⟩ := Option.map_eq_some_iff.mp h
+  have f0 := Facts.found e ρ hf
+  rw [dot_var] at f0; omega
+
+theorem sumBound_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) (up : Bool) :
+    ∀ (cs : List Int) (i : Nat) {b : Int}, sumBound facts up cs i = some b →
+      if up then dot cs (fun k => ρ (i + k)) ≤ b else b ≤ dot cs (fun k => ρ (i + k))
+  | [], _, _, h => by cases h; cases up <;> simp [dot]
+  | c :: cs, i, b, h => by
+    unfold sumBound at h
+    have next_ : dot cs (fun k => ρ (i + (k + 1))) = dot cs (fun k => ρ (i + 1 + k)) := by congr 1; funext k; congr 1; omega
+    simp only [dot, Nat.add_zero, next_]
     split at h
-    next hc0 =>
-      have hc : c = 0 := beq_iff_eq.mp hc0
-      subst hc
-      split at h
-      next =>
-        simp only [Arithmetic.dot, Int.zero_mul, Int.zero_add, hshift]
-        exact dot_singleUnit cs (base + 1) h
-      next => cases h
-    next _ =>
-      split at h
-      next h1 =>
-        simp only [Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        simp only [Bool.and_eq_true] at h1
-        simp only [Arithmetic.dot, Nat.add_zero, hshift, dot_all_zero cs (base + 1) h1.2, Int.add_zero]
-      next => cases h
-
-def termsDot (ρ : Nat → Int) : List (Nat × Int × Option Int × Option Int) → Int
-  | [] => 0
-  | (i, c, _, _) :: rest => c * ρ i + termsDot ρ rest
-
-def BoundsOk (ρ : Nat → Int) (bs : List (Nat × Int × Option Int × Option Int)) : Prop :=
-  ∀ e ∈ bs, (∀ l, e.2.2.1 = some l → l ≤ ρ e.1) ∧ (∀ u, e.2.2.2 = some u → ρ e.1 ≤ u)
-
-private theorem termsDot_rowTermsInit (ρ : Nat → Int) :
-    ∀ (cs : List Int) (base : Nat),
-      termsDot ρ (rowTermsInit cs base) = Arithmetic.dot cs (fun t => ρ (base + t))
-  | [], _ => by simp [rowTermsInit, termsDot, Arithmetic.dot]
-  | c :: cs, base => by
-    unfold rowTermsInit
-    have hshift : Arithmetic.dot cs (fun t => ρ (base + (t + 1))) =
-        Arithmetic.dot cs (fun t => ρ (base + 1 + t)) := by
-      apply congrArg (Arithmetic.dot cs); funext t; congr 1; omega
-    split
-    next hc0 =>
-      have hc : c = 0 := beq_iff_eq.mp hc0
-      subst hc
-      rw [termsDot_rowTermsInit ρ cs (base + 1)]
-      simp only [Arithmetic.dot, Int.zero_mul, Int.zero_add, hshift]
+    next z =>
+      have z : c = 0 := by simpa using z
+      have ih := sumBound_sound hf up cs (i + 1) h
+      rw [z, Int.zero_mul, Int.zero_add]; exact ih
     next =>
-      simp only [termsDot, Arithmetic.dot, Nat.add_zero, hshift]
-      rw [termsDot_rowTermsInit ρ cs (base + 1)]
+      obtain ⟨a, ha, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
+      have ih := sumBound_sound hf up cs (i + 1) hr
+      have pos {x y : Int} (hc : 0 < c) (le : x ≤ y) : c * x ≤ c * y := Int.mul_le_mul_of_nonneg_left le (by omega)
+      have neg {x y : Int} (hc : ¬ 0 < c) (le : x ≤ y) : c * y ≤ c * x := Int.mul_le_mul_of_nonpos_left (by omega) le
+      by_cases hc : 0 < c
+      · rw [decide_eq_true hc] at ha
+        cases up
+        · have := pos hc (varLo_sound hf ha); have ih : rest ≤ _ := ih; show c * a + rest ≤ _; omega
+        · have := pos hc (varHi_sound hf ha); have ih : _ ≤ rest := ih; show _ ≤ c * a + rest; omega
+      · rw [decide_eq_false hc] at ha
+        cases up
+        · have := neg hc (varHi_sound hf ha); have ih : rest ≤ _ := ih; show c * a + rest ≤ _; omega
+        · have := neg hc (varLo_sound hf ha); have ih : _ ≤ rest := ih; show _ ≤ c * a + rest; omega
 
-private theorem boundsOk_rowTermsInit (ρ : Nat → Int) :
-    ∀ (cs : List Int) (base : Nat), BoundsOk ρ (rowTermsInit cs base)
-  | [], _ => fun _ h => nomatch h
-  | c :: cs, base => by
-    unfold rowTermsInit
-    split
-    · exact boundsOk_rowTermsInit ρ cs (base + 1)
-    · intro e me
-      rcases List.mem_cons.mp me with rfl | me
-      · exact ⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩
-      · exact boundsOk_rowTermsInit ρ cs (base + 1) e me
-
-private theorem updateVarBound_termsDot (ρ : Nat → Int) (vi : Nat) (sgn k : Int) :
-    ∀ bs, termsDot ρ (updateVarBound vi sgn k bs) = termsDot ρ bs
-  | [] => rfl
-  | (i, c, lo, hi) :: rest => by
-    unfold updateVarBound
-    split
-    · rfl
-    · simp only [termsDot, updateVarBound_termsDot ρ vi sgn k rest]
-
-private theorem updateVarBound_ok {ρ : Nat → Int} {vi : Nat} {sgn k : Int}
-    (hf : 0 ≤ sgn * ρ vi + k) :
-    ∀ {bs}, BoundsOk ρ bs → BoundsOk ρ (updateVarBound vi sgn k bs)
-  | [], _ => fun _ h => nomatch h
-  | (i, c, lo, hi) :: rest, hok => by
-    have hhd := hok _ (List.mem_cons_self ..)
-    dsimp only at hhd
-    have htl : BoundsOk ρ rest := fun e me => hok e (List.mem_cons_of_mem _ me)
-    unfold updateVarBound
-    split
-    next heq =>
-      have hii : i = vi := beq_iff_eq.mp heq
-      subst hii
-      intro e me
-      rcases List.mem_cons.mp me with rfl | me
-      · dsimp only
-        constructor
-        · intro l hl
-          split at hl
-          next hs =>
-            have hs1 : sgn = 1 := beq_iff_eq.mp hs
-            subst hs1
-            cases hlo : lo with
-            | none => simp only [hlo, Option.some.injEq] at hl; omega
-            | some b =>
-              simp only [hlo, Option.some.injEq] at hl
-              have := hhd.1 b hlo; omega
-          next => exact hhd.1 l hl
-        · intro u hu
-          split at hu
-          next hs =>
-            have hs1 : sgn = -1 := beq_iff_eq.mp hs
-            subst hs1
-            cases hhi : hi with
-            | none => simp only [hhi, Option.some.injEq] at hu; omega
-            | some b =>
-              simp only [hhi, Option.some.injEq] at hu
-              have := hhd.2 b hhi; omega
-          next => exact hhd.2 u hu
-      · exact htl e me
-    next =>
-      intro e me
-      rcases List.mem_cons.mp me with rfl | me
-      · exact hhd
-      · exact updateVarBound_ok hf htl e me
-
-private theorem collectBounds_foldl {ρ : Nat → Int} {lim : Nat} :
-    ∀ (facts : List Row) (acc : List (Nat × Int × Option Int × Option Int)),
-      (∀ f ∈ facts, f.holds ρ) → BoundsOk ρ acc →
-      let res := facts.foldl (fun a f =>
-        match singleUnit lim f.coeff 0 with
-        | some (vi, sgn) => updateVarBound vi sgn f.constant a
-        | none => a) acc
-      termsDot ρ res = termsDot ρ acc ∧ BoundsOk ρ res
-  | [], acc, _, hok => ⟨rfl, hok⟩
-  | f :: more, acc, hf, hok => by
-    simp only [List.foldl_cons]
-    have hmore : ∀ g ∈ more, g.holds ρ := fun g mg => hf g (List.mem_cons_of_mem _ mg)
-    cases hu : singleUnit lim f.coeff 0 with
-    | none => exact collectBounds_foldl more acc hmore hok
-    | some p =>
-      obtain ⟨vi, sgn⟩ := p
-      have hd := dot_singleUnit (ρ := ρ) (lim := lim) f.coeff 0 hu
-      have hfn : (fun t => ρ (0 + t)) = ρ := by funext t; simp
-      rw [hfn] at hd
-      have hff := hf f (List.mem_cons_self ..)
-      rw [holds_iff, ev, hd] at hff
-      have hstep := collectBounds_foldl (lim := lim) more (updateVarBound vi sgn f.constant acc) hmore (updateVarBound_ok hff hok)
-      exact ⟨hstep.1.trans (updateVarBound_termsDot ρ vi sgn f.constant acc), hstep.2⟩
-
-theorem collectBounds_sound {facts : List Row} {cs : List Int} {ρ : Nat → Int}
-    (hf : ∀ f ∈ facts, f.holds ρ) :
-    termsDot ρ (collectBounds facts cs) = Arithmetic.dot cs ρ ∧ BoundsOk ρ (collectBounds facts cs) := by
-  have hfn : (fun t => ρ (0 + t)) = ρ := by funext t; simp
-  have hinit_dot : termsDot ρ (rowTermsInit cs 0) = Arithmetic.dot cs ρ := by
-    rw [termsDot_rowTermsInit, hfn]
-  have hinit_ok := boundsOk_rowTermsInit ρ cs 0
-  unfold collectBounds
-  cases hi : rowTermsInit cs 0 with
-  | nil =>
-    rw [hi] at hinit_dot
-    exact ⟨hinit_dot, fun _ h => nomatch h⟩
-  | cons a rest =>
-    have hres := collectBounds_foldl (lim := rowTermsMax (a :: rest)) facts (a :: rest) hf (hi ▸ hinit_ok)
-    exact ⟨hres.1.trans (hi ▸ hinit_dot), hres.2⟩
-
-theorem upperSum_sound {ρ : Nat → Int} :
-    ∀ {bs : List (Nat × Int × Option Int × Option Int)} {u : Int},
-      BoundsOk ρ bs → upperSum bs = some u → termsDot ρ bs ≤ u
-  | [], _, _, h => by simp only [upperSum, Option.some.injEq] at h; subst h; simp [termsDot]
-  | (i, c, lo, hi) :: rest, u, hok, h => by
-    have hhd := hok _ (List.mem_cons_self ..)
-    have htl : BoundsOk ρ rest := fun e me => hok e (List.mem_cons_of_mem _ me)
-    simp only [upperSum] at h
-    split at h
-    next => cases h
-    next b hb =>
-      obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-      have ih := upperSum_sound htl hr
-      simp only [termsDot]
-      split at hb
-      next hpos =>
-        have hle := hhd.2 b hb
-        have hmul : c * ρ i ≤ c * b := Int.mul_le_mul_of_nonneg_left hle (by omega)
-        omega
-      next hnotpos =>
-        have hle := hhd.1 b hb
-        have hmul' : (-c) * b ≤ (-c) * ρ i := Int.mul_le_mul_of_nonneg_left hle (by omega)
-        have h1 : (-c) * b = -(c * b) := Int.neg_mul c b
-        have h2 : (-c) * ρ i = -(c * ρ i) := Int.neg_mul c (ρ i)
-        omega
-
-theorem lowerSum_sound {ρ : Nat → Int} :
-    ∀ {bs : List (Nat × Int × Option Int × Option Int)} {l : Int},
-      BoundsOk ρ bs → lowerSum bs = some l → l ≤ termsDot ρ bs
-  | [], _, _, h => by simp only [lowerSum, Option.some.injEq] at h; subst h; simp [termsDot]
-  | (i, c, lo, hi) :: rest, l, hok, h => by
-    have hhd := hok _ (List.mem_cons_self ..)
-    have htl : BoundsOk ρ rest := fun e me => hok e (List.mem_cons_of_mem _ me)
-    simp only [lowerSum] at h
-    split at h
-    next => cases h
-    next b hb =>
-      obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-      have ih := lowerSum_sound htl hr
-      simp only [termsDot]
-      split at hb
-      next hpos =>
-        have hle := hhd.1 b hb
-        have hmul : c * b ≤ c * ρ i := Int.mul_le_mul_of_nonneg_left hle (by omega)
-        omega
-      next hnotpos =>
-        have hle := hhd.2 b hb
-        have hmul' : (-c) * ρ i ≤ (-c) * b := Int.mul_le_mul_of_nonneg_left hle (by omega)
-        have h1 : (-c) * b = -(c * b) := Int.neg_mul c b
-        have h2 : (-c) * ρ i = -(c * ρ i) := Int.neg_mul c (ρ i)
-        omega
-
-theorem rowUpperBound_sound {facts : List Row} {r : Row} {u : Int} {ρ : Nat → Int}
+theorem rowUpperBound_sound {facts : Facts} {r : Row} {u : Int} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : rowUpperBound facts r = some u) : ev ρ r ≤ u := by
-  unfold rowUpperBound at h
   obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp h
-  obtain ⟨hdot, hok⟩ := collectBounds_sound (cs := r.coeff) hf
-  have hu := upperSum_sound hok ha
-  rw [hdot] at hu
-  simp only [ev]
-  omega
+  have : dot r.coeff (fun k => ρ (0 + k)) ≤ a := sumBound_sound hf true r.coeff 0 ha
+  rw [show (fun k => ρ (0 + k)) = ρ by funext k; rw [Nat.zero_add]] at this
+  simp only [ev]; omega
 
-theorem rowLowerBound_sound {facts : List Row} {r : Row} {l : Int} {ρ : Nat → Int}
+theorem rowLowerBound_sound {facts : Facts} {r : Row} {l : Int} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : rowLowerBound facts r = some l) : l ≤ ev ρ r := by
-  unfold rowLowerBound at h
   obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp h
-  obtain ⟨hdot, hok⟩ := collectBounds_sound (cs := r.coeff) hf
-  have hl := lowerSum_sound hok ha
-  rw [hdot] at hl
-  simp only [ev]
-  omega
+  have : a ≤ dot r.coeff (fun k => ρ (0 + k)) := sumBound_sound hf false r.coeff 0 ha
+  rw [show (fun k => ρ (0 + k)) = ρ by funext k; rw [Nat.zero_add]] at this
+  simp only [ev]; omega
+
+theorem rowBoundedBy_sound {facts : Facts} {r : Row} {hi : Int} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : rowBoundedBy facts r hi = true) : ev ρ r ≤ hi := by
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · have := plain_sound h ρ hf; simp only [ev_sub, ev_const] at this; omega
+  · obtain ⟨u, hu, le⟩ := Option.any_eq_true _ _ |>.mp h
+    have := rowUpperBound_sound hf hu; have := of_decide_eq_true le; omega
 
 theorem tightenRow_holds_iff (r : Row) (ρ : Nat → Int) :
     (tightenRow r).holds ρ ↔ r.holds ρ := by
@@ -865,7 +649,7 @@ theorem assume_sound {s : Sym} {rows : List Row} {items : Items} {res : Option S
                 | inl m =>
                   obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp m
                   exact (tightenRow_holds_iff r0 ρ).mpr (all r0 hr0)
-                | inr m => exact hf row m
+                | inr m => exact holds_iff.mpr (plain_sound (List.mem_filter.mp m).2 ρ hf)
               next => exact (refuse_ok h3).elim
             next => exact (refuse_ok h3).elim
           next => exact (refuse_ok h2).elim

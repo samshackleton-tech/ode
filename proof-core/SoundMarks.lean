@@ -227,7 +227,7 @@ theorem MemMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   rw [ad]; exact this
 
 /-- Bytes that are said to be quiet have no mark. -/
-theorem quietAt_marks {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {mem : Nat → Byte} {m : Nat → Bool}
+theorem quietAt_marks {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {mem : Nat → Byte} {m : Nat → Bool}
     (h : MemOk ctx s0 ρ T ps mem) (Mm : MemMarksOk ctx s0 ρ ps m) {a : Area} {lo hi : Row} (hq : quietAt facts a lo hi ps = true) (x : Int) (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) :
     a.inside ctx s0 x ∧ m (a.addr ctx s0 x) = false := by
   obtain ⟨q, hn, quiet⟩ := quietAt_sound hq hf x h1 h2

@@ -1200,51 +1200,26 @@ private theorem rowEval_scale' (ρ : Nat → Int) (k : Int) (a : Row) : rowEval 
 private theorem entail_ok' {facts : List Row} {g : Row} {ρ : Nat → Int} {arr : Array EItem} {idx idx' : Nat}
     (h : entail facts g arr idx = .ok ((), idx')) (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ rowEval ρ g := by
   unfold entail at h
-  cases hc : (allZero g.coeff && decide (0 ≤ g.constant)) with
-  | true =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-    have hz := dot_allZero g.coeff ρ hc.1
-    unfold rowEval; omega
+  cases hc : follows facts g with
+  | true => exact follows_holds hc ρ hf
   | false =>
     simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
-    cases hm : facts.any (fun f => rowSame f g) with
-    | true =>
-      have hmem : ∃ f ∈ facts, rowSame f g = true := by
-        clear hf h
-        induction facts with
-        | nil => simp at hm
-        | cons x xs ih =>
-          simp only [List.any_cons, Bool.or_eq_true] at hm
-          rcases hm with hx | h2
-          · exact ⟨x, List.mem_cons_self, hx⟩
-          · obtain ⟨f, hfm, hfs⟩ := ih h2
-            exact ⟨f, List.mem_cons_of_mem _ hfm, hfs⟩
-      obtain ⟨f, hfm, hfs⟩ := hmem
-      have hsame : rowEval ρ f = rowEval ρ g := by
-        unfold rowSame at hfs
-        simp only [Bool.and_eq_true, beq_iff_eq] at hfs
-        have hd0 : rowEval ρ (rowSub f g) = 0 := by
-          unfold rowEval; rw [dot_allZero _ ρ hfs.1, hfs.2]; rfl
-        rw [rowEval_sub'] at hd0; omega
-      have hf0 := hf f hfm; change 0 ≤ rowEval ρ f at hf0; omega
-    | false =>
-      simp only [hm, Bool.false_eq_true, ↓reduceIte] at h
-      obtain ⟨it, idx1, hpop, hrem⟩ := evBind_ok' h
-      cases it with
-      | refute starts steps =>
-        cases href : refutes (rowNegStrict g :: facts) starts steps with
-        | true =>
-          apply Classical.byContradiction
-          intro hlt
-          have hneg : (rowNegStrict g).holds ρ := by
-            unfold Row.holds rowNegStrict; dsimp only
-            rw [dot_scale (-1) g.coeff ρ]; unfold rowEval at hlt; omega
-          exact refutes_sound (rowNegStrict g :: facts) starts steps href ρ (fun r hr => by
-            rcases List.mem_cons.mp hr with rfl | hm'
-            · exact hneg
-            · exact hf r hm')
-        | false => simp only [href, Bool.false_eq_true, ↓reduceIte] at hrem; exact (evErr_ok' hrem).elim
-      | live | dead _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok' hrem).elim
+    obtain ⟨it, idx1, hpop, hrem⟩ := evBind_ok' h
+    cases it with
+    | refute starts steps =>
+      cases href : refutes (rowNegStrict g :: facts) starts steps with
+      | true =>
+        apply Classical.byContradiction
+        intro hlt
+        have hneg : (rowNegStrict g).holds ρ := by
+          unfold Row.holds rowNegStrict; dsimp only
+          rw [dot_scale (-1) g.coeff ρ]; unfold rowEval at hlt; omega
+        exact refutes_sound (rowNegStrict g :: facts) starts steps href ρ (fun r hr => by
+          rcases List.mem_cons.mp hr with rfl | hm'
+          · exact hneg
+          · exact hf r hm')
+      | false => simp only [href, Bool.false_eq_true, ↓reduceIte] at hrem; exact (evErr_ok' hrem).elim
+    | live | dead _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok' hrem).elim
 
 private theorem entailEq_ok' {facts : List Row} {a b : Row} {ρ : Nat → Int} {arr : Array EItem} {idx idx' : Nat}
     (h : entailEq facts a b arr idx = .ok ((), idx')) (hf : ∀ f ∈ facts, f.holds ρ) :

@@ -890,9 +890,9 @@ private theorem keyToSVal_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Sett
         next hsame =>
           injection h with h; subst h
           have ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp hsame
-          have hoff : ev ρ off = 0 := by rw [Lin.same_iff.mp h1, ev_const]
+          have hoff : ev ρ off = 0 := by rw [beq_iff_eq.mp h1, ev_const]
           have hlen : ev ρ len = rlen.val s0 := by
-            rw [Lin.same_iff.mp h2]
+            rw [beq_iff_eq.mp h2]
             cases rlen with
             | const cnt => simp [RegionLen.row, RegionLen.val, ev_const]
             | reg lr =>

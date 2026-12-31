@@ -171,32 +171,25 @@ theorem entail_sound {facts : List Row} {goal : Row} {arr : Array EItem} {idx id
     goal.holds ρ := by
   unfold entail at h
   split at h
-  · next hc =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-    unfold Row.holds; rw [dot_allZero _ ρ hc.1]; omega
-  · split at h
-    · next hm =>
-      obtain ⟨f, hfm, hsame⟩ := List.any_eq_true.mp hm
-      rw [rowHolds_iff, ← rowSame_eq hsame]
-      exact hf f hfm
-    · obtain ⟨it, im, _, h2⟩ := evBind_ok h
-      cases it with
-      | live | dead _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok h2).elim
-      | refute starts steps =>
-        dsimp only at h2
-        split at h2
-        · next href =>
-          exact Classical.byContradiction fun hng => by
-            have hns : (rowNegStrict goal).holds ρ := by
-              rw [rowHolds_iff, rowEval_negStrict]
-              rw [rowHolds_iff] at hng; omega
-            have hall : ∀ r ∈ rowNegStrict goal :: facts, r.holds ρ := by
-              intro r hr
-              rcases List.mem_cons.mp hr with rfl | hr
-              · exact hns
-              · exact hf r hr
-            exact refutes_sound _ _ _ href ρ hall
-        · exact (evErr_ok h2).elim
+  · next hc => exact follows_holds hc ρ hf
+  · obtain ⟨it, im, _, h2⟩ := evBind_ok h
+    cases it with
+    | live | dead _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok h2).elim
+    | refute starts steps =>
+      dsimp only at h2
+      split at h2
+      · next href =>
+        exact Classical.byContradiction fun hng => by
+          have hns : (rowNegStrict goal).holds ρ := by
+            rw [rowHolds_iff, rowEval_negStrict]
+            rw [rowHolds_iff] at hng; omega
+          have hall : ∀ r ∈ rowNegStrict goal :: facts, r.holds ρ := by
+            intro r hr
+            rcases List.mem_cons.mp hr with rfl | hr
+            · exact hns
+            · exact hf r hr
+          exact refutes_sound _ _ _ href ρ hall
+      · exact (evErr_ok h2).elim
 
 theorem entailEq_sound {facts : List Row} {a b : Row} {arr : Array EItem} {idx idx' : Nat} {ρ : Nat → Int}
     (h : entailEq facts a b arr idx = .ok ((), idx')) (hf : ∀ f ∈ facts, f.holds ρ) :

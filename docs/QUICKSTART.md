@@ -105,7 +105,7 @@ For C/Rust callers, pass aggregates by pointer (`const uint8_t *`/`uint8_t *`, `
 
 ### Verdicts and exit statuses
 
-Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default `1600`) limits proof search, not verification.
+Read the verdict separately from the exit status.
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|

@@ -681,18 +681,18 @@ theorem Each.value_sound {l : Each} {ρ : Nat → Int} (heb : l.eb = 1 ∨ l.eb 
   unfold Each.elem at hv
   rwa [semvList_eq, ← semEnv_zip, zip_fst_snd]
 
-theorem Piece.hasAll_sound {facts : List Row} {p : Piece} {st : Row} {len : Nat} (h : p.hasAll facts st len = true) {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) :
+theorem Piece.hasAll_sound {facts : Facts} {p : Piece} {st : Row} {len : Nat} (h : p.hasAll facts st len = true) {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) :
     ev ρ p.lo ≤ ev ρ st ∧ ev ρ st + (len : Int) ≤ ev ρ p.hi := by
   unfold Piece.hasAll at h
   rcases Bool.or_eq_true .. ▸ h with h1 | h2
   · obtain ⟨c1, c2⟩ := Bool.and_eq_true .. ▸ h1
-    rw [Lin.same_iff.mp c1, Piece.ev_hi, ev_isConst (beq_iff_eq.mp c2)]; omega
+    rw [beq_iff_eq.mp c1, Piece.ev_hi, ev_isConst (beq_iff_eq.mp c2)]; omega
   · obtain ⟨c1, c2⟩ := Bool.and_eq_true .. ▸ h2
     have a1 := atOnce_sound c1 hf; have a2 := atOnce_sound c2 hf
     rw [ev_sub] at a1 a2; rw [ev_add, ev_const] at a2; omega
 
 /-- The values that a piece says: they are values of the contract, and what the piece says of a byte is so of it by them. -/
-theorem Piece.values_sound {facts : List Row} {p : Piece} {all : Bool} {v : SVal} {st : Row} (m : (v, st) ∈ p.values facts all) {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
+theorem Piece.values_sound {facts : Facts} {p : Piece} {all : Bool} {v : SVal} {st : Row} (m : (v, st) ∈ p.values facts all) {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
     (good : p.good ctx s0 ρ) :
     p.says ≠ [] ∧ v.valid ctx s0 ρ ∧ (∀ {n t}, p.wf n t → v.bounded n ∧ bounded n st) ∧
       ∀ {T : List Node} {lo x : Int} {c : Nat}, (∀ y ∈ p.says, y.so ctx s0 ρ T lo x c) → (Says.value v st).so ctx s0 ρ T lo x c := by

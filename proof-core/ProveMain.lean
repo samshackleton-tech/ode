@@ -335,8 +335,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                     let it2 := { it1 with next := it1.next + 1 }
                     .next { st with
                       next := it2.next
-                      stack := .placeFacts p env { s with facts := r :: s.facts } [(e, depth)] branchDone
-                               :: .placeFacts p env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } [(e, depth)] branchDone
+                      stack := .placeFacts p env { s with facts := [r] ++ s.facts } [(e, depth)] branchDone
+                               :: .placeFacts p env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } [(e, depth)] branchDone
                                :: .placeFacts p env s rest cont
                                :: tail }
                   else .err "split row references an unknown variable"
@@ -471,8 +471,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               let it2 := { it1 with next := it1.next + 1 }
               .next { st with
                 next := it2.next
-                stack := .retSplit fuel { s with facts := r :: s.facts } pc true
-                         :: .retSplit fuel { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } pc true
+                stack := .retSplit fuel { s with facts := [r] ++ s.facts } pc true
+                         :: .retSplit fuel { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } pc true
                          :: tail }
             else .err "split row references an unknown variable"
           | _ => .err "split expects a row (`k ...`)"
@@ -593,14 +593,13 @@ def nearestPc : List StepTask → Option Nat
   | .afterClears _ _ _ _ _ _ pc _ :: _ => some pc
   | _ :: more => nearestPc more
 
-/-- Number of linear facts (and nearest PC) in the active symbolic state of `st`. -/
-def curFactsPc (st : DriverState) : Nat × Option Nat :=
+/-- The instruction at which the path that is followed stands, or the nearest. -/
+def curPc (st : DriverState) : Option Nat :=
   match st.stack with
-  | .instr _ _ _ _ _ s pc :: _ => (s.facts.length, some pc)
-  | .afterClears _ _ _ _ _ s pc _ :: _ => (s.facts.length, some pc)
-  | .onward _ _ _ _ _ (s, .at pc) _ :: _ => (s.facts.length, some pc)
-  | .onward _ _ _ _ _ (s, .returned) _ :: more => (s.facts.length, nearestPc more)
-  | _ => (0, none)
+  | .onward _ _ _ _ _ (_, .at pc) _ :: _ => some pc
+  | .onward _ _ _ _ _ (_, .returned) _ :: more => nearestPc more
+  | .instr .. :: _ | .afterClears .. :: _ => nearestPc st.stack
+  | _ => none
 
 /-- The question may come from an instruction or from a later check of
 its effects. Carry the origin through every return and place task. -/
@@ -613,53 +612,47 @@ private def questionPc (direct : Option Nat) : List StepTask → Option Nat
 
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
 `next` strictly advances or 32 straight-line steps elapse while staying strictly below `arr.size`
-(so every `items.line` read hit a present item and never observed end-of-proof).
-If `maxFacts > 0` and a single straight-line path exceeds `maxFacts` linear facts, stop deterministically
-and report both the observed count and the limit. -/
+(so every `items.line` read hit a present item and never observed end-of-proof). -/
 partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) (ckpts : Array DriverState)
-    (withPc : Bool := false) (maxFacts : Nat := 1600) : Except String Unit × Array DriverState :=
+    (withPc : Bool := false) : Except String Unit × Array DriverState :=
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
-    let (nf, mpc) := curFactsPc cur
-    if maxFacts > 0 && nf > maxFacts then
-      let pcPref := match mpc with | some pc => s!"at +{pc}\n" | none => ""
-      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one program point)", cs)
-    else
-      match stepOnce ctx codeMap cur arr with
-      | .done => (.ok (), cs)
-      | .err msg _ =>
-        let msg' :=
-          if withPc && msg.startsWith "need entail\n" then
-            match questionPc mpc cur.stack with
-            | some pc => s!"{msg}at {pc}\n"
-            | none => msg
-          else if withPc && (msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
-            -- A scalar return with no earlier output obligations. The driver
-            -- reaches this task only before any case at this return. Give
-            -- the producer its item boundary and variables in scope there.
-            match cur.stack with
-            | .afterRetEnsures s _ false :: _ =>
-              if ctx.contract.ensures.isEmpty then
-                s!"{msg}at-return {cur.next} {s.nvars}\n"
-              else msg
-            | .specGoalTask _ _ _ _ _ _ _ (some (rNext, rNvars)) :: _ =>
-              s!"{msg}at-return {rNext} {rNvars}\n"
-            | _ => msg
-          else if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
-        -- Give the producer the exact slice, never a verdict about another
-        -- return. A proposed copy must pass symNext at its new site.
-        let annotated := match cur.lastSplit with
-          | some (lo, hi) =>
-            if withPc && msg.startsWith "need " &&
-                (hi == arr.size || msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
-              s!"{msg'}case-span {lo} {hi}\n"
-            else msg'
-          | none => msg'
-        (.error annotated, cs)
-      | .next cur' =>
-        if cur'.next < arr.size && (cur'.next > cs.back!.next || since ≥ 32) then
-          go cur' (cs.push cur') 0
-        else
-          go cur' cs (since + 1)
+    let mpc := curPc cur
+    match stepOnce ctx codeMap cur arr with
+    | .done => (.ok (), cs)
+    | .err msg _ =>
+      let msg' :=
+        if withPc && msg.startsWith "need entail\n" then
+          match questionPc mpc cur.stack with
+          | some pc => s!"{msg}at {pc}\n"
+          | none => msg
+        else if withPc && (msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
+          -- A scalar return with no earlier output obligations. The driver
+          -- reaches this task only before any case at this return. Give
+          -- the producer its item boundary and variables in scope there.
+          match cur.stack with
+          | .afterRetEnsures s _ false :: _ =>
+            if ctx.contract.ensures.isEmpty then
+              s!"{msg}at-return {cur.next} {s.nvars}\n"
+            else msg
+          | .specGoalTask _ _ _ _ _ _ _ (some (rNext, rNvars)) :: _ =>
+            s!"{msg}at-return {rNext} {rNvars}\n"
+          | _ => msg
+        else if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
+      -- Give the producer the exact slice, never a verdict about another
+      -- return. A proposed copy must pass symNext at its new site.
+      let annotated := match cur.lastSplit with
+        | some (lo, hi) =>
+          if withPc && msg.startsWith "need " &&
+              (hi == arr.size || msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
+            s!"{msg'}case-span {lo} {hi}\n"
+          else msg'
+        | none => msg'
+      (.error annotated, cs)
+    | .next cur' =>
+      if cur'.next < arr.size && (cur'.next > cs.back!.next || since ≥ 32) then
+        go cur' (cs.push cur') 0
+      else
+        go cur' cs (since + 1)
   go ckpts.back! ckpts 0
 
 /-- For a return diagnostic, replay the existing bound checks separately.
@@ -843,8 +836,8 @@ private def caseSpans (ctx : Ctx) (pc fuel : Nat) (s : Sym) (it : Items) :
   | n + 1, some (.tag "split" _) => do
     let first := it.next
     let some (.know r) := it.line (first+1) | throw "missing split row"
-    let (a, mid) ← caseSpans ctx pc n { s with facts := r :: s.facts } { it with next := first+2 }
-    let (b, stop) ← caseSpans ctx pc n { s with facts := negation r :: s.facts } mid
+    let (a, mid) ← caseSpans ctx pc n { s with facts := [r] ++ s.facts } { it with next := first+2 }
+    let (b, stop) ← caseSpans ctx pc n { s with facts := [negation r] ++ s.facts } mid
     let x := Lin.scale (-1) r
     let bit := x.constant == 0 && (varIdx x.coeff 0).isSome && plain s.facts x &&
       plain s.facts (Lin.sub (Lin.const 1) x)
@@ -869,7 +862,7 @@ private def rowSites (rows : List (Row × Nat)) (sites : List String)
     match shape i.effect with
     | .plain =>
       rows.foldl (fun acc (r, k) =>
-        if s.nvars < r.coeff.length && r.coeff.length ≤ t.nvars && among t.facts r then
+        if s.nvars < r.coeff.length && r.coeff.length ≤ t.nvars && t.facts.list.any (· == r) then
           s!"made {k} {pc} {showRowSparse r}" :: acc
         else acc) sites
     | _ => []
@@ -886,7 +879,7 @@ private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option 
       | some (.proof rs _) => pure rs.zipIdx
       | _ => throw "focus is not an arithmetic item"
   let initial := rows.filterMap fun (r, k) =>
-    if among s0.facts r then some s!"entry {k} {showRowSparse r}" else none
+    if s0.facts.list.any (· == r) then some s!"entry {k} {showRowSparse r}" else none
   let codeMap := ctx.code.foldl (fun m (pc, i) => m.insert pc i) ({} : Std.HashMap Nat Instr)
   let rec go (cur : DriverState) (sites : List String) (splitEnds : List Nat) (out : Array String) : Except String (Array String) := do
     match stepOnce ctx codeMap cur arr with
@@ -1059,13 +1052,8 @@ def main (args : List String) : IO UInt32 := do
     let mut ckpts : Array DriverState := #[initState]
     let mut batches : Array (Nat × Nat × Nat) := #[]
 
-    let maxFacts : Nat ← do
-      match (← IO.getEnv "ODE_PROVE_MAX_FACTS") with
-      | some s => pure (s.trimAscii.toString.toNat?.getD 1600)
-      | none => pure 1600
-
     let evalCurrent (curItems : Array Item) (curCkpts : Array DriverState) : (String × Bool × Array DriverState) :=
-      let (res, ckpts') := advance ctx codeMap curItems curCkpts withPc maxFacts
+      let (res, ckpts') := advance ctx codeMap curItems curCkpts withPc
       match res with
       | .error why => (s!"{why}\nin {name}", true, ckpts')
       | .ok () =>

@@ -278,7 +278,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(128) {
                 def run(text):
                     file.write_text(text)
                     return audit.pack_verified(str(file), str(file.with_suffix('.o')), fn_name='entry', target=arch, verifier='both')
-                with patch.dict(os.environ, ODE_PROOF_CACHE='0', ODE_PROVE_EXTRA_MAX_FACTS='1'):
+                with patch.dict(os.environ, ODE_PROOF_CACHE='0', ODE_PROVE_EXTRA_MAX_ASKS='1'):
                     with self.assertRaises(audit.PackProofError) as stopped:
                         run(source)
                     self.assertEqual(stopped.exception.fn_sym, 'keep')

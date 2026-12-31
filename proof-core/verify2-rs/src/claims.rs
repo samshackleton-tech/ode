@@ -17,7 +17,7 @@ use num_bigint::Sign;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
-use crate::arith::{pow2, r_neg, r_var_idx, Int, Row};
+use crate::arith::{pow2, r_scale_i64, r_var_idx, Int, Row};
 use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg};
 use crate::expr::{r_row_upper, view_width};
 use crate::lists::parts;
@@ -543,7 +543,7 @@ impl World<'_> {
                     at.unknowns[*v] = words[*i].map(Int::from);
                 }
             }
-            for f in st.facts.items.iter().filter(|f| st.facts.contains_exact(&r_neg(f))) {
+            for f in st.facts.items.iter().filter(|f| st.facts.plain(&r_scale_i64(-1, f))) {
                 fit(at, f, &Int::zero());
             }
             if left(at) == open {

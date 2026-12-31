@@ -965,39 +965,39 @@ private theorem symReturnSplit_sound {ctx : Ctx} {p : Program} {s0 : State} (E :
       · next row _ =>
         split at h
         · next hlen =>
-          cases hb1 : symReturnSplit fuel ctx { s with facts := row :: s.facts } { line := items.line, next := items.next + 1 + 1 } with
+          cases hb1 : symReturnSplit fuel ctx { s with facts := [row] ++ s.facts } { line := items.line, next := items.next + 1 + 1 } with
           | error e => rw [hb1] at h; cases h
           | ok res1 =>
             rw [hb1] at h; dsimp only at h
             have hbd : bounded s.nvars row := hlen
             by_cases hge : 0 ≤ ev ρ row
-            · have hf1 : ∀ f ∈ row :: s.facts, f.holds ρ := fun f mf => by
-                rcases List.mem_cons.mp mf with rfl | mf
+            · have hf1 : ∀ f ∈ [row] ++ s.facts, f.holds ρ := fun f mf => by
+                rcases Facts.mem_more.mp mf with rfl | mf
                 · exact hge
                 · exact H.facts f mf
-              have hw1 : ∀ f ∈ row :: s.facts, bounded s.nvars f := fun f mf => by
-                rcases List.mem_cons.mp mf with rfl | mf
+              have hw1 : ∀ f ∈ [row] ++ s.facts, bounded s.nvars f := fun f mf => by
+                rcases Facts.mem_more.mp mf with rfl | mf
                 · exact hbd
                 · exact wf.facts f mf
-              have H1 : Holds ctx s0 ρ { s with facts := row :: s.facts } st := { H with facts := hf1 }
-              have wf1 : WF ctx { s with facts := row :: s.facts } :=
+              have H1 : Holds ctx s0 ρ { s with facts := [row] ++ s.facts } st := { H with facts := hf1 }
+              have wf1 : WF ctx { s with facts := [row] ++ s.facts } :=
                 { wf with facts := hw1, words := wf.words.mono rfl rfl (Nat.le_refl _) }
-              exact ih (s := { s with facts := row :: s.facts }) hsp' hcs' hkv' hb1 H1 wf1
+              exact ih (s := { s with facts := [row] ++ s.facts }) hsp' hcs' hkv' hb1 H1 wf1
             · have hlt : (Lin.sub (Lin.const (-1)) row).holds ρ := by
                 show 0 ≤ ev ρ (Lin.sub (Lin.const (-1)) row)
                 rw [ev_sub, ev_const]; omega
-              have hf2 : ∀ f ∈ Lin.sub (Lin.const (-1)) row :: s.facts, f.holds ρ := fun f mf => by
-                rcases List.mem_cons.mp mf with rfl | mf
+              have hf2 : ∀ f ∈ [Lin.sub (Lin.const (-1)) row] ++ s.facts, f.holds ρ := fun f mf => by
+                rcases Facts.mem_more.mp mf with rfl | mf
                 · exact hlt
                 · exact H.facts f mf
-              have hw2 : ∀ f ∈ Lin.sub (Lin.const (-1)) row :: s.facts, bounded s.nvars f := fun f mf => by
-                rcases List.mem_cons.mp mf with rfl | mf
+              have hw2 : ∀ f ∈ [Lin.sub (Lin.const (-1)) row] ++ s.facts, bounded s.nvars f := fun f mf => by
+                rcases Facts.mem_more.mp mf with rfl | mf
                 · exact bounded_sub (bounded_const s.nvars (-1)) hbd
                 · exact wf.facts f mf
-              have H2 : Holds ctx s0 ρ { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts } st := { H with facts := hf2 }
-              have wf2 : WF ctx { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts } :=
+              have H2 : Holds ctx s0 ρ { s with facts := [Lin.sub (Lin.const (-1)) row] ++ s.facts } st := { H with facts := hf2 }
+              have wf2 : WF ctx { s with facts := [Lin.sub (Lin.const (-1)) row] ++ s.facts } :=
                 { wf with facts := hw2, words := wf.words.mono rfl rfl (Nat.le_refl _) }
-              exact ih (s := { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts }) hsp' hcs' hkv' h H2 wf2
+              exact ih (s := { s with facts := [Lin.sub (Lin.const (-1)) row] ++ s.facts }) hsp' hcs' hkv' h H2 wf2
         · cases h
       · cases h
     · exact symReturnBody_sound E hsp' hcs' hkv' h H wf
@@ -1319,7 +1319,7 @@ theorem symCondFlag_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
           simp only
           split
           next hsame =>
-            simp only [Bool.and_eq_true, Lin.same_iff] at hsame
+            simp only [Bool.and_eq_true, beq_iff_eq] at hsame
             obtain ⟨rfl, rfl⟩ := hsame
             have h1 := H.zf; rw [hzf] at h1; simp only [Flag.holds] at h1
             have h2 := H.cf; rw [hcf] at h2; simp only [Flag.holds] at h2
@@ -1740,9 +1740,14 @@ theorem symClears_empty {ctx : Ctx} (he : ctx.contract.traceExprs.isEmpty = true
 
 /-! ## Paths -/
 
+theorem Sym.worked_eq (s : Sym) : s.worked = s := by
+  have : (fun r => if h : r < (Array.ofFn fun r : Fin 32 => s.reg r).size then (Array.ofFn fun r : Fin 32 => s.reg r)[r] else s.reg r) = s.reg := by
+    funext r; split <;> simp
+  unfold Sym.worked; simp only [this]
+
 theorem symNext_body {ctx : Ctx} {s : Sym} {i : Instr} {items : Items} {r : List (Sym × Next) × Items}
     (h : symNext ctx s i items = .ok r) : symNextBody ctx s i items = .ok r := by
-  unfold symNext at h
+  unfold symNext at h; simp only [Sym.worked_eq] at h
   cases hn : i.need with
   | none => simpa [hn] using h
   | some what =>
@@ -2383,9 +2388,9 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     obtain ⟨mz, mi⟩ := List.mem_filter.mp mz
     have ho : ctx.contract.outs[w]? = some (nm, r, n) := List.mem_zipIdx_iff_getElem?.mp mz
     exact ⟨nm, r, n, w, ho, List.contains_iff_mem.mp mi, rfl⟩
-  refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f m, (fun _ _ _ _ m => nomatch m),
+  refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f ((Facts.mem_append.mp m).resolve_right Facts.not_mem_empty), (fun _ _ _ _ m => nomatch m),
       (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q hq o n b hb all => ?_⟩, fun _ _ => rfl⟩,
-    ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f m, (fun _ _ _ _ m => nomatch m), (fun _ m => nomatch m),
+    ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f ((Facts.mem_append.mp m).resolve_right Facts.not_mem_empty), (fun _ _ _ _ m => nomatch m), (fun _ m => nomatch m),
       ⟨fun i n h => (noTerm h).elim, fun j r h => (noTerm h).elim, fun x ids h => (nomatch h), fun j a n h => (noTerm h).elim⟩, (fun _ m => nomatch m), fun q hq => ?_⟩⟩
   · obtain ⟨mq, area, h1, h2⟩ := newest_mem hq
     obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays mq

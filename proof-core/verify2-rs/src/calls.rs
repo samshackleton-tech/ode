@@ -1277,7 +1277,7 @@ fn frame_uniform(st: &SymState, cw: i64, n: usize) -> Option<SpecVal> {
             if number(&p.lo) != Some(&Int::from(lo)) || number(&p.len) != Some(&Int::from(eb)) { ok = false; break; }
             let Some(r) = p.num() else { ok = false; break; };
             if let Some(ref mv) = max_v {
-                if !st.facts.plain_below(r, mv) { ok = false; break; }
+                if !st.facts.row_bounded_by(r, mv) { ok = false; break; }
             }
             vs.push(SpecVal::Row(r.clone()));
         }
@@ -1334,7 +1334,7 @@ fn frame_arg(st: &mut SymState, cw: i64, n: usize, alloc: bool) -> Option<SpecVa
                     r_const(v)
                 } else {
                     let top_ok = lane + 1 == w
-                        && (w == 8 || st.facts.plain_below(&r, &((Int::one() << (8 * w)) - 1)));
+                        && (w == 8 || st.facts.row_bounded_by(&r, &((Int::one() << (8 * w)) - 1)));
                     if top_ok {
                         let q = sym_top_byte_call(st, &r, lane);
                         let hi = r_sub(&r_const_u64(255), &q);

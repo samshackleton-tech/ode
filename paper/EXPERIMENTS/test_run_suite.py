@@ -823,7 +823,7 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(m_old["code_bytes"], 100)
 
     def test_26_metrics_classifier_stopped_reason_and_fast_models(self):
-        """Kick amazon/ergo-1.0 from DEFAULT_FAST_MODELS; classify fact-cap, compile-before-lookahead,
+        """Kick amazon/ergo-1.0 from DEFAULT_FAST_MODELS; classify compile-before-lookahead,
         need-spec, and populate `stopped_reason` cleanly."""
         self.assertNotIn("amazon/ergo-1.0", run_suite.DEFAULT_FAST_MODELS)
         self.assertNotIn("x-ai/grok-4.7", run_suite.DEFAULT_FAST_MODELS)
@@ -832,17 +832,7 @@ class TestRunSuite(unittest.TestCase):
         self.assertIn("qwen/qwen4-max", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("anthropic/claude-haiku-5.5", run_suite.DEFAULT_FAST_MODELS)
 
-        # 1. Fact cap must classify as `prover_fact_cap` (never `compile_or_parse_error`)
-        self.assertEqual(
-            run_suite.classify_failure(
-                "pack",
-                "refused in aes128_encrypt:\n  prove: no proof of aes128_encrypt found. The verifier's last word:\n"
-                "  prover resource limit reached (2048 > 2000; ODE_PROVE_MAX_FACTS)",
-                1,
-            ),
-            "prover_fact_cap",
-        )
-        # 2. Compile-time `reg_alloc_no_free_reg` must win over appended speculative lookahead proof text
+        # 1. Compile-time `reg_alloc_no_free_reg` must win over appended speculative lookahead proof text
         self.assertEqual(
             run_suite.classify_failure(
                 "pack",
@@ -865,7 +855,7 @@ class TestRunSuite(unittest.TestCase):
             ),
             "reg_alloc_no_free_reg",
         )
-        # 3. `stack_budget_exceeded` must win even if `has no free register` appears elsewhere
+        # 2. `stack_budget_exceeded` must win even if `has no free register` appears elsewhere
         self.assertEqual(
             run_suite.classify_failure(
                 "pack",
@@ -875,7 +865,7 @@ class TestRunSuite(unittest.TestCase):
             ),
             "stack_budget_exceeded",
         )
-        # 4. `need spec` must classify as `spec_need_open` (never `arith_need_entail`)
+        # 3. `need spec` must classify as `spec_need_open` (never `arith_need_entail`)
         self.assertEqual(
             run_suite.classify_failure(
                 "pack",
@@ -884,7 +874,7 @@ class TestRunSuite(unittest.TestCase):
             ),
             "spec_need_open",
         )
-        # 5. `need compare` must classify as `arith_need_compare`
+        # 4. `need compare` must classify as `arith_need_compare`
         self.assertEqual(
             run_suite.classify_failure(
                 "pack",
@@ -893,7 +883,7 @@ class TestRunSuite(unittest.TestCase):
             ),
             "arith_need_compare",
         )
-        # 6. `run_cell` sets `stopped_reason` to `"passed"` on pass and `"max_rounds"` on exhaustion
+        # 5. `run_cell` sets `stopped_reason` to `"passed"` on pass and `"max_rounds"` on exhaustion
         import threading
         from types import SimpleNamespace
         task = {

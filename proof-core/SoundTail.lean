@@ -46,7 +46,7 @@ theorem tailFits_spec {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
   · exact h5
 
 theorem TailOk.withFacts {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
-    (T : TailOk ctx s name c) (fs : List Row) : TailOk ctx { s with facts := fs } name c :=
+    (T : TailOk ctx s name c) (fs : Facts) : TailOk ctx { s with facts := fs } name c :=
   ⟨T.notSelf, T.machine, T.sp0, T.rspClean, T.linkOk, T.keeps, T.keepsVec⟩
 
 theorem symKnow_tailOk {ctx : Ctx} {s s' : Sym} {name : String} {c : Contract} {advice : Sym → List Row}
@@ -78,7 +78,7 @@ theorem symKnow_sp {s s' : Sym} {advice : Sym → List Row} {items rest : Items}
       by_cases hlen : g.coeff.length ≤ s.nvars
       · simp only [hlen, ite_true] at h
         obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        exact symKnow_sp (s := { s with facts := g :: s.facts }) k h
+        exact symKnow_sp (s := { s with facts := [g] ++ s.facts }) k h
       · simp only [hlen, ite_false] at h
         exact (refuse_ok h).elim
 
@@ -94,7 +94,7 @@ theorem symKnow_mem {s s' : Sym} {advice : Sym → List Row} {items rest : Items
       by_cases hlen : g.coeff.length ≤ s.nvars
       · simp only [hlen, ite_true] at h
         obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        exact symKnow_mem (s := { s with facts := g :: s.facts }) k h
+        exact symKnow_mem (s := { s with facts := [g] ++ s.facts }) k h
       · simp only [hlen, ite_false] at h
         exact (refuse_ok h).elim
 

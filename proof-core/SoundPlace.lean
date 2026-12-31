@@ -469,30 +469,30 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
                           split at h
                           · next hbd =>
                             have hb_r : bounded s.nvars r := by simpa [bounded] using hbd
-                            cases h1 : establishCore q fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) { items1 with next := items1.next + 1 } with
+                            cases h1 : establishCore q fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b) { items1 with next := items1.next + 1 } with
                             | error _ => simp [h1] at h
                             | ok res1 =>
                               simp only [h1] at h
-                              cases h2 : establishCore q fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) res1.2 with
+                              cases h2 : establishCore q fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b) res1.2 with
                               | error _ => simp [h2] at h
                               | ok res2 =>
                                 simp only [h2] at h
                                 injection h with hpair; injection hpair with hs' _; subst hs'
                                 by_cases hpos : 0 ≤ ev ρ r
-                                · have H1 : Holds ctx s0 ρ { s with facts := r :: s.facts } st :=
-                                    { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hpos) (H.facts f) }
-                                  have wf1 : WF ctx { s with facts := r :: s.facts } :=
-                                    { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_r) (wf.facts f),
+                                · have H1 : Holds ctx s0 ρ { s with facts := [r] ++ s.facts } st :=
+                                    { H with facts := fun f m => (Facts.mem_more.mp m).elim (fun eq => eq ▸ hpos) (H.facts f) }
+                                  have wf1 : WF ctx { s with facts := [r] ++ s.facts } :=
+                                    { wf with facts := fun f m => (Facts.mem_more.mp m).elim (fun eq => eq ▸ hb_r) (wf.facts f),
                                               words := wf.words.mono rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ1, c1, a1⟩ := establishCore_sound E env fuel' (.bin op a b) h1 H1 wf1 hb hv
                                   rw [← semEnv_agree hb c1.agree] at a1
                                   exact ⟨ρ, Carried.here H wf, a1⟩
                                 · have hneg : 0 ≤ ev ρ (Lin.sub (Lin.const (-1)) r) := by rw [ev_sub, ev_const]; omega
                                   have hb_neg : bounded s.nvars (Lin.sub (Lin.const (-1)) r) := bounded_sub (bounded_const _ _) hb_r
-                                  have H2 : Holds ctx s0 ρ { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } st :=
-                                    { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hneg) (H.facts f) }
-                                  have wf2 : WF ctx { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } :=
-                                    { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_neg) (wf.facts f),
+                                  have H2 : Holds ctx s0 ρ { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } st :=
+                                    { H with facts := fun f m => (Facts.mem_more.mp m).elim (fun eq => eq ▸ hneg) (H.facts f) }
+                                  have wf2 : WF ctx { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } :=
+                                    { wf with facts := fun f m => (Facts.mem_more.mp m).elim (fun eq => eq ▸ hb_neg) (wf.facts f),
                                               words := wf.words.mono rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ2, c2, a2⟩ := establishCore_sound E env fuel' (.bin op a b) h2 H2 wf2 hb hv
                                   rw [← semEnv_agree hb c2.agree] at a2
@@ -555,11 +555,11 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   obtain ⟨hr, hf⟩ := iff1.mpr A
   exact ⟨ρ1, c1.agree, c1.mono,
     { c1.holds with
-      facts := fun f m => (List.mem_append.mp m).elim (hr f) (c1.holds.facts f)
+      facts := fun f m => (Facts.mem_append.mp m).elim (hr f) (c1.holds.facts f)
       spec := fun f m => (List.mem_append.mp m).elim (hf f) (c1.holds.spec f) },
     { c1.wf with
       words := c1.wf.words.mono rfl rfl (Nat.le_refl _)
-      facts := fun f m => (List.mem_append.mp m).elim (br f) (c1.wf.facts f)
+      facts := fun f m => (Facts.mem_append.mp m).elim (br f) (c1.wf.facts f)
       spec := fun f m => (List.mem_append.mp m).elim (bf f) (c1.wf.spec f) }, c1.ext⟩
 
 theorem specGoal_shape {ctx : Ctx} :
@@ -709,11 +709,11 @@ private theorem establishCore_shape {ctx : Ctx} {q : Bool} {env : List (String �
                         | know r =>
                           dsimp only at h
                           split at h
-                          · cases h1 : establishCore q fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) { items1 with next := items1.next + 1 } with
+                          · cases h1 : establishCore q fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b) { items1 with next := items1.next + 1 } with
                             | error _ => simp [h1] at h
                             | ok res1 =>
                               simp only [h1] at h
-                              cases h2 : establishCore q fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) res1.2 with
+                              cases h2 : establishCore q fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b) res1.2 with
                               | error _ => simp [h2] at h
                               | ok res2 => simp only [h2] at h; injection h with hpair; injection hpair with hs' _; subst hs'; rfl
                           · cases h

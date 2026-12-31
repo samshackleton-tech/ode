@@ -290,11 +290,10 @@ def popItem : EV EItem := fun arr idx =>
   | some it => .ok (it, idx + 1)
   | none => .error "exec-verify: proof stream ended early"
 
-/-- Prove `goal` (`0 ≤ rowEval ρ goal`) from `facts`: trivial if constant `≥ 0` or equal to a fact,
+/-- Prove `goal` (`0 ≤ rowEval ρ goal`) from `facts`: trivial if it follows from one of them,
 otherwise consume one `.refute` item and check `Arithmetic.refutes (rowNegStrict goal :: facts)`. -/
 def entail (facts : List Row) (goal : Row) : EV Unit :=
-  if allZero goal.coeff && decide (0 ≤ goal.constant) then pure ()
-  else if facts.any (fun f => rowSame f goal) then pure ()
+  if follows facts goal then pure ()
   else do
     match ← popItem with
     | .refute starts steps =>

@@ -184,7 +184,7 @@ def inspect(path, target, op, name, entry, record):
             if not st.exists():
                 raise ValueError(str(exc)) from exc
             pc,sym,why = prove.locate_failure(str(st),str(pf),str(exc))
-            is_limit = 'search budget exceeded' in str(exc) or 'prover resource limit' in str(exc)
+            is_limit = 'search budget exceeded' in str(exc)
             record['stop_cause'] = 'search_limit' if is_limit else 'proof_stop'
             record['selected'] = dict(function=sym,pc=pc,search_limited=is_limit)
             msg,_ = ode_tool.format_source_diagnostic(bodies,pc,sym,why,target=target,

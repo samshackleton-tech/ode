@@ -1679,19 +1679,19 @@ def MemMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : S
     ∀ m b, (storeClean = true → b = false) → MemMarksOk ctx s0 ρ s.mem m →
       MemMarksOk ctx s0 ρ' s'.mem (markBytes m (sumList vs % M64) sz b))
 
-theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = true)
+theorem plainEq_sound {facts : Facts} {a b : Row} (h : plainEq facts a b = true)
     (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ a = ev ρ b := by
   unfold plainEq at h
   simp only [Bool.or_eq_true, Bool.and_eq_true] at h
   rcases h with hs | ⟨h1, h2⟩
-  · rw [Lin.same_iff.mp hs]
+  · rw [beq_iff_eq.mp hs]
   · have g1 := plain_sound h1 ρ hf
     have g2 := plain_sound h2 ρ hf
     simp only [ev_sub] at g1 g2
     omega
 
 mutual
-theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
+theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal}, mutArgPlainEq facts a b = true → semv ctx s0 ρ a = semv ctx s0 ρ b
   | .lin r1, b, h => by
     cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
@@ -1718,7 +1718,7 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
   | .region _, b, h | .bool _, b, h | .inRun _, b, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
 
-theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
+theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : List SVal}, mutArgsPlainEq facts a b = true → semvList ctx s0 ρ a = semvList ctx s0 ρ b
   | [], [], _ => rfl
   | a :: ra, b :: rb, h => by
@@ -1728,13 +1728,13 @@ theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts 
 end
 
 /-- Two rows shown to be equal are. -/
-theorem entailEq_sound {ρ : Nat → Int} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {a b : Row} {i1 r1 i2 r2 : Items}
+theorem entailEq_sound {ρ : Nat → Int} {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {a b : Row} {i1 r1 i2 r2 : Items}
     (h1 : entail facts (Lin.sub a b) i1 = .ok ((), r1)) (h2 : entail facts (Lin.sub b a) i2 = .ok ((), r2)) : ev ρ a = ev ρ b := by
   have p1 := entail_sound h1 ρ hf; have p2 := entail_sound h2 ρ hf
   simp only [ev_sub] at p1 p2; omega
 
 mutual
-theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
+theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal} {items rest : Items},
       mutArgEq facts a b items = .ok ((), rest) → semv ctx s0 ρ a = semv ctx s0 ρ b
   | .lin r1, b, _, _, h => by
@@ -1784,7 +1784,7 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
     · next he => rw [beq_iff_eq.mp he]
     · exact (refuse_ok h).elim
 
-theorem mutArgsEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
+theorem mutArgsEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : List SVal} {items rest : Items},
       mutArgsEq facts a b items = .ok ((), rest) → semvList ctx s0 ρ a = semvList ctx s0 ρ b
   | [], [], _, _, _ => rfl

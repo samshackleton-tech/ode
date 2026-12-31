@@ -20,6 +20,20 @@ the facts of the place where the proof is used (the caller's).
 -/
 namespace Ode.Arithmetic
 
+/-- The same numbers, one by one: what `=` says of two lists of them, and faster to ask than for a list of anything. -/
+def sameList : List Int → List Int → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => x == y && sameList xs ys
+  | _, _ => false
+
+theorem sameList_iff : ∀ {xs ys : List Int}, sameList xs ys = true ↔ xs = ys
+  | [], [] => by simp [sameList]
+  | [], _ :: _ => by simp [sameList]
+  | _ :: _, [] => by simp [sameList]
+  | x :: xs, y :: ys => by simp only [sameList, Bool.and_eq_true, beq_iff_eq, List.cons.injEq, sameList_iff]
+
+instance : DecidableEq (List Int) := fun _ _ => decidable_of_iff _ sameList_iff
+
 structure Row where
   coeff : List Int
   constant : Int
@@ -81,18 +95,14 @@ def verify (rows : Array Row) : List Step → Bool
     | some r => verify (rows.push r) rest
     | none => false
 
-def among (r : Row) : List Row → Bool
-  | [] => false
-  | g :: gs => (r.constant == g.constant && decide (r.coeff = g.coeff)) || among r gs
+/-- A row that holds where the rows given do: a number that is not below zero, or one of these rows with such a number added. -/
+def follows (given : List Row) (r : Row) : Bool :=
+  (allZero r.coeff && decide (0 ≤ r.constant)) || given.any fun g => decide (g.constant ≤ r.constant) && decide (g.coeff = r.coeff)
 
-def allAmong (given : List Row) : List Row → Bool
-  | [] => true
-  | r :: rs => among r given && allAmong given rs
-
-/-- The verifier: every row the proof starts from is one of the rows given, and its steps end in a row
+/-- The verifier: every row the proof starts from follows from one of the rows given, and its steps end in a row
 that cannot hold. -/
 def refutes (given starts : List Row) (steps : List Step) : Bool :=
-  allAmong given starts && verify starts.toArray steps
+  starts.all (follows given) && verify starts.toArray steps
 
 /-! ## Why its yes is right -/
 
@@ -195,35 +205,24 @@ theorem verify_sound (v : Nat → Int) (steps : List Step) (rows : Array Row)
       | inr new => rw [new]; exact derive_holds v rows s r valid hr
     next => contradiction
 
-theorem among_mem (r : Row) (given : List Row) (h : among r given = true) : r ∈ given := by
-  induction given with
-  | nil => contradiction
-  | cons g gs ih =>
-    simp only [among, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-    cases h with
-    | inl e =>
-      have eq : r = g := by cases r; cases g; simp at e; rw [e.1, e.2]
-      rw [eq]; exact List.mem_cons_self ..
-    | inr e => exact List.mem_cons_of_mem _ (ih e)
+theorem follows_holds {given : List Row} {r : Row} (h : follows given r = true) (v : Nat → Int) (all : ∀ g ∈ given, g.holds v) : r.holds v := by
+  simp only [follows, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at h
+  rcases h with ⟨z, k⟩ | ⟨g, m, le, e⟩
+  · unfold Row.holds; rw [dot_allZero _ _ z]; omega
+  · have := all g m
+    unfold Row.holds at *; rw [← e]; omega
 
-theorem allAmong_mem (given starts : List Row) (h : allAmong given starts = true) :
-    ∀ r ∈ starts, r ∈ given := by
-  induction starts with
-  | nil => intro r hr; contradiction
-  | cons s ss ih =>
-    simp only [allAmong, Bool.and_eq_true] at h
-    intro r hr
-    cases hr with
-    | head => exact among_mem _ _ h.1
-    | tail _ hr => exact ih h.2 r hr
+/-- Rows that are given follow. -/
+theorem follows_given {given starts : List Row} (h : ∀ r ∈ starts, r ∈ given) : starts.all (follows given) = true := by
+  simp only [follows, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true]
+  exact fun r hr => .inr ⟨r, h r hr, Int.le_refl _, rfl⟩
 
-/-- Whatever the proof is: if the verifier says yes, no whole numbers make every row given hold. -/
 theorem refutes_sound (given starts : List Row) (steps : List Step)
     (h : refutes given starts steps = true) (v : Nat → Int) : ¬ ∀ r ∈ given, r.holds v := by
   intro all
   simp only [refutes, Bool.and_eq_true] at h
   apply verify_sound v steps starts.toArray _ h.2
   intro r hr
-  exact all r (allAmong_mem given starts h.1 r (by simpa using hr))
+  exact follows_holds (List.all_eq_true.mp h.1 r (by simpa using hr)) v all
 
 end Ode.Arithmetic

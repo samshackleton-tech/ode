@@ -225,7 +225,7 @@ class OneChunk(Program):
         for arch, k in self.kits.items():
             program = ode_link.joined([k.runner, pack(self.dir, "alice_blake3.ode", "blake3_one_chunk", arch)])
             head, entry = program.proof.split(b"for _start\n")
-            q = next(l for l in entry.splitlines() if l.startswith(b"q ") and len(l.split()) == 3)      # it adds two rows
+            q = next(l for l in entry.splitlines() if l.startswith(b"qdead ") and len(l.split()) == 3)  # it adds two rows
             row, large = b"d -8192 0:1\n", str(2**160).encode()
             for new in (b"d -0X2000 0:1\n", b"d -8192 0:1 1:0\n", b"d -8192 0:1 0:1\n", b"d -8192 65536:1\n"): self.assertIn(row, entry, new)
             step = lambda *words: entry.replace(q + b"\n", q + b" | " + b" ".join(words) + b"\n", 1)

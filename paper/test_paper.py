@@ -153,10 +153,6 @@ class PaperTests(unittest.TestCase):
         self.assertNotIn("<52-char", qtyp, "placeholder digest found in paper/quickstart.typ")
         self.assertFalse(os.path.exists(os.path.join(ROOT, "paper", "HIGH-LEVEL-ODE-SPEC.md")),
                          "superseded paper/HIGH-LEVEL-ODE-SPEC.md must stay deleted (two live docs only)")
-        typ = read("paper", "ode.typ")
-        for doc_name, txt in (("docs/QUICKSTART.md", md), ("paper/quickstart.typ", qtyp), ("paper/ode.typ", typ)):
-            self.assertIn("default `1600`", txt, f"stale ODE_PROVE_MAX_FACTS default in {doc_name}")
-            self.assertNotIn("default `2000`", txt, f"stale ODE_PROVE_MAX_FACTS=2000 in {doc_name}")
         # 2. Same verified std/xxh64.ode & std/vec.ode digests in both editions
         xxh_hash = ode_unified.module_hash_file(os.path.join(ROOT, "std", "xxh64.ode"))
         vec_hash = ode_unified.module_hash_file(os.path.join(ROOT, "std", "vec.ode"))

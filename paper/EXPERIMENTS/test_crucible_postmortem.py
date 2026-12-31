@@ -176,7 +176,7 @@ class TestCruciblePostmortem(unittest.TestCase):
                 'Search limit reached.\n  sampled comparison at this step: x < 97')
         category = pm.run_suite.classify_failure('pack',diag,1,selected)
         self.assertEqual(category,'concrete_counterexample')
-        also = diag + '\n  prover resource limit reached'
+        also = diag + '\n  search budget exceeded'
         self.assertEqual(pm.run_suite.classify_failure('pack',also,1,selected),category)
         sig = pm.normalize_diag_signature(category,diag,selected,'counterexample')
         self.assertIn('return value disagrees',sig)

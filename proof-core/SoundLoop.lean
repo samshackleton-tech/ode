@@ -35,7 +35,7 @@ def placeVals (ctx : Ctx) (pl : Place) (s0 st : State) : List (String × Val) :=
   pl.frameVars.map (fun no => (no.1, Val.int (load st.mem ((s0.reg RSP : Int) + no.2).toNat 8))) ++
   ctx.contract.env s0
 
-theorem wholeAt_mem {facts : List Row} {a : Area} {lo hi : Row} {mem : List Piece} {p : Piece} (h : wholeAt facts a lo hi mem = some p) : p ∈ mem := by
+theorem wholeAt_mem {facts : Facts} {a : Area} {lo hi : Row} {mem : List Piece} {p : Piece} (h : wholeAt facts a lo hi mem = some p) : p ∈ mem := by
   unfold wholeAt at h
   split at h
   · next t ht => exact ((stretches_from (P := fun _ => True) mem trivial trivial (fun _ _ => ⟨trivial, trivial⟩) t (ht ▸ List.mem_singleton.mpr rfl)).2.2 p h).1
@@ -996,14 +996,14 @@ theorem MemMarksOk.fronts {ps : List Piece} {m : Nat → Bool} (h : MemMarksOk c
     · rw [newest_cons_not hq] at hp; exact MemMarksOk.fronts h (qs := qs) (fun q hq => all q (List.mem_cons_of_mem _ hq)) a x p hp hc
 
 /-- A piece for eight bytes of the frame that are quiet if they were: what that says of them. -/
-theorem slot_quiet {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {T : List Node} {mem : Nat → Byte} (h : MemOk ctx s0 ρ T ps mem) {o : Int}
+theorem slot_quiet {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {T : List Node} {mem : Nat → Byte} (h : MemOk ctx s0 ρ T ps mem) {o : Int}
     (q : quietAt facts .frame (Lin.const o) (Lin.const (o + 8)) ps = true) {x : Int} (h1 : o ≤ x) (h2 : x < o + 8) :
     Area.frame.inside ctx s0 x ∧ ∀ m, MemMarksOk ctx s0 ρ ps m → m (Area.frame.addr ctx s0 x) = false := by
   obtain ⟨r, hr, hq⟩ := quietAt_sound q hf x (by rw [ev_const]; exact h1) (by rw [ev_const]; exact h2)
   exact ⟨(newest_mem hr).2.1 ▸ (h.so _ x r hr).inside (Or.inr (Or.inr hq)), fun m Mm => Mm _ x r hr hq⟩
 
 /-- What is known of memory where a place begins is so: of some slots nothing, of the rest what was known, of some of it not that it is quiet. -/
-theorem Place.remembers_sound (pl : Place) {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {T : List Node} {mem : Nat → Byte} (h : MemOk ctx s0 ρ T ps mem) :
+theorem Place.remembers_sound (pl : Place) {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {ps : List Piece} {T : List Node} {mem : Nat → Byte} (h : MemOk ctx s0 ρ T ps mem) :
     MemOk ctx s0 ρ T (pl.remembers ctx facts ps) mem ∧ ∀ m, MemMarksOk ctx s0 ρ ps m → MemMarksOk ctx s0 ρ (pl.remembers ctx facts ps) m := by
   have slots : ∀ q ∈ pl.frameDrop.map (fun o => (⟨.frame, Lin.const o, Lin.const 8, [], [], false⟩ : Piece)) ++
       pl.genFrameVars.map (fun o => ⟨.frame, Lin.const o, Lin.const 8, [], [], quietAt facts .frame (Lin.const o) (Lin.const (o + 8)) ps⟩),
@@ -1021,10 +1021,10 @@ theorem Place.remembers_sound (pl : Place) {facts : List Row} (hf : ∀ f ∈ fa
     · exact absurd e1 t
     · exact absurd e2 t
     · exact (e3 t x hx).1
-  obtain ⟨g1, g2⟩ := front.unquiet fun q => q.area == .frame && (if ctx.resultPass then pl.markedFrameResult else pl.markedFrame).any fun o => !q.apart [] (Lin.const o) (Lin.const (o + 8))
+  obtain ⟨g1, g2⟩ := front.unquiet fun q => q.area == .frame && (if ctx.resultPass then pl.markedFrameResult else pl.markedFrame).any fun o => !q.apart {} (Lin.const o) (Lin.const (o + 8))
   exact ⟨g1, fun m Mm => g2 m (Mm.fronts fun q hq t x hx => ((slots q hq).2.2 t x hx).2 m Mm)⟩
 
-theorem Place.remembers_wf (pl : Place) {facts : List Row} {ps : List Piece} {n t : Nat} (h : ∀ p ∈ ps, p.wf n t) : ∀ q ∈ pl.remembers ctx facts ps, q.wf n t := fun q hq => by
+theorem Place.remembers_wf (pl : Place) {facts : Facts} {ps : List Piece} {n t : Nat} (h : ∀ p ∈ ps, p.wf n t) : ∀ q ∈ pl.remembers ctx facts ps, q.wf n t := fun q hq => by
   unfold Place.remembers at hq
   obtain ⟨q', hq', rfl⟩ := List.mem_map.mp hq
   have w : q'.wf n t := by
@@ -1106,7 +1106,7 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
     · exact bounded_mono le (wf.reg r hr)
     · exact bounded_var (by omega)
   · intro f m
-    simp only [Sym.general, List.mem_append] at m
+    simp only [Sym.general, Facts.mem_append, List.mem_append] at m
     rcases m with (m | m) | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
@@ -1226,7 +1226,7 @@ theorem general_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       unfold generalRho
       rw [if_pos (by omega), Nat.add_sub_cancel_left]
   · intro f m
-    simp only [Sym.general, List.mem_append] at m
+    simp only [Sym.general, Facts.mem_append, List.mem_append] at m
     rcases m with (m | m) | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
@@ -1499,7 +1499,7 @@ theorem generalize_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
      Agree.trans lef agbm cb.agree, entail_sound he4 ρb'' cb.holds.facts, semb⟩⟩
 
 /-- What another piece is seen to say of the same bytes too. -/
-theorem Piece.saidBy_sound {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {T T' : List Node} (hw : WFT T) (ext : Ext T T') {n : Nat} {p r : Piece} (wp : p.wf n T.length) (h : p.saidBy facts r = true) :
+theorem Piece.saidBy_sound {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {T T' : List Node} (hw : WFT T) (ext : Ext T T') {n : Nat} {p r : Piece} (wp : p.wf n T.length) (h : p.saidBy facts r = true) :
     p.Follows ctx s0 ρ T T' r ∧ (r.good ctx s0 ρ → p.good ctx s0 ρ) := by
   unfold Piece.saidBy at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', List.isEmpty_iff] at h

@@ -963,10 +963,7 @@ impl<'a> EStream<'a> {
 }
 
 fn ev_entail(facts: &FactList, goal: &Row, stream: &mut EStream<'_>) -> Result<(), String> {
-    if goal.v.is_empty() && !goal.c.is_negative() {
-        return Ok(());
-    }
-    if facts.contains_exact(goal) {
+    if facts.plain(goal) {
         return Ok(());
     }
     match stream.pop()? {

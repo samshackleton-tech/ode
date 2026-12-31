@@ -213,7 +213,7 @@ theorem ev_rest (ρ : Nat → Int) (x : Row) (m : Int) : ev ρ x = ev ρ (Lin.re
   have := Int.emod_add_mul_ediv x.constant m
   omega
 
-theorem within_sound {facts : List Row} {y : Row} {m : Int} (h : within facts y m = true) (ρ : Nat → Int)
+theorem within_sound {facts : Facts} {y : Row} {m : Int} (h : within facts y m = true) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ y ∧ ev ρ y < m := by
   unfold within at h
   simp only [Bool.and_eq_true] at h
@@ -467,9 +467,9 @@ theorem WDen.ofIds (wf : WF ctx s) (ids : List Nat) : WDen ctx s0 ρ s.terms (.o
 
 /-! ## Rows the verifier takes for one -/
 
-theorem sameRow_sound {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {a b : Row}
+theorem sameRow_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {a b : Row}
     (h : sameRow facts a b = true) : ev ρ a = ev ρ b := by
-  simp only [sameRow, Bool.or_eq_true, Lin.same_iff, Bool.and_eq_true] at h
+  simp only [sameRow, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h
   rcases h with h | ⟨h1, h2⟩
   · rw [h]
   · have g1 := plainTimes_sound h1 ρ hf
@@ -818,7 +818,7 @@ private theorem flatWordKey_den (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (w : 
         | succ _ => simp only [hts]; exact congrArg (fun n : Nat => Val.int n) hv
         | zero =>
           simp only [hts]
-          by_cases hr0 : Lin.same w'.row (Lin.const 0) = true
+          by_cases hr0 : (w'.row == Lin.const 0) = true
           · simp only [hr0, ↓reduceIte]
             cases hta : s.tab.arr[i]? with
             | some nd =>
@@ -828,7 +828,7 @@ private theorem flatWordKey_den (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (w : 
                 by_cases hw32 : isWord32Row s r = true
                 · simp only [hw32, ↓reduceIte]
                   have ⟨r0, ru⟩ := isWord32Row_sound H hw32
-                  have hsame : ev ρ w'.row = 0 := by rw [Lin.same_iff.mp hr0, ev_const]
+                  have hsame : ev ρ w'.row = 0 := by rw [beq_iff_eq.mp hr0, ev_const]
                   have hget : s.terms[i]? = some (.atom r) := by simpa [Sym.terms, Tab.list] using hta
                   have hden : den (inpOf ctx s0) ρ s.terms i = (ev ρ r % W32i).toNat := by
                     have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hget
@@ -1473,13 +1473,13 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
           else wnum s op (Lin.const m) r
         | some (.num x), some (.num y) =>
           if op == "|" then
-            if Lin.same x y && knownNonneg s x then some (.num x)
+            if x == y && knownNonneg s x then some (.num x)
             else (knownBin .or x y s.known).map fun v => .num (Lin.var v)
           else if op == "&" then
-            if Lin.same x y && knownNonneg s x then some (.num x)
+            if x == y && knownNonneg s x then some (.num x)
             else (knownBin .and x y s.known).map fun v => .num (Lin.var v)
           else if op == "^" then
-            if Lin.same x y && knownNonneg s x then some (.num (Lin.const 0))
+            if x == y && knownNonneg s x then some (.num (Lin.const 0))
             else (knownBinEq .xor s.facts x y s.known).map fun v => .num (Lin.var v)
           else wnum s op x y
         | _, _ => none) = some v →
@@ -1651,7 +1651,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
                 next hsame =>
                   injection h with h; subst h
                   simp only [Bool.and_eq_true] at hsame
-                  have heq : r = y2 := Lin.same_iff.mp hsame.1
+                  have heq : r = y2 := beq_iff_eq.mp hsame.1
                   have r0 := knownNonneg_sound H hsame.2
                   subst heq
                   exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
@@ -1677,7 +1677,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
                   next hsame =>
                     injection h with h; subst h
                     simp only [Bool.and_eq_true] at hsame
-                    have heq : r = y2 := Lin.same_iff.mp hsame.1
+                    have heq : r = y2 := beq_iff_eq.mp hsame.1
                     have r0 := knownNonneg_sound H hsame.2
                     subst heq
                     exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
@@ -1703,7 +1703,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
                     next hsame =>
                       injection h with h; subst h
                       simp only [Bool.and_eq_true] at hsame
-                      have heq : r = y2 := Lin.same_iff.mp hsame.1
+                      have heq : r = y2 := beq_iff_eq.mp hsame.1
                       have r0 := knownNonneg_sound H hsame.2
                       subst heq
                       exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
@@ -3254,13 +3254,13 @@ theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ :
         have hrow : g.holds ρ := entail_sound e2 ρ H.facts
         have C := symKnow_sound fuel h
           (⟨H.entry, H.reg, H.small, H.zf, H.cf, fun g' m => by
-              rcases List.mem_cons.mp m with rfl | m
+              rcases Facts.mem_more.mp m with rfl | m
               · exact hrow
               · exact H.facts g' m,
             H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩ :
-            Holds ctx s0 ρ { s with facts := g :: s.facts } st)
+            Holds ctx s0 ρ { s with facts := [g] ++ s.facts } st)
           ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun g' m => by
-              rcases List.mem_cons.mp m with rfl | m
+              rcases Facts.mem_more.mp m with rfl | m
               · exact hb
               · exact wf.facts g' m,
             wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩

@@ -67,7 +67,7 @@ private theorem columns (r : Columns) : allZero (sum (left r) (right r)) = oppos
 theorem derivePair (a b : Nat) (r : Columns) :
     refutes (premises a b r) (premises a b r) [step] = accept (a :: b :: encode r) := by
   have neg : signed a + signed b < 0 ↔ a+b < 256 := by unfold signed; omega
-  simp [premises, refutes, allAmong, Arithmetic.among, Arithmetic.verify,
+  simp [premises, refutes, follows, Arithmetic.verify,
     step, derive, divide, combine, columns, neg, accept, Bool.and_comm]
 
 /-- Includes the exact row witnesses, not merely a claim that the bytes
@@ -119,15 +119,6 @@ def Encodes (data : List Nat) (p q : Inequality) : Prop :=
   ∃ a b r, data = a :: b :: encode r ∧ p.constant = signed a ∧ q.constant = signed b ∧
     align p.coeff q.coeff = align (left r) (right r)
 
-private theorem member {given : List Inequality} {p : Inequality} (hp : p ∈ given) :
-    Arithmetic.among p given = true := by
-  induction given with
-  | nil => contradiction
-  | cons g gs ih =>
-    rcases List.mem_cons.mp hp with h | h
-    · subst p; simp [Arithmetic.among]
-    · simp [Arithmetic.among, ih h]
-
 /-- Check membership using the original rows, not padded copies. -/
 theorem original {data : List Nat} {given : List Inequality} {p q : Inequality}
     (hp : p ∈ given) (hq : q ∈ given) (h : Encodes data p q) :
@@ -136,8 +127,10 @@ theorem original {data : List Nat} {given : List Inequality} {p q : Inequality}
   have sums : sum p.coeff q.coeff = sum (left r) (right r) := by
     rw [← aligned, ← aligned (left r), hs]
   rw [← derivePair]
-  simp [premises,refutes,allAmong,member hp,member hq,Arithmetic.among,
-    Arithmetic.verify,step,derive,divide,combine,sums,hp',hq']
+  have starts : [p,q].all (follows given) = true := follows_given (by simp [hp, hq])
+  have own : (premises a b r).all (follows (premises a b r)) = true := follows_given fun _ h => h
+  rw [refutes, refutes, starts, own]
+  simp [premises,Arithmetic.verify,step,derive,divide,combine,sums,hp',hq']
 
 def Reports (data : List Nat) (result : Nat) : Prop :=
   (result = 1 ↔ Evidence data) ∧
@@ -157,7 +150,8 @@ theorem lastStep {data : List Nat} {result : Nat} (report : Reports data result)
     (hi : rows[i]? = some p) (hj : rows[j]? = some q) (h : Encodes data p q) :
     result = 1 ↔ Arithmetic.verify rows [⟨i,1,j,1,1⟩] = true := by
   rw [report.2 [p,q] p q (by simp) (by simp) h]
-  simp [refutes, allAmong, Arithmetic.among, Arithmetic.verify, step, derive, hi, hj, divide]
+  rw [refutes, follows_given (fun _ h => h)]
+  simp [Arithmetic.verify, step, derive, hi, hj, divide]
 
 /-- Compute the rows just before the call. Invalid indices, multipliers or
 inexact divisions still fail in the ordinary arithmetic verifier. -/
@@ -180,7 +174,7 @@ private theorem continueFrom {start rows : Array Inequality} {prefixSteps : List
 /-- Given the original premise check and all earlier steps, substituting
 the call for the last step preserves both answers of `refutes`. -/
 theorem finish {data : List Nat} {result : Nat} (report : Reports data result)
-    {given starts : List Inequality} (ok : allAmong given starts = true)
+    {given starts : List Inequality} (ok : starts.all (follows given) = true)
     {ss : List Step} {rows : Array Inequality} (earlier : runPrefix starts.toArray ss = some rows)
     {i j : Nat} {p q : Inequality} (hi : rows[i]? = some p) (hj : rows[j]? = some q)
     (h : Encodes data p q) :
@@ -188,7 +182,7 @@ theorem finish {data : List Nat} {result : Nat} (report : Reports data result)
   rw [refutes, ok, Bool.true_and, continueFrom earlier, lastStep report hi hj h]
 
 theorem impossible {data : List Nat} {result : Nat} (report : Reports data result) (yes : result = 1)
-    {given starts : List Inequality} (ok : allAmong given starts = true)
+    {given starts : List Inequality} (ok : starts.all (follows given) = true)
     {ss : List Step} {rows : Array Inequality} (earlier : runPrefix starts.toArray ss = some rows)
     {i j : Nat} {p q : Inequality} (hi : rows[i]? = some p) (hj : rows[j]? = some q)
     (h : Encodes data p q) (v : Nat → Int) : ¬ ∀ r ∈ given, r.holds v :=

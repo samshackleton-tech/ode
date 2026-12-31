@@ -457,85 +457,6 @@ theorem RegionPlaced.of_reg {ctx : Ctx} {s0 : State} {s s' : Sym} {s1 : State} {
   · exact Or.inr (Or.inl ⟨n, cw, sp, hci ▸ h1, h1v, hsp ▸ h2, h3, h4, h5, hfa r ▸ h6, h7⟩)
   · exact Or.inr (Or.inr ⟨n, w, nm, r0, hci ▸ h1, h1v, h2, h3, hsafe w ▸ h4, h5⟩)
 
-private theorem varHi_sound {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
-    {v : Nat} {u : Int} (h : varHi facts v = some u) : ρ v ≤ u := by
-  have go : ∀ (fs : List Row) (acc : Option Int),
-      (∀ f ∈ fs, f.holds ρ) → (∀ b, acc = some b → ρ v ≤ b) →
-      ∀ u, fs.foldl (fun best f =>
-        if Lin.negCoeff (Lin.var v).coeff f.coeff then
-          some (match best with | some b => min b f.constant | none => f.constant)
-        else best) acc = some u → ρ v ≤ u := by
-    intro fs; induction fs with
-    | nil => intro acc _ ha u hu; exact ha u hu
-    | cons f rest ih =>
-      intro acc hfs ha u hu
-      apply ih _ (fun g mg => hfs g (List.mem_cons_of_mem _ mg)) _ u hu
-      intro b hb; dsimp only at hb; split at hb
-      · next hneg =>
-        injection hb with hb; subst hb
-        have hfh : f.holds ρ := hfs f (List.mem_cons_self ..)
-        have hdot := dot_negCoeff (Lin.var v).coeff f.coeff ρ hneg
-        have hv : dot (Lin.var v).coeff ρ = ρ v := by
-          have h1 := ev_var ρ v; unfold ev at h1
-          have h2 : (Lin.var v).constant = 0 := rfl
-          omega
-        have hle : ρ v ≤ f.constant := by unfold Row.holds at hfh; omega
-        cases hacc : acc with
-        | none => simpa [hacc] using hle
-        | some b0 =>
-          have hb0 := ha b0 hacc
-          simpa [hacc] using Int.le_min.mpr ⟨hb0, hle⟩
-      · exact ha b hb
-  exact go facts none hf (fun _ h => by cases h) u h
-
-private theorem coeffUpper_sound {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) :
-    ∀ (cs : List Int) (i : Nat) {ub : Int}, coeffUpper facts cs i = some ub →
-      dot cs (fun k => ρ (i + k)) ≤ ub
-  | [], _, _, h => by simp [coeffUpper] at h; subst h; simp [dot]
-  | c :: cs, i, ub, h => by
-    unfold coeffUpper at h
-    have hshift : dot cs (fun k => ρ (i + (k + 1))) = dot cs (fun k => ρ (i + 1 + k)) := by
-      congr 1; funext k; congr 1; omega
-    split at h
-    · next hc0 =>
-      have hc : c = 0 := by simpa using hc0
-      have ih := coeffUpper_sound hf cs (i + 1) h
-      simp only [dot, hc, Int.zero_mul, Int.zero_add]
-      rw [hshift]; exact ih
-    · split at h
-      · next hcpos =>
-        obtain ⟨u, hu, h2⟩ := Option.bind_eq_some_iff.mp h
-        obtain ⟨rest, hrest, h3⟩ := Option.map_eq_some_iff.mp h2
-        subst h3
-        have hle := varHi_sound hf hu
-        have ih := coeffUpper_sound hf cs (i + 1) hrest
-        have hmul : c * ρ i ≤ c * u := Int.mul_le_mul_of_nonneg_left hle (by omega)
-        simp only [dot, Nat.add_zero]
-        rw [hshift]; omega
-      · split at h
-        · next hpl =>
-          have hge : 0 ≤ ρ i := by
-            have := plain_sound hpl ρ hf; simp only [ev_var] at this; exact this
-          have ih := coeffUpper_sound hf cs (i + 1) h
-          have hmul : c * ρ i ≤ 0 := Int.mul_nonpos_of_nonpos_of_nonneg (by omega) hge
-          simp only [dot, Nat.add_zero]
-          rw [hshift]; omega
-        · cases h
-
-private theorem plainBelow_sound {facts : List Row} {r : Row} {hi : Int}
-    (h : plainBelow facts r hi = true) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
-    ev ρ r ≤ hi := by
-  unfold plainBelow at h
-  rcases Bool.or_eq_true .. |>.mp h with hpl | hcu
-  · have := plain_sound hpl ρ hf; simp only [ev_sub, ev_const] at this; omega
-  · cases hcu' : coeffUpper facts r.coeff 0 with
-    | none => simp [hcu'] at hcu
-    | some ub =>
-      simp [hcu'] at hcu
-      have hdot := coeffUpper_sound hf r.coeff 0 hcu'
-      have hev : dot r.coeff (fun k => ρ (0 + k)) = dot r.coeff ρ := by congr 1; funext k; simp
-      rw [hev] at hdot; unfold ev; omega
-
 private theorem frameChunks_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {cw : Int} {eb : Nat} (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) :
     ∀ (k off : Nat) {vs : List SVal}, frameChunks s cw eb k off = some vs →
@@ -572,7 +493,7 @@ private theorem frameChunks_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
             rcases Bool.or_eq_true .. |>.mp hbd_r with h8 | hpl
             · have he : eb = 8 := by simpa using h8
               subst he; unfold M64 at hpg2; omega
-            · have hp := plainBelow_sound hpl ρ H.facts
+            · have hp := rowBoundedBy_sound H.facts hpl
               rcases heb with rfl | rfl | rfl | rfl <;> omega
           refine ⟨r :: rs', rfl, by simp [hrlen], fun x mx => ?_, fun i hi j hj => ?_⟩
           · rcases List.mem_cons.mp mx with rfl | mx
@@ -631,7 +552,7 @@ private theorem frameUniform_sound {ctx : Ctx} {p : Program} {s0 : State} (E : S
     rw [← hb, hmem]
   · cases h
 
-private theorem frameBytePiece_sound {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {pos : Int} :
+private theorem frameBytePiece_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {pos : Int} :
     ∀ {mem : List Piece} {o : Int} {w : Nat} {r : Row},
       frameBytePiece facts pos mem = some (some (o, w, r)) →
       ∃ p, newest ρ .frame pos mem = some p ∧ p ∈ mem ∧ ev ρ p.lo = o ∧ ev ρ p.len = w ∧
@@ -689,17 +610,17 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
     have hlt : bval < 256 := (st.mem (Area.frame.addr ctx s0 pos)).isLt
     have hbv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
     have hev : ev ρ' (Lin.var s.nvars) = (bval : Int) := by simp [ev_var, ρ', extend]
-    have hH : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts } st :=
+    have hH : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, facts := [Lin.var s.nvars, Lin.sub (Lin.const 255) (Lin.var s.nvars)] ++ s.facts } st :=
       { pieces := H'.pieces, vecIntact := H'.vecIntact,
         entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, spans := H'.spans,
         spec := H'.spec, mem := H'.mem, words := H'.words, known := H'.known,
         facts := fun f mf => by
-          rcases List.mem_cons.mp mf with rfl | mf
+          rcases Facts.mem_more.mp mf with rfl | mf
           · change 0 ≤ ev ρ' (Lin.var s.nvars); omega
-          · rcases List.mem_cons.mp mf with rfl | mf
+          · rcases Facts.mem_more.mp mf with rfl | mf
             · change 0 ≤ ev ρ' (Lin.sub (Lin.const 255) (Lin.var s.nvars)); simp only [ev_sub, ev_const, hev]; omega
             · exact H'.facts f mf }
-    have hW : WF ctx { s with nvars := s.nvars + 1, facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts } :=
+    have hW : WF ctx { s with nvars := s.nvars + 1, facts := [Lin.var s.nvars, Lin.sub (Lin.const 255) (Lin.var s.nvars)] ++ s.facts } :=
       { pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _),
         regs := Nat.le_trans wf.regs le,
         reg := fun r hr => bounded_mono le (wf.reg r hr),
@@ -710,9 +631,9 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
         words := wf.words.mono rfl rfl le,
         known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
         facts := fun f mf => by
-          rcases List.mem_cons.mp mf with rfl | mf
+          rcases Facts.mem_more.mp mf with rfl | mf
           · exact hbv
-          · rcases List.mem_cons.mp mf with rfl | mf
+          · rcases Facts.mem_more.mp mf with rfl | mf
             · exact bounded_sub (bounded_const _ _) hbv
             · exact bounded_mono le (wf.facts f mf) }
     exact ⟨rfl, rfl, rfl, ρ', ⟨ag, le, hH, hW, Ext.refl _⟩, hbv, hev⟩
@@ -746,7 +667,7 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
             have hpg2 : ev ρ r < M64 := hpg.2
             rcases htop.2 with h8 | hpl
             · subst h8; unfold M64 at hpg2; omega
-            · have := plainBelow_sound hpl ρ H.facts
+            · have := rowBoundedBy_sound H.facts hpl
               rcases hw with rfl | rfl | rfl | rfl <;> omega
           have hq_lt : (ev ρ r).toNat / 256 ^ (pos - o).toNat < 256 := by
             rw [Nat.div_lt_iff_lt_mul (Nat.pow_pos (by decide : 0 < 256))]
@@ -757,21 +678,21 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
           let q := (symTopByte s r (pos - o).toNat).1
           let s1 := (symTopByte s r (pos - o).toNat).2
           let hi := Lin.sub (Lin.const 255) q
-          let fs1 := if plain s1.facts q then s1.facts else q :: s1.facts
-          let fs2 := if plain fs1 hi then fs1 else hi :: fs1
+          let fs1 := if plain s1.facts q then s1.facts else [q] ++ s1.facts
+          let fs2 := if plain fs1 hi then fs1 else [hi] ++ fs1
           have hf1 : q.holds ρ' := by change 0 ≤ ev ρ' q; simp only [q, heq]; omega
           have hf2 : hi.holds ρ' := by change 0 ≤ ev ρ' hi; simp only [hi, q, ev_sub, ev_const, heq]; have := hq_lt; omega
           have bf2 : bounded s1.nvars hi := bounded_sub (bounded_const _ _) bq
           have hfs1 : ∀ f ∈ fs1, f.holds ρ' ∧ bounded s1.nvars f := fun f m => by
             dsimp only [fs1] at m; split at m
             · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
-            · rcases List.mem_cons.mp m with rfl | m
+            · rcases Facts.mem_more.mp m with rfl | m
               · exact ⟨hf1, bq⟩
               · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
           have hfs2 : ∀ f ∈ fs2, f.holds ρ' ∧ bounded s1.nvars f := fun f m => by
             dsimp only [fs2] at m; split at m
             · exact hfs1 f m
-            · rcases List.mem_cons.mp m with rfl | m
+            · rcases Facts.mem_more.mp m with rfl | m
               · exact ⟨hf2, bf2⟩
               · exact hfs1 f m
           have hH : Holds ctx s0 ρ' { s1 with facts := fs2 } st := { c.holds with facts := fun f m => (hfs2 f m).1 }
@@ -1132,7 +1053,7 @@ theorem afterCall_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : 
     split
     · exact bounded_var (by omega)
     · exact bounded_mono le (wf.reg r hr)
-  · simp only [Sym.afterCall, List.mem_append] at m
+  · simp only [Sym.afterCall, Facts.mem_append] at m
     rcases m with m | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
@@ -2015,7 +1936,7 @@ theorem afterCall_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | false =>
       rw [if_neg (by decide), hkeep r hr hc]
       exact H'.reg r hr
-  · simp only [Sym.afterCall, List.mem_append] at m
+  · simp only [Sym.afterCall, Facts.mem_append] at m
     rcases m with m | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl

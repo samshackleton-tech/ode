@@ -73,32 +73,9 @@ theorem wordPart_sound {s : Sym} {st : State} {base k r size : Nat} {x : Row × 
 
 theorem knownBelow_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {lim : Int}
     (h : knownBelow s r lim = true) : 0 ≤ ev ρ r ∧ ev ρ r < lim := by
-  unfold knownBelow at h
-  split at h
-  · obtain ⟨hdot, hok⟩ := collectBounds_sound (cs := r.coeff) H.facts
-    simp only [Bool.and_eq_true, Bool.or_eq_true] at h
-    have hlt : ev ρ r < lim := by
-      cases hu : upperSum (collectBounds s.facts r.coeff) with
-      | none => simp [hu] at h
-      | some u =>
-        have h1 : r.constant + u < lim := by simpa [hu] using h.1
-        have h2 := upperSum_sound hok hu
-        rw [hdot] at h2; simp only [ev]; omega
-    refine ⟨?_, hlt⟩
-    rcases h.2 with (hl | hp) | ht
-    · cases hlo : lowerSum (collectBounds s.facts r.coeff) with
-      | none => simp [hlo] at hl
-      | some l =>
-        have h1 : 0 ≤ r.constant + l := by simpa [hlo] using hl
-        have h2 := lowerSum_sound hok hlo
-        rw [hdot] at h2; simp only [ev]; omega
-    · exact plain_sound hp ρ H.facts
-    · exact (tightenRow_holds_iff r ρ).mp (plain_sound ht ρ H.facts)
-  · simp only [Bool.and_eq_true] at h
-    have g0 := plain_sound h.1 ρ H.facts
-    have g1 := plain_sound h.2 ρ H.facts
-    simp only [ev_sub, ev_const] at g1
-    omega
+  obtain ⟨h0, h1⟩ := Bool.and_eq_true_iff.mp h
+  have := rowBoundedBy_sound H.facts h1
+  exact ⟨atOnce_sound h0 H.facts, by omega⟩
 
 theorem nonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : nonneg s r items = .ok ((), rest)) :
     0 ≤ ev ρ r := by

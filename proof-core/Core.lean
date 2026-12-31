@@ -73,21 +73,6 @@ def sameCoeff : List Int → List Int → Bool
   | x :: xs, [] => Arithmetic.allZero (x :: xs)
   | x :: xs, y :: ys => x == y && sameCoeff xs ys
 
-/-- Whether two lists of multiples sum to zero everywhere: their sum is a constant alone (zero-alloc). -/
-def negCoeff : List Int → List Int → Bool
-  | [], ys => Arithmetic.allZero ys
-  | x :: xs, [] => Arithmetic.allZero (x :: xs)
-  | x :: xs, y :: ys => x + y == 0 && negCoeff xs ys
-
-/-- The same list of numbers, one by one. -/
-def sameList : List Int → List Int → Bool
-  | [], [] => true
-  | x :: xs, y :: ys => x == y && sameList xs ys
-  | _, _ => false
-
-/-- The same row: what `==` says of two rows, asked number by number (which is faster). -/
-def same (a b : Row) : Bool := a.constant == b.constant && sameList a.coeff b.coeff
-
 /-- Is the second list `c` times the first, number by number, but for zeros at their ends? -/
 def timesCoeff (c : Int) : List Int → List Int → Bool
   | [], ys => Arithmetic.allZero ys
@@ -101,8 +86,29 @@ def lessTimes (g : Row) (c : Int) (f : Row) : Option Int :=
 
 end Lin
 
-/-- Is the row one of the facts? -/
-def among (facts : List Row) (g : Row) : Bool := facts.any fun f => Lin.same f g
+/-- The facts that are held at a point: numbers that are no less than zero, the newest first. `least` finds at once, for the multiples of some of them, the fact
+with the least constant beside these multiples: what the others with the same multiples say follows from it. -/
+structure Facts where
+  list : List Row := []
+  least : Std.HashMap (List Int) Row := ∅
+  ok : ∀ m r, least[m]? = some r → r ∈ list ∧ r.coeff = m := by simp
+
+instance : Inhabited Facts := ⟨{}⟩
+
+/-- One more. (Marked so that a proof opens it only by asking to: what is reasoned of it is `Facts.mem_add` in SoundLin.lean.) -/
+@[irreducible] def Facts.add (facts : Facts) (r : Row) : Facts :=
+  if (facts.least[r.coeff]?).any (·.constant ≤ r.constant) then
+    { facts with list := r :: facts.list, ok := fun m f h => ⟨.tail _ (facts.ok m f h).1, (facts.ok m f h).2⟩ }
+  else
+    { list := r :: facts.list, least := facts.least.insert r.coeff r
+      ok := fun m f h => by
+        rw [Std.HashMap.getElem?_insert] at h
+        split at h
+        · next e => cases h; exact ⟨.head _, by simpa using e⟩
+        · exact ⟨.tail _ (facts.ok m f h).1, (facts.ok m f h).2⟩ }
+
+instance : HAppend (List Row) Facts Facts := ⟨fun rows facts => rows.foldr (fun r facts => facts.add r) facts⟩
+instance : Membership Row Facts := ⟨fun facts r => r ∈ facts.list⟩
 
 /-! ## The proof, and asking it -/
 
@@ -150,8 +156,8 @@ def showRowSparse (r : Row) : String :=
   if terms.isEmpty then toString r.constant
   else toString r.constant ++ " " ++ " ".intercalate terms
 
-def need (what : String) (facts goals : List Row) : V α := fun _ =>
-  .error ("need " ++ what ++ "\n" ++ String.join (facts.map fun f => "fs " ++ showRowSparse f ++ "\n")
+def need (what : String) (facts : Facts) (goals : List Row) : V α := fun _ =>
+  .error ("need " ++ what ++ "\n" ++ String.join (facts.list.map fun f => "fs " ++ showRowSparse f ++ "\n")
     ++ String.join (goals.map fun g => "gs " ++ showRowSparse g ++ "\n"))
 
 def pop : V (Option Item) := fun items =>
@@ -181,65 +187,59 @@ def mapV {α β : Type} (f : α → V β) : List α → V (List β)
 def negation (g : Row) : Row := Lin.sub (Lin.const (-1)) g
 
 /-- Seen at once: a number not below zero, or a fact plus such a number. -/
-def plain (facts : List Row) (g : Row) : Bool :=
+def plain (facts : Facts) (g : Row) : Bool :=
   match Lin.isConst g with
   | some k => decide (0 ≤ k)
   -- (the two constants are compared first: that is one step, and comparing the multiples is one for every unknown)
-  | none => facts.any fun f => decide (f.constant ≤ g.constant) && Lin.sameCoeff g.coeff f.coeff
+  | none => (facts.least[g.coeff]?).any (·.constant ≤ g.constant)
 
-/-- Direct upper bound `u` on variable `v` (`u - x_v ≥ 0` in `facts`). -/
-def varHi (facts : List Row) (v : Nat) : Option Int :=
-  let vc := (Lin.var v).coeff
-  facts.foldl (fun best f =>
-    if Lin.negCoeff vc f.coeff then
-      some (match best with | some b => min b f.constant | none => f.constant)
-    else best) none
+/-- The least number that a fact says at once the unknown `v` is no more than. -/
+def varHi (facts : Facts) (v : Nat) : Option Int := (facts.least[(List.replicate v 0 ++ [-1] : List Int)]?).map (·.constant)
 
-/-- Sum variable-wise upper bounds over dense coefficients `cs` starting at variable `i`. -/
-def coeffUpper (facts : List Row) : List Int → Nat → Option Int
+/-- The greatest number that a fact says at once the unknown `v` is no less than. -/
+def varLo (facts : Facts) (v : Nat) : Option Int := (facts.least[(List.replicate v 0 ++ [1] : List Int)]?).map (- ·.constant)
+
+/-- A bound of a sum of multiples of unknowns, those from `i` on, by the bounds of each: from above if `up`, else from below. -/
+def sumBound (facts : Facts) (up : Bool) : List Int → Nat → Option Int
   | [], _ => some 0
   | c :: cs, i =>
-    if c == 0 then coeffUpper facts cs (i + 1)
-    else if c > 0 then
-      (varHi facts i).bind fun u => (coeffUpper facts cs (i + 1)).map fun rest => c * u + rest
-    else if plain facts (Lin.var i) then
-      coeffUpper facts cs (i + 1)
-    else none
+    if c == 0 then sumBound facts up cs (i + 1)
+    else (if decide (0 < c) == up then varHi facts i else varLo facts i).bind fun b => (sumBound facts up cs (i + 1)).map (c * b + ·)
 
-/-- Seen immediately to satisfy `ev r ≤ hi`: either `plain facts (hi - r)`, or the variable-wise upper bound
-`r.constant + coeffUpper facts r.coeff 0 ≤ hi`. -/
-def plainBelow (facts : List Row) (r : Row) (hi : Int) : Bool :=
-  plain facts (Lin.sub (Lin.const hi) r) ||
-  match coeffUpper facts r.coeff 0 with
-  | some ub => decide (r.constant + ub ≤ hi)
-  | none => false
+/-- A number that `r` is no more than, by the bounds of the unknowns in it: that a turned byte `2 * (y & 127) + (y >> 7)` is no more than 255. -/
+def rowUpperBound (facts : Facts) (r : Row) : Option Int := (sumBound facts true r.coeff 0).map (r.constant + ·)
+
+/-- A number that `r` is no less than. -/
+def rowLowerBound (facts : Facts) (r : Row) : Option Int := (sumBound facts false r.coeff 0).map (r.constant + ·)
+
+/-- It is seen at once that `r` is no more than `hi`: a fact says so, or the bounds of the unknowns in it. -/
+def rowBoundedBy (facts : Facts) (r : Row) (hi : Int) : Bool :=
+  plain facts (Lin.sub (Lin.const hi) r) || (rowUpperBound facts r).any (· ≤ hi)
 
 /-- Seen at once to equal a constant `k`: either `r` is already a constant row, or `facts`
 contains a lower bound `f` with the same variable coefficients (`ev r ≥ k`) and `plain` sees
 the matching upper bound `k - r ≥ 0`. Lets loop-hoisted mask/shift registers work seamlessly. -/
-def constOf (facts : List Row) (r : Row) : Option Int :=
+def constOf (facts : Facts) (r : Row) : Option Int :=
   match Lin.isConst r with
   | some k => some k
   | none =>
-    facts.findSome? fun f =>
-      if Lin.sameCoeff r.coeff f.coeff then
-        let k := r.constant - f.constant
-        if plain facts (Lin.sub (Lin.const k) r) then some k else none
-      else none
+    facts.least[r.coeff]?.bind fun f =>
+      let k := r.constant - f.constant
+      if plain facts (Lin.sub (Lin.const k) r) then some k else none
 
 /-- `g ≥ 0` follows from the facts. `what`: the word by which a proof that has no step for it is asked for
 one. -/
-def entailAs (what : String) (facts : List Row) (g : Row) : V Unit :=
+def entailAs (what : String) (facts : Facts) (g : Row) : V Unit :=
   if plain facts g then pure () else do
     match ← pop with
     | some (.proof starts steps) =>
-      if Arithmetic.refutes (negation g :: facts) starts steps then pure ()
+      if Arithmetic.refutes (negation g :: starts.filter (plain facts)) starts steps then pure ()
       else refuse "a proof of arithmetic does not show what is to be shown"
     | some _ => refuse "a proof of arithmetic is expected"
     | none => need what facts [g]
 
 /-- `g ≥ 0` follows from the facts. -/
-def entail (facts : List Row) (g : Row) : V Unit := entailAs "entail" facts g
+def entail (facts : Facts) (g : Row) : V Unit := entailAs "entail" facts g
 
 inductive Cmp where
   | lt | eq | gt
@@ -249,7 +249,7 @@ def Cmp.isEq : Cmp → Bool
   | _ => false
 
 /-- Which of the two is the greater, by the facts. -/
-def compare (facts : List Row) (a b : Row) : V Cmp :=
+def compare (facts : Facts) (a b : Row) : V Cmp :=
   if Lin.sameCoeff a.coeff b.coeff then
     let k := a.constant - b.constant
     pure (if k < 0 then .lt else if k == 0 then .eq else .gt)
@@ -264,7 +264,7 @@ def compare (facts : List Row) (a b : Row) : V Cmp :=
     | none => need "compare" facts [Lin.sub a b]
 
 /-- Whether `a` is below `b`, by the facts: the proof says which, `lt` (below) or `ge` (not below). -/
-def isBelow (facts : List Row) (a b : Row) : V Bool :=
+def isBelow (facts : Facts) (a b : Row) : V Bool :=
   if Lin.sameCoeff a.coeff b.coeff then
     pure (decide (a.constant - b.constant < 0))
   else do
@@ -278,7 +278,7 @@ def isBelow (facts : List Row) (a b : Row) : V Bool :=
 
 /-- At a shift to the left: is the number shown to stay below `m`, so that no doubling is lost? Seen at once;
 or the proof says which: `exact`, and a proof of arithmetic follows, or `wrap`. -/
-def staysBelow (facts : List Row) (x : Row) (m : Int) : V Bool :=
+def staysBelow (facts : Facts) (x : Row) (m : Int) : V Bool :=
   if plain facts (Lin.sub (Lin.const (m - 1)) x) then pure true
   else if (Lin.isConst x).isSome then pure false
   else do
@@ -660,7 +660,7 @@ structure Sym where
   reg : Nat → Row                 -- the sixteen registers
   zf : Flag
   cf : Flag
-  facts : List Row                -- each `≥ 0`
+  facts : Facts                   -- each `≥ 0`
   spans : List (Nat × SVal × Row × Nat) := []  -- (unknown, source, offset, width): little-endian `width`-byte read of `.region`/`.inRun`/`.mutCall`
   spec : List SFact
   nvars : Nat                     -- unknowns in use: 0 to 15 are the registers at entry
@@ -825,95 +825,17 @@ def tightenRow (r : Row) : Row :=
     ⟨r.coeff.map (fun c => c / gi), r.constant / gi⟩
   else r
 
-/-- True when `rowUpperBound` can improve on `plain`: `r` has a coefficient outside `{-1, 0, 1}` or at least two non-zero terms. -/
-def rowNeedsInterval : List Int → Bool → Bool
-  | [], _ => false
-  | c :: rest, seenUnit =>
-    if c == 0 then rowNeedsInterval rest seenUnit
-    else if c == 1 || c == -1 then if seenUnit then true else rowNeedsInterval rest true
-    else true
-
-/-- If `cs` has a single non-zero entry `±1` at index `j ≤ limit`, return `some (j, c)`. -/
-def singleUnit (limit : Nat) : List Int → Nat → Option (Nat × Int)
-  | [], _ => none
-  | c :: rest, j =>
-    if c == 0 then if j < limit then singleUnit limit rest (j + 1) else none
-    else if (c == 1 || c == -1) && rest.all (· == 0) then some (j, c)
-    else none
-
-/-- Non-zero `(varIndex, coeff, lower, upper)` entries of `cs` in ascending variable order. -/
-def rowTermsInit : List Int → Nat → List (Nat × Int × Option Int × Option Int)
-  | [], _ => []
-  | c :: rest, i =>
-    if c == 0 then rowTermsInit rest (i + 1)
-    else (i, c, none, none) :: rowTermsInit rest (i + 1)
-
-/-- Largest variable index in a sorted term list (`0` if empty). -/
-def rowTermsMax : List (Nat × Int × Option Int × Option Int) → Nat
-  | [] => 0
-  | [(i, _, _, _)] => i
-  | _ :: rest => rowTermsMax rest
-
-/-- Record one unit fact `sgn * ρ vi + k ≥ 0` into the matching variable slot. -/
-def updateVarBound (vi : Nat) (sgn k : Int) :
-    List (Nat × Int × Option Int × Option Int) → List (Nat × Int × Option Int × Option Int)
-  | [] => []
-  | (i, c, lo, hi) :: rest =>
-    if i == vi then
-      let lo' := if sgn == 1 then match lo with | none => some (-k) | some b => some (max b (-k)) else lo
-      let hi' := if sgn == -1 then match hi with | none => some k | some b => some (min b k) else hi
-      (i, c, lo', hi') :: rest
-    else (i, c, lo, hi) :: updateVarBound vi sgn k rest
-
-/-- Single pass over `facts` collecting tightest unit lower/upper bounds for all active variables of `cs`. -/
-def collectBounds (facts : List Row) (cs : List Int) : List (Nat × Int × Option Int × Option Int) :=
-  let init := rowTermsInit cs 0
-  match init with
-  | [] => []
-  | _ =>
-    let lim := rowTermsMax init
-    facts.foldl (fun acc f =>
-      match singleUnit lim f.coeff 0 with
-      | some (vi, sgn) => updateVarBound vi sgn f.constant acc
-      | none => acc) init
-
-/-- Upper bound on `∑ c_i * ρ i` from collected single-variable bounds. -/
-def upperSum : List (Nat × Int × Option Int × Option Int) → Option Int
-  | [] => some 0
-  | (_, c, lo, hi) :: rest =>
-    match (if c > 0 then hi else lo) with
-    | none => none
-    | some b => (upperSum rest).map (c * b + ·)
-
-/-- Lower bound on `∑ c_i * ρ i` from collected single-variable bounds. -/
-def lowerSum : List (Nat × Int × Option Int × Option Int) → Option Int
-  | [] => some 0
-  | (_, c, lo, hi) :: rest =>
-    match (if c > 0 then lo else hi) with
-    | none => none
-    | some b => (lowerSum rest).map (c * b + ·)
-
-/-- Sound upper bound on `ev ρ r` deduced from single-variable bounds in `facts` (handles affine
-combinations such as byte rotations `2 * (y & 127) + (y >> 7) ≤ 255` and packed words). -/
-def rowUpperBound (facts : List Row) (r : Row) : Option Int :=
-  (upperSum (collectBounds facts r.coeff)).map (r.constant + ·)
-
-/-- Sound lower bound on `ev ρ r` deduced from single-variable bounds in `facts`. -/
-def rowLowerBound (facts : List Row) (r : Row) : Option Int :=
-  (lowerSum (collectBounds facts r.coeff)).map (r.constant + ·)
-
 /-- It is seen at once that `g` is no less than zero: one fact says so, or the bounds of the single numbers in it. -/
-def atOnce (facts : List Row) (g : Row) : Bool :=
-  plain facts g || plain facts (tightenRow g) ||
-  (rowNeedsInterval g.coeff false && (rowLowerBound facts g).any (0 ≤ ·))
+def atOnce (facts : Facts) (g : Row) : Bool :=
+  plain facts g || plain facts (tightenRow g) || (rowLowerBound facts g).any (0 ≤ ·)
 
 /-- It is seen at once that the piece has none of the bytes from `lo` to before `hi`. -/
-def Piece.apart (facts : List Row) (p : Piece) (lo hi : Row) : Bool :=
+def Piece.apart (facts : Facts) (p : Piece) (lo hi : Row) : Bool :=
   atOnce facts (Lin.sub lo p.hi) || atOnce facts (Lin.sub p.lo hi)
 
 /-- From where to where the piece has bytes of those from `lo` to before `hi`, where that is seen at once; and that it does
 have them (else what is cut off before it could reach beyond `hi`, into what a newer piece has). -/
-def Piece.clip (facts : List Row) (p : Piece) (lo hi : Row) : Option (Row × Row) :=
+def Piece.clip (facts : Facts) (p : Piece) (lo hi : Row) : Option (Row × Row) :=
   match if atOnce facts (Lin.sub lo p.lo) then some lo else if atOnce facts (Lin.sub p.lo lo) then some p.lo else none,
         if atOnce facts (Lin.sub p.hi hi) then some hi else if atOnce facts (Lin.sub hi p.hi) then some p.hi else none with
   | some l, some h => if atOnce facts (Lin.sub h l) then some (l, h) else none
@@ -927,7 +849,7 @@ structure Stretch where
 
 /-- The bytes from `lo` to before `hi`, stretch by stretch. This is the one place where it is said which piece a byte belongs
 to. Where it is not seen at once which bytes a piece has, nothing is known of any of them. -/
-def stretches (facts : List Row) (a : Area) : List Piece → Row → Row → List Stretch
+def stretches (facts : Facts) (a : Area) : List Piece → Row → Row → List Stretch
   | [], lo, hi => if atOnce facts (Lin.sub lo hi) then [] else [⟨lo, hi, none⟩]
   | p :: older, lo, hi =>
     if atOnce facts (Lin.sub lo hi) then []
@@ -937,13 +859,13 @@ def stretches (facts : List Row) (a : Area) : List Piece → Row → Row → Lis
       | none => [⟨lo, hi, none⟩]
 
 /-- The one piece that has all of these bytes. -/
-def wholeAt (facts : List Row) (a : Area) (lo hi : Row) (mem : List Piece) : Option Piece :=
+def wholeAt (facts : Facts) (a : Area) (lo hi : Row) (mem : List Piece) : Option Piece :=
   match stretches facts a mem lo hi with
   | [t] => t.piece
   | _ => none
 
 /-- Every one of these bytes is known not to depend on values kept out of the trace. -/
-def quietAt (facts : List Row) (a : Area) (lo hi : Row) (mem : List Piece) : Bool :=
+def quietAt (facts : Facts) (a : Area) (lo hi : Row) (mem : List Piece) : Bool :=
   (stretches facts a mem lo hi).all fun t => t.piece.any (·.quiet)
 
 /-- Whether the places are numbers and `q` lies wholly under `p`: then nobody comes to `q` any more. -/
@@ -975,13 +897,13 @@ def Piece.hasWords (p : Piece) : Bool := p.says.any fun x => match x with | .wor
 def Piece.num? (p : Piece) : Option Row := p.says.findSome? fun x => match x with | .num r => some r | _ => none
 
 /-- It is seen at once that the piece has all `len` bytes from `st` on. -/
-def Piece.hasAll (facts : List Row) (p : Piece) (st : Row) (len : Nat) : Bool :=
-  (Lin.same st p.lo && Lin.isConst p.len == some (len : Int)) ||
+def Piece.hasAll (facts : Facts) (p : Piece) (st : Row) (len : Nat) : Bool :=
+  (st == p.lo && Lin.isConst p.len == some (len : Int)) ||
     (atOnce facts (Lin.sub st p.lo) && atOnce facts (Lin.sub p.hi (Lin.add st (Lin.const (len : Nat)))))
 
 /-- The values that the piece says: as such, and a list made thing by thing, where the piece has all of it: by the use of a definition that gives its bytes,
 where there is one (`all`: also without one). -/
-def Piece.values (facts : List Row) (p : Piece) (all : Bool := true) : List (SVal × Row) :=
+def Piece.values (facts : Facts) (p : Piece) (all : Bool := true) : List (SVal × Row) :=
   p.says.filterMap fun x => match x with
     | .value v st => some (v, st)
     | .made l by_ st =>
@@ -992,13 +914,13 @@ def Piece.values (facts : List Row) (p : Piece) (all : Bool := true) : List (SVa
     | _ => none
 
 /-- The one value of length `n` that `p` says from `lo` on. -/
-def Piece.wholeVal (ctx : Ctx) (facts : List Row) (p : Piece) (lo : Row) (n : Nat) (one : Bool) : Option SVal :=
-  let vs := (p.values facts one).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none
+def Piece.wholeVal (ctx : Ctx) (facts : Facts) (p : Piece) (lo : Row) (n : Nat) (one : Bool) : Option SVal :=
+  let vs := (p.values facts one).filterMap fun (v, st) => if st == lo && mutValLen ctx v == some n then some v else none
   let made (v : SVal) : Bool := match v with | .made .. => true | _ => false
   vs.find? (fun v => !made v) <|> (if one then vs.find? made else none)
 
 /-- Whether `p` is a single number of 1, 2, 4 or 8 bytes that lies inside `[lo, hi)`. -/
-def Piece.numIn (facts : List Row) (p : Piece) (lo hi : Row) : Option (Row × Nat) :=
+def Piece.numIn (facts : Facts) (p : Piece) (lo hi : Row) : Option (Row × Nat) :=
   match p.num?, Lin.isConst p.len with
   | some r, some k =>
     if (k == 1 || k == 2 || k == 4 || k == 8) && atOnce facts (Lin.sub p.lo lo) && atOnce facts (Lin.sub hi p.hi) then
@@ -1014,7 +936,7 @@ def valueAt (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bool) :
   | p :: older =>
     let hi := Lin.add lo (Lin.const (n : Int))
     if p.area != a || p.apart s.facts lo hi then valueAt ctx s a lo n one older
-    else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
+    else if p.lo == lo && Lin.isConst p.len == some (n : Int) then
       (p.wholeVal ctx s.facts lo n one).map (·, p.quiet)
     else if Lin.isConst p.len == some 1 && atOnce s.facts (Lin.sub p.lo lo) && atOnce s.facts (Lin.sub hi p.hi) then
       match p.num?, valueAt ctx s a lo n one older with
@@ -1028,7 +950,7 @@ def baseAt (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bool) : 
   | p :: older =>
     let hi := Lin.add lo (Lin.const (n : Int))
     if p.area != a || p.apart s.facts lo hi then baseAt ctx s a lo n one older
-    else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
+    else if p.lo == lo && Lin.isConst p.len == some (n : Int) then
       p.wholeVal ctx s.facts lo n one
     else if (p.numIn s.facts lo hi).isSome then baseAt ctx s a lo n one older
     else none
@@ -1040,7 +962,8 @@ def cellAt (s : Sym) (o : Int) : Option Row :=
     if Lin.isConst p.lo == some o && Lin.isConst p.len == some 8 then p.num? else none
   | none => none
 
-def Sym.put (s : Sym) (r : Nat) (v : Row) : Sym := { s with reg := fun k => if k = r then v else s.reg k }
+/-- (The new function is given the one before, and not the state: a table of words that a state before still held would be copied at each change of it.) -/
+def Sym.put (s : Sym) (r : Nat) (v : Row) : Sym := let before := s.reg; { s with reg := fun k => if k = r then v else before k }
 
 /-- How far the stack pointer is from where it was at entry. -/
 def Sym.sp (s : Sym) : Option Int := Lin.isConst (Lin.sub (s.reg RSP) (Lin.var RSP))
@@ -1054,7 +977,7 @@ and what is so of them: x = m * q + r and 0 <= r < m. -/
 def Sym.divide (s : Sym) (x : Row) (m : Int) : Sym :=
   let d := Lin.sub x (Lin.add (Lin.scale m (Lin.var s.nvars)) (Lin.var (s.nvars + 1)))
   { s with nvars := s.nvars + 2,
-           facts := d :: Lin.scale (-1) d :: Lin.var (s.nvars + 1) :: Lin.sub (Lin.const (m - 1)) (Lin.var (s.nvars + 1)) :: s.facts,
+           facts := [d, Lin.scale (-1) d, Lin.var (s.nvars + 1), Lin.sub (Lin.const (m - 1)) (Lin.var (s.nvars + 1))] ++ s.facts,
            known := .div x m s.nvars :: s.known }
 
 /-- The least of some numbers. -/
@@ -1074,12 +997,12 @@ def least : List Int → Option Int
     | none => some a
 
 /-- The least number the facts held say at once that `x` is no more than: a fact is that number less `x`. -/
-def boundOf (facts : List Row) (x : Row) : Option Int :=
-  least (facts.filterMap fun f => if Lin.negCoeff f.coeff x.coeff then some (f.constant + x.constant) else none)
+def boundOf (facts : Facts) (x : Row) : Option Int :=
+  (facts.least[x.coeff.map (- ·)]?).map (·.constant + x.constant)
 
 /-- Where a number is seen at once to be no more than some number, its quotient `q` by a number above zero
 is no more than that number's quotient. -/
-def quotientBound (facts : List Row) (x : Row) (m : Int) (q : Nat) : List Row :=
+def quotientBound (facts : Facts) (x : Row) (m : Int) (q : Nat) : List Row :=
   match boundOf facts x with
   | some c => [Lin.sub (Lin.const (c / m)) (Lin.var q)]
   | none => []
@@ -1111,7 +1034,7 @@ def splitTagWidth (name : String) : Option Nat :=
   else none
 
 /-- Look up a memoized span `(v, src, o', w)` matching `(src, w)` with exact or `plain`-equal offset. -/
-def lookupSpan (facts : List Row) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Option Nat :=
+def lookupSpan (facts : Facts) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Option Nat :=
   let find (at_ : Row → Bool) := (spans.find? fun (_, src', o', w') => w' == w && at_ o' && src' == src).map Prod.fst
   -- (the very same place first: no fact is asked for that; and two places that are numbers are no one place else)
   let known := (Lin.isConst o).isSome
@@ -1145,7 +1068,7 @@ def Sym.span (s : Sym) (src : SVal) (o : Row) (w : Nat) : Nat × Sym :=
     (v, { s with
       nvars := v + 1
       spans := (v, src, o, w) :: s.spans
-      facts := Lin.var v :: Lin.sub (Lin.const (spanPow256 w - 1)) (Lin.var v) :: s.facts })
+      facts := [Lin.var v, Lin.sub (Lin.const (spanPow256 w - 1)) (Lin.var v)] ++ s.facts })
 
 /-- The `n` spans of width `w` that follow one another from `o` on, as one number, the lowest first. -/
 def Sym.spanSum (src : SVal) (w : Nat) : Nat → Sym → Row → Row × Sym
@@ -1171,8 +1094,8 @@ def Sym.loaded (s : Sym) (x : Row) : Option (SVal × Row × Nat) :=
   if x.constant == 0 then (varIdx x.coeff 0).bind fun v => findSpanVar v s.spans else none
 
 /-- Two rows are plainly equal in `facts` (syntactically identical, or both `a - b ≥ 0` and `b - a ≥ 0` plain). -/
-def plainEq (facts : List Row) (a b : Row) : Bool :=
-  Lin.same a b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
+def plainEq (facts : Facts) (a b : Row) : Bool :=
+  a == b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
 
 /-- A sum of `n` numbers that the facts plainly say is a word that was read, by `n` parts as wide as one another, is that word: `b[o] + 256 * b[o + 1]`
 is `b.u16(o)`. -/
@@ -1189,7 +1112,7 @@ def divided (s : Sym) (x : Row) (m : Int) : Option Nat :=
   let known (same : Row → Bool) := leastNat <| s.known.filterMap fun
     | .div x' m' q => if m' == m && same x' then some q else none
     | _ => none
-  known (Lin.same · x) <|> known fun x' => ((s.loaded x).isSome || (s.loaded x').isSome) && plainEq s.facts x' x
+  known (· == x) <|> known fun x' => ((s.loaded x).isSome || (s.loaded x').isSome) && plainEq s.facts x' x
 
 /-- A field of a loaded word is a narrower read of the same bytes. Of a word `x` that was read whole and is cut inside at `m = 256^k`,
 the quotient and the remainder by `m` are the reads of its bytes from `k` on and before `k`: as wide as the cut allows, or byte by byte
@@ -1203,7 +1126,7 @@ def Sym.cut (s : Sym) (x : Row) (m : Int) : Option (Row × Row × Sym) :=
       let (lo, s) := Sym.spanSum src w' (k / w') s o
       let (hi, s) := Sym.spanSum src w' ((w - k) / w') s (Lin.add o (Lin.const (k : Int)))
       let same := Lin.sub x (Lin.add lo (Lin.scale m hi))
-      (hi, lo, if among s.facts same then s else { s with facts := same :: Lin.scale (-1) same :: s.facts })
+      (hi, lo, if plain s.facts same && plain s.facts (Lin.scale (-1) same) then s else { s with facts := [same, Lin.scale (-1) same] ++ s.facts })
 
 /-- A loaded word byte by byte; any other number as it is. -/
 def Sym.bytes (s : Sym) (x : Row) : Row × Sym :=
@@ -1221,7 +1144,7 @@ def symDivide (s : Sym) (x : Row) (m : Int) : Row × Row × Sym :=
   | some (q, r, s), _ => (Lin.add q0 q, r, s)
   | none, some q => (Lin.var q, Lin.var (q + 1), s)
   | none, none => (Lin.var s.nvars, Lin.var (s.nvars + 1),
-      { s.divide x m with facts := quotientBound s.facts x m s.nvars ++ Lin.var s.nvars :: (s.divide x m).facts })
+      { s.divide x m with facts := quotientBound s.facts x m s.nvars ++ ([Lin.var s.nvars] ++ (s.divide x m).facts) })
 
 /-- Is unknown `v` covered by a `Known.word32 lo hi` range? -/
 def inWord32 (v : Nat) : List Known → Bool
@@ -1240,14 +1163,8 @@ def knownNonneg (s : Sym) (r : Row) : Bool := isWord32 s r || plain s.facts r
 def isWord32Row (s : Sym) (r : Row) : Bool :=
   isWord32 s r || (plain s.facts r && plain s.facts (Lin.sub (Lin.const (W32i - 1)) r))
 
-/-- `0 ≤ r < lim` follows immediately from single-variable bounds in `s.facts`. -/
-def knownBelow (s : Sym) (r : Row) (lim : Int) : Bool :=
-  if rowNeedsInterval r.coeff false then
-    let bs := collectBounds s.facts r.coeff
-    (upperSum bs).any (r.constant + · < lim) &&
-    ((lowerSum bs).any (0 ≤ r.constant + ·) || plain s.facts r || plain s.facts (tightenRow r))
-  else
-    plain s.facts r && plain s.facts (Lin.sub (Lin.const (lim - 1)) r)
+/-- It is seen at once that `r` is no less than zero and below `lim`. -/
+def knownBelow (s : Sym) (r : Row) (lim : Int) : Bool := atOnce s.facts r && rowBoundedBy s.facts r (lim - 1)
 
 /-- The quotient and the remainder of any number by a number above zero: the unknowns the facts held
 already say they are, where they say it; else two new unknowns. Of a number seen at once to be no less than
@@ -1303,7 +1220,7 @@ def spanParts (ctx : Ctx) (s : Sym) (src : SVal) (o : Row) (w' : Nat) : Nat → 
     pure (Lin.add (Lin.var v) (Lin.scale (spanPow256 w') hi), s2)
 
 /-- May another read of `src` share some of the `w` bytes at `o`, and not be a read of all of the same? -/
-def hasSplitCandidate (facts : List Row) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Bool :=
+def hasSplitCandidate (facts : Facts) (src : SVal) (o : Row) (w : Nat) (spans : List (Nat × SVal × Row × Nat)) : Bool :=
   spans.any fun (_, src2, o2, w2) =>
     src2 == src && (w2 != w || (Lin.isConst (Lin.sub o o2)).any (· != 0)) &&
     !plain facts (Lin.sub o2 (Lin.add o (Lin.const (w : Int)))) &&
@@ -1316,7 +1233,7 @@ def applySpanSplit (ctx : Ctx) (s : Sym) (src : SVal) (v w' : Nat) : V Sym :=
   | some (src', o, w) =>
     if src' == src && w' < w && w % w' == 0 then do
       let (sum, s) ← spanParts ctx s src o w' (w / w')
-      pure { s with facts := Lin.sub (Lin.var v) sum :: Lin.sub sum (Lin.var v) :: s.facts }
+      pure { s with facts := [Lin.sub (Lin.var v) sum, Lin.sub sum (Lin.var v)] ++ s.facts }
     else refuse "a span-split step names an unknown that cannot be partitioned here"
 
 /-- So many of those as the proof says here, one after another (`t split1 v`, `t split2 v`, `t split4 v`), up to `t nosplit 0`, or to one that names
@@ -1447,7 +1364,7 @@ inductive EV where
   | equal (a b : Row)
   | below (a b : Row)
 
-def inRange (facts : List Row) (r : Row) : V Unit := do
+def inRange (facts : Facts) (r : Row) : V Unit := do
   entail facts r
   entail facts (Lin.sub (Lin.const top) r)
 
@@ -1789,7 +1706,7 @@ def regBoundFacts (ctx : Ctx) (r : Nat) (o v : Row) (size : Nat) : List Row :=
 
 /-- Fast non-negative upper bound on `dot cs (fun k => ρ (i + k))` when every non-zero coefficient is
 positive and each variable is seen at once from `facts` or `Known.word32` to lie in `[0, u]`. -/
-def rowUpperAux (facts : List Row) (known : List Known) : List Int → Nat → Option Int
+def rowUpperAux (facts : Facts) (known : List Known) : List Int → Nat → Option Int
   | [], _ => some 0
   | c :: cs, i =>
     if c == 0 then rowUpperAux facts known cs (i + 1)
@@ -1808,25 +1725,17 @@ def rowUpperAux (facts : List Row) (known : List Known) : List Int → Nat → O
 
 /-- Fast proof that `0 ≤ ev ρ r ≤ u` directly from variable bounds in `facts` or `known` (e.g. packed bytes
 `b0 + 256*b1 + ...` from a multi-byte load or shift-add, or `Known.word32` words). -/
-def rowUpper (facts : List Row) (known : List Known) (r : Row) : Option Int :=
+def rowUpper (facts : Facts) (known : List Known) (r : Row) : Option Int :=
   if r.constant < 0 then none
   else (rowUpperAux facts known r.coeff 0).map (r.constant + ·)
 
 /-- Exact Euclidean split `x = m * q + r` with `0 ≤ r < m` proved immediately from `facts`/`known` without
 introducing division variables (extracts individual bytes/words from multi-byte loads and shift-adds). -/
-def symSplit (facts : List Row) (known : List Known) (x : Row) (m : Int) : Option (Row × Row) :=
+def symSplit (facts : Facts) (known : List Known) (x : Row) (m : Int) : Option (Row × Row) :=
   let (q, r) := Lin.splitMod x m
   match rowUpper facts known r with
   | some u => if u < m then some (q, r) else none
   | none => none
-
-/-- True when `ev ρ r ≤ hi` follows immediately from a single `plain` fact or from `rowUpperBound`. -/
-def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
-  plain facts (Lin.sub (Lin.const hi) r) ||
-  (rowNeedsInterval r.coeff false &&
-    match rowUpperBound facts r with
-    | some u => decide (u ≤ hi)
-    | none => false)
 
 /-- A remainder by 2^64 is a wrap, and what all of `x` has in common with 2^64 is taken out of it, `(g * b) % (g * n) = g * (b % n)`: so what a
 contract says as `u64(b << 13)` or `b *% 8192` and what the machine shifts are one number. (`g`, `b`, `n`; by any other `m` nothing is taken out.) -/
@@ -1885,12 +1794,12 @@ def partOfWords (s : Sym) (ids : List Nat) (k size : Nat) : Option (Row × Sym) 
     else none
 
 /-- Each number of times is no less than zero, and so is each unknown there is any of. -/
-def partsNonnegAux (facts : List Row) (known : List Known) : List Int → Nat → Bool
+def partsNonnegAux (facts : Facts) (known : List Known) : List Int → Nat → Bool
   | [], _ => true
   | c :: cs, i => (c == 0 || (decide (0 ≤ c) && (inWord32 i known || plain facts (Lin.var i)))) && partsNonnegAux facts known cs (i + 1)
 
 /-- A sum of parts none of which is below zero, as a number made of bytes is. -/
-def partsNonneg (facts : List Row) (known : List Known) (r : Row) : Bool :=
+def partsNonneg (facts : Facts) (known : List Known) (r : Row) : Bool :=
   decide (0 ≤ r.constant) && partsNonnegAux facts known r.coeff 0
 
 /-- A row seen to be a word: at once, or by its parts, as a number made of four bytes is. -/
@@ -1975,24 +1884,21 @@ def knownBin (op : KnownBinOp) (x y : Row) : List Known → Option Nat
   | _ :: more => knownBin op x y more
 
 /-- The unknown the state knows as `op(x, y)` (in either order, modulo plain equalities in `facts`). -/
-def knownBinEq (op : KnownBinOp) (facts : List Row) (x y : Row) : List Known → Option Nat
+def knownBinEq (op : KnownBinOp) (facts : Facts) (x y : Row) : List Known → Option Nat
   | [] => none
   | .bin op' v x' y' :: more =>
     if op' == op && ((plainEq facts x' x && plainEq facts y' y) || (plainEq facts x' y && plainEq facts y' x)) then some v
     else knownBinEq op facts x y more
   | _ :: more => knownBinEq op facts x y more
 
-/-- The tightest upper bound available to `rowBoundedBy`, read once rather than once per width. -/
-def bitCeiling (facts : List Row) (r : Row) : Option Int :=
+/-- The least number that `r` is seen at once to be no more than. -/
+def bitCeiling (facts : Facts) (r : Row) : Option Int :=
   match Lin.isConst r with
   | some c => some c
-  | none =>
-    let direct := boundOf facts r
-    if rowNeedsInterval r.coeff false then least (direct.toList ++ (rowUpperBound facts r).toList)
-    else direct
+  | none => least ((boundOf facts r).toList ++ (rowUpperBound facts r).toList)
 
 /-- The least positive width covering both operands. `ranged` already gives 64 bits. -/
-def commonWidth (facts : List Row) (x y : Row) : Option Nat :=
+def commonWidth (facts : Facts) (x y : Row) : Option Nat :=
   match bitCeiling facts x, bitCeiling facts y with
   | some a, some b =>
     let k := (max a b).toNat.log2 + 1
@@ -2000,17 +1906,17 @@ def commonWidth (facts : List Row) (x y : Row) : Option Nat :=
   | _, _ => none
 
 /-- AND, OR and XOR set no bit above those of their operands. -/
-def bitWidthBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
+def bitWidthBound (facts : Facts) (x y : Row) (v : Nat) : List Row :=
   match commonWidth facts x y with
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
   | none => []
 
 /-- True when `0 ≤ x ≤ 1` is plainly in `facts`. -/
-def isBit (facts : List Row) (x : Row) : Bool :=
+def isBit (facts : Facts) (x : Row) : Bool :=
   plain facts x && plain facts (Lin.sub (Lin.const 1) x)
 
 /-- Constant folding helper for `symXorKnown`. -/
-def xorConstFold (facts : List Row) (x y : Row) : Option Row :=
+def xorConstFold (facts : Facts) (x y : Row) : Option Row :=
   match constOf facts x, constOf facts y with
   | some cx, some cy =>
     if 0 ≤ cx ∧ 0 ≤ cy then some (Lin.const (((cx.toNat ^^^ cy.toNat) % M64 : Nat) : Int)) else none
@@ -2039,11 +1945,10 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
             facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
               Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
-/-- The product of two numbers is no greater than this, where it is known of each that it is below some number less than 2^64. (One unknown is
-looked at before a sum, which takes longer.) -/
-def productCeiling (facts : List Row) (x y : Row) : Option Int :=
+/-- The product of two numbers is no greater than this, where it is known of each that it is below some number less than 2^64. -/
+def productCeiling (facts : Facts) (x y : Row) : Option Int :=
   let small (r : Row) : Option Int := (bitCeiling facts r).filter (decide <| · < top)
-  if rowNeedsInterval x.coeff false then (small y).bind fun b => (small x).map (· * b) else (small x).bind fun a => (small y).map (a * ·)
+  (small x).bind fun a => (small y).map (a * ·)
 
 /-- A known multiplier scales a row. Take its low 64 bits, just as for
 addition. Only a product of two variables needs a separate term. -/
@@ -2117,7 +2022,7 @@ def symOrKnown (s : Sym) (x y : Row) : V (EV × Sym) :=
 while `x` is a multiple of `2^j`, so `x | y = x + y` holds identically without overflow.
 When `u = 0` (`y` is provably `0`), require `x` to have a non-constant shifted term (`!x.coeff.isEmpty`)
 so bitwise OR of a zero-bounded variable with a small flag constant (like `flags | 2`) stays in `Known.or`. -/
-def disjointOr (facts : List Row) (known : List Known) (x y : Row) : Option Nat :=
+def disjointOr (facts : Facts) (known : List Known) (x y : Row) : Option Nat :=
   match rowUpper facts known y with
   | none => none
   | some u =>
@@ -2219,7 +2124,7 @@ def unionFacts (s : Sym) (x v : Row) (m : Int) : Sym :=
     let d := (2 : Int) ^ (m.toNat.log2 + 1)
     let (ra,s) := lowCeiling s a d
     let (rb,s) := lowCeiling s b d
-    { s with facts := Lin.sub (Lin.add ra rb) v :: s.facts }
+    { s with facts := [Lin.sub (Lin.add ra rb) v] ++ s.facts }
 
 def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) := do
   let (v, t) ← extractField oc s x m
@@ -2255,7 +2160,7 @@ arithmetic proofs the exact difference from the sum. -/
 def maskOverlap (w : Int) (s : Sym) (r x : Row) (m : Int) : V (EV × Sym) := do
   let (both, t) ← symAndFields none s x (m.toNat % M64)
   let diff := Lin.sub (Lin.add r (Lin.scale w both)) (Lin.add x (Lin.const m))
-  pure (.lin r, { t with facts := diff :: Lin.scale (-1) diff :: t.facts })
+  pure (.lin r, { t with facts := [diff, Lin.scale (-1) diff] ++ t.facts })
 
 def withOverlap (w : Int) (before : Nat) (x y : Row) (v : EV) (t : Sym) : V (EV × Sym) :=
   if t.nvars = before then pure (v, t)
@@ -2286,7 +2191,7 @@ def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) :=
   if isBit s.facts x && isBit s.facts y then
     let (rv, s') := symAndBitKnown s x y
     pure (.lin rv, s')
-  else if Lin.same x y then
+  else if x == y then
     pure (.lin x, s)
   else
     match knownBin .and x y s.known with
@@ -2312,7 +2217,7 @@ def symAndWord (oc : Option Contract) (s : Sym) (x y : Row) (m : Int) : V (EV ×
     let (pieces, s) ← symAndConst oc s x m
     let (word, s) ← symAndVar s x y
     match pieces, word with
-    | .lin a, .lin v => pure (.lin v, { s with facts := Lin.sub v a :: Lin.sub a v :: s.facts })
+    | .lin a, .lin v => pure (.lin v, { s with facts := [Lin.sub v a, Lin.sub a v] ++ s.facts })
     | _, _ => refuse "a flag's value where a number is expected"
 
 def symAnd (oc : Option Contract) (s : Sym) (x y : Row) : V (EV × Sym) :=
@@ -2431,8 +2336,8 @@ def symRor64 (s : Sym) (x : Row) (k : Nat) : Row × Sym :=
     let d := symDivide s x (2 ^ k)
     let out := Lin.add d.1 (Lin.scale (2 ^ (64 - k)) d.2.1)
     let hi := Lin.sub (Lin.const top) out
-    let fs := if plain d.2.2.facts out then d.2.2.facts else out :: d.2.2.facts
-    let fs := if plain fs hi then fs else hi :: fs
+    let fs := if plain d.2.2.facts out then d.2.2.facts else [out] ++ d.2.2.facts
+    let fs := if plain fs hi then fs else [hi] ++ fs
     (out, { d.2.2 with facts := fs })
 
 /-- Shared constant-count check for 64-bit right rotation (`0 ≤ k ≤ lim`). -/
@@ -2483,7 +2388,7 @@ inductive SRes where
 
 /-- When comparing a symbolic 0/1 row `r` (`0 ≤ r ≤ 1` plainly, `constOf = none`) against `0` or `1` with
 `==` or `!=`, return the 0/1 row representing the comparison's truth value (`r` or `1 - r`). -/
-def bitCmp (facts : List Row) (op : String) (x y : Row) : Option Row :=
+def bitCmp (facts : Facts) (op : String) (x y : Row) : Option Row :=
   let check (r : Row) (k : Int) : Option Row :=
     if constOf facts r == none && isBit facts r then
       if (op == "==" && k == 1) || (op == "!=" && k == 0) then some r
@@ -2502,7 +2407,7 @@ def hasNeq (facts : List SFact) (a b : Row) : Bool :=
   let d := primNeqRow (Lin.sub a b)
   let d' := primNeqRow (Lin.sub b a)
   facts.any fun
-    | .neq r => Lin.same r d || Lin.same r d'
+    | .neq r => r == d || r == d'
     | .definedNat _ _ => false
     | _ => false
 
@@ -2640,7 +2545,7 @@ def heldValues : List SFact → List (SCall × Row)
   | .number _ :: more => heldValues more
 
 /-- Check that a slice `(k2, o, l)` covers the whole region `k1` (`k1 == k2`, `o = 0`, `l = regionLength`). -/
-def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V Unit :=
+def sameRegionSlice (ctx : Ctx) (facts : Facts) (k1 k2 : Nat) (o l : Row) : V Unit :=
   if k1 == k2 then
     match ctx.contract.regions[k1]? with
     | some (_, lenR) => do
@@ -2653,7 +2558,7 @@ def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V
 
 mutual
 /-- Pure `plain`-fact check that two `SVal`s denote the same mathematical value. -/
-def mutArgPlainEq (facts : List Row) : SVal → SVal → Bool
+def mutArgPlainEq (facts : Facts) : SVal → SVal → Bool
   | .lin r1, .lin r2 => plainEq facts r1 r2
   | .slice k1 o1 l1, .slice k2 o2 l2 =>
     k1 == k2 && plainEq facts o1 o2 && plainEq facts l1 l2
@@ -2664,7 +2569,7 @@ def mutArgPlainEq (facts : List Row) : SVal → SVal → Bool
   | .items l1, .items l2 => mutArgsPlainEq facts l1 l2
   | a, b => a == b
 
-def mutArgsPlainEq (facts : List Row) : List SVal → List SVal → Bool
+def mutArgsPlainEq (facts : Facts) : List SVal → List SVal → Bool
   | [], [] => true
   | a :: ra, b :: rb => mutArgPlainEq facts a b && mutArgsPlainEq facts ra rb
   | _, _ => false
@@ -2672,7 +2577,7 @@ end
 
 mutual
 /-- Search a witnessed `SVal` tree for any `.mutCall n' f' vs'` matching `f` and `args` under `plain` facts. -/
-def findAnyMutCallIn (facts : List Row) (f : String) (args : List SVal) : SVal → Option SVal
+def findAnyMutCallIn (facts : Facts) (f : String) (args : List SVal) : SVal → Option SVal
   | .mutCall n' f' vs' =>
     if f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
     else findAnyMutCallInList facts f args vs'
@@ -2680,7 +2585,7 @@ def findAnyMutCallIn (facts : List Row) (f : String) (args : List SVal) : SVal �
   | .put base _ _ => findAnyMutCallIn facts f args base
   | _ => none
 
-def findAnyMutCallInList (facts : List Row) (f : String) (args : List SVal) : List SVal → Option SVal
+def findAnyMutCallInList (facts : Facts) (f : String) (args : List SVal) : List SVal → Option SVal
   | [] => none
   | v :: more =>
     match findAnyMutCallIn facts f args v with
@@ -2689,7 +2594,7 @@ def findAnyMutCallInList (facts : List Row) (f : String) (args : List SVal) : Li
 end
 
 /-- Search `s.spec` call arguments for an already-witnessed `.mutCall` matching `f(args)`. -/
-def findMutCallInSpec (facts : List Row) (f : String) (args : List SVal) : List SFact → Option SVal
+def findMutCallInSpec (facts : Facts) (f : String) (args : List SVal) : List SFact → Option SVal
   | [] => none
   | .value c _ :: more =>
     match findAnyMutCallInList facts f args c.args with
@@ -2725,7 +2630,7 @@ def findWitnessedMutCall (s : Sym) (f : String) (args : List SVal) : Option SVal
 
 /-- The things two uses of a definition are used with are the same: the same run of bytes, the same truth,
 or numbers shown equal. -/
-def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
+def sameArgs (ctx : Ctx) (facts : Facts) : List SVal → List SVal → V Unit
   | [], [] => pure ()
   | .lin a :: as, .lin b :: bs => do
     entailAs "same" facts (Lin.sub a b)
@@ -2987,7 +2892,7 @@ def thing (deeper : Deeper) (s : Sym) (l : Each) (q : Row) : V (SRes × Sym) := 
   let last := Lin.sub (Lin.const ((l.n : Int) - 1)) q
   entail s.facts q
   entail s.facts last
-  let s := if (Lin.isConst q).isSome then s else { s with facts := q :: last :: s.facts }
+  let s := if (Lin.isConst q).isSome then s else { s with facts := [q, last] ++ s.facts }
   match ← deeper.text ((l.x, .lin q) :: l.env) s l.b with
   | (.tail c _, s) => pure (.tail c (some (256 ^ l.eb)), s)
   | (.val v, s) => pure (.val v, s)
@@ -3033,7 +2938,7 @@ worked out in a state of its own.) -/
 def everyThing (ctx : Ctx) (deeper : Deeper) (s : Sym) (l : Each) : V Unit := do
   let x := Lin.var s.nvars
   let last := Lin.sub (Lin.const ((l.n : Int) - 1)) x
-  let (v, s) ← deeper.text ((l.x, .lin x) :: l.env) { s with nvars := s.nvars + 1, facts := x :: last :: s.facts } l.b
+  let (v, s) ← deeper.text ((l.x, .lin x) :: l.env) { s with nvars := s.nvars + 1, facts := [x, last] ++ s.facts } l.b
   let (v, s) ← numberVWith ctx deeper false s v
   fits s v l.eb
 
@@ -3150,9 +3055,9 @@ def readByte (ctx : Ctx) (deeper : Deeper) (s : Sym) : SVal → Row → V (Row �
     else if plain s.facts (Lin.sub p (Lin.add o (Lin.const 1))) || plain s.facts (Lin.sub o (Lin.add p (Lin.const 1))) then readByte ctx deeper s base o
     else do
       match ← compare s.facts o p with
-      | .eq => pure (v, { s with facts := Lin.sub p o :: Lin.sub o p :: s.facts })
-      | .lt => readByte ctx deeper { s with facts := Lin.sub p (Lin.add o (Lin.const 1)) :: s.facts } base o
-      | .gt => readByte ctx deeper { s with facts := Lin.sub o (Lin.add p (Lin.const 1)) :: s.facts } base o
+      | .eq => pure (v, { s with facts := [Lin.sub p o, Lin.sub o p] ++ s.facts })
+      | .lt => readByte ctx deeper { s with facts := [Lin.sub p (Lin.add o (Lin.const 1))] ++ s.facts } base o
+      | .gt => readByte ctx deeper { s with facts := [Lin.sub o (Lin.add p (Lin.const 1))] ++ s.facts } base o
   | v, o => (readAtOnce ctx deeper s v o 1).getD (refuse "a byte of what is no run of bytes")
 
 /-- `size` bytes of an array from `o` on, one by one, as a number, the lowest first. -/
@@ -3655,7 +3560,7 @@ def Sym.wasRead (s : Sym) (p : Piece) (o : Row) (size : Nat) (r : Row) : Sym :=
 def Piece.read (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) := do
   let (r, s) ← p.number ctx s o size
   let s := s.wasRead p o size r
-  let below := match Lin.isConst o with
+  let below : List Row := match Lin.isConst o with
     | some c => p.bounds.filterMap fun (c', n, bd) => if c' == c && n == size then some (Lin.sub (Lin.const ((bd : Int) - 1)) r) else none
     | none => []
   pure (r, { s with facts := below ++ s.facts })
@@ -3693,7 +3598,7 @@ def loadIn (ctx : Ctx) (a : Area) : Nat → Sym → Row → Nat → V (Row × Sy
         else do
           entail s.facts (Lin.sub o p.lo)
           entail s.facts (Lin.sub p.hi top)
-          loadIn ctx a fuel { s with facts := Lin.sub o p.lo :: Lin.sub p.hi top :: s.facts } o size
+          loadIn ctx a fuel { s with facts := [Lin.sub o p.lo, Lin.sub p.hi top] ++ s.facts } o size
 
 /-- Each step reads a byte, or settles which of these bytes one piece has. -/
 def loadAt (ctx : Ctx) (a : Area) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) := loadIn ctx a (size + s.mem.length + 1) s o size
@@ -3725,7 +3630,7 @@ def inArea (ctx : Ctx) (s : Sym) (a : Area) (o : Row) (size : Nat) : V Sym :=
     let b := Lin.sub (Lin.const (hi - (size : Int))) o
     entail s.facts a
     entail s.facts b
-    pure (if (Lin.isConst o).isSome then s else { s with facts := a :: b :: s.facts })
+    pure (if (Lin.isConst o).isSome then s else { s with facts := [a, b] ++ s.facts })
 
 def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match locate ctx addr with
@@ -4365,7 +4270,7 @@ def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
       else if name == "dead" then do
         match ← pop with
         | some (.proof starts steps) =>
-          if Arithmetic.refutes (rows ++ s.facts) starts steps then pure none
+          if Arithmetic.refutes (rows ++ starts.filter (plain s.facts)) starts steps then pure none
           else refuse "a proof of arithmetic does not show that no input goes this way"
         | _ => refuse "a proof of arithmetic is expected"
       else refuse "live or dead is expected"
@@ -4404,7 +4309,7 @@ def carry (ctx : Ctx) (s : Sym) (goal : SFact) (k : Nat) : V Unit :=
   | _, _ => refuse "no such value is held, or the fact is not of a value"
 
 /-- Quick filter: can two numbers possibly be shown equal? -/
-def rowCouldMatch (linFacts : List Row) (a b : Row) : Bool :=
+def rowCouldMatch (linFacts : Facts) (a b : Row) : Bool :=
   let d := Lin.sub a b
   match Lin.isConst d with
   | some k => k == 0
@@ -4413,7 +4318,7 @@ def rowCouldMatch (linFacts : List Row) (a b : Row) : Bool :=
 mutual
 /-- Quick syntactic/linear filter: can two symbolic arguments possibly be shown equal by `sameUse`?
 (Prover advice only: never affects verifier soundness.) -/
-def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
+def svalCouldMatch (linFacts : Facts) : SVal → SVal → Bool
   | .lin a, .lin b => rowCouldMatch linFacts a b
   | .slice k1 _ _, .slice k2 _ _ => k1 == k2
   | .region k1, .slice k2 _ _ => k1 == k2
@@ -4425,7 +4330,7 @@ def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
       svalCouldMatch linFacts b1 b2 && rowCouldMatch linFacts o1 o2 && rowCouldMatch linFacts v1 v2
   | a, b => a == b
 
-def callArgsCouldMatch (linFacts : List Row) : List SVal → List SVal → Bool
+def callArgsCouldMatch (linFacts : Facts) : List SVal → List SVal → Bool
   | [], [] => true
   | a :: as, b :: bs => svalCouldMatch linFacts a b && callArgsCouldMatch linFacts as bs
   | _, _ => false
@@ -4433,7 +4338,7 @@ end
 
 /-- Pairs `(i, j)` of distinct calls of the same specification function whose arguments are not
 already ruled unequal and which are not yet equated in `facts` (prover advice only). -/
-def samePairs (linFacts : List Row) (facts : List SFact) (calls : List SCall) : String :=
+def samePairs (linFacts : Facts) (facts : List SFact) (calls : List SCall) : String :=
   let indexed := calls.zipIdx
   let ps := indexed.foldl (fun acc (ci, i) =>
     let cands := indexed.filter fun (cj, j) =>
@@ -4545,9 +4450,9 @@ def establishCore (promised : Bool) (fuel : Nat) (ctx : Ctx) (env : List (String
             | some (.know r) =>
               if r.coeff.length ≤ s.nvars then
                 let items2 := { items1 with next := items1.next + 1 }
-                match establishCore promised fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) items2 with
+                match establishCore promised fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b) items2 with
                 | .ok (_, items3) =>
-                  match establishCore promised fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) items3 with
+                  match establishCore promised fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b) items3 with
                   | .ok (_, items4) => .ok (s, items4)
                   | .error msg => .error msg
                 | .error msg => .error msg
@@ -4838,7 +4743,7 @@ def sameElement (ctx : Ctx) (l m : Each) (idx : Row) (s : Sym) : V (List Owed) :
     let bound : Nat := 256 ^ m.eb
     pure [.fact (some { s with
         nvars := s.nvars + 1,
-        facts := v :: Lin.sub (Lin.const ((bound : Int) - 1)) v :: s.facts,
+        facts := [v, Lin.sub (Lin.const ((bound : Int) - 1)) v] ++ s.facts,
         spec := .value c v :: .definedNat c (some bound) :: s.spec }) (.value d v)]
   | _, _ => refuse "an `ensures`: an element of a list is no number"
 
@@ -4848,7 +4753,7 @@ def saysEach : V Bool := fun items => match items.line items.next with
   | _ => .ok (false, items)
 
 /-- So many elements of `b` bytes, and so many bytes more: how much a row is, where the facts say how many bytes that are. -/
-def inElements (facts : List Row) (b : Nat) (o : Row) : Option (Row × Nat) :=
+def inElements (facts : Facts) (b : Nat) (o : Row) : Option (Row × Nat) :=
   let (q, r) := Lin.splitMod o b
   (constOf facts r).bind fun k => if 0 ≤ k ∧ k < b then some (q, k.toNat) else none
 
@@ -4858,7 +4763,7 @@ def Listed.before (m : Listed) (s : Sym) (t : Row) : Option (Row × Nat) :=
   let of_ (x : Row) := inElements s.facts m.list.eb (Lin.sub x (Lin.const m.o))
   match of_ t with
   | some at_ => some at_
-  | none => (((s.mem.filter (·.area == m.a)).flatMap fun p => [p.lo, p.hi]) ++ s.facts.map (Lin.sub t)).findSome? fun e =>
+  | none => (((s.mem.filter (·.area == m.a)).flatMap fun p => [p.lo, p.hi]) ++ s.facts.list.map (Lin.sub t)).findSome? fun e =>
       if constOf s.facts (Lin.sub t e) == some 0 then of_ e else none
 
 /-- What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or it was
@@ -4940,7 +4845,7 @@ def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × S
     | some (t, p) => do      -- (it is not seen which of these bytes the piece has: it is shown to have all of them)
       entail s.facts (Lin.sub t.lo p.lo)
       entail s.facts (Lin.sub p.hi t.hi)
-      pure ([.part lo hi], { s with facts := Lin.sub t.lo p.lo :: Lin.sub p.hi t.hi :: s.facts })
+      pure ([.part lo hi], { s with facts := [Lin.sub t.lo p.lo, Lin.sub p.hi t.hi] ++ s.facts })
     | none => do pure ((← mapV (m.stretch ctx s) parts).flatten, s)
 
 /-- All of these are shown, and what each leaves to be shown before the next. -/
@@ -4958,7 +4863,7 @@ def peelPuts : SVal → SVal × List (Row × Row)
     (b, (o, v) :: rest)
   | v => (v, [])
 
-def mutArgPlainNeq (facts : List Row) : SVal → SVal → Bool
+def mutArgPlainNeq (facts : Facts) : SVal → SVal → Bool
   | .lin r1, .lin r2 =>
     plain facts (Lin.sub r1 (Lin.add r2 (Lin.const 1))) ||
     plain facts (Lin.sub r2 (Lin.add r1 (Lin.const 1)))
@@ -4967,13 +4872,13 @@ def mutArgPlainNeq (facts : List Row) : SVal → SVal → Bool
   | .inRun w1, .inRun w2 => w1 != w2
   | _, _ => false
 
-def mutArgsPlainNeq (facts : List Row) : List SVal → List SVal → Bool
+def mutArgsPlainNeq (facts : Facts) : List SVal → List SVal → Bool
   | a :: ra, b :: rb => mutArgPlainNeq facts a b || mutArgsPlainNeq facts ra rb
   | _, _ => false
 
 mutual
 /-- Prove two `SVal` call arguments denote the same mathematical value using `entail`. -/
-def mutArgEq (facts : List Row) : SVal → SVal → V Unit
+def mutArgEq (facts : Facts) : SVal → SVal → V Unit
   | .lin r1, .lin r2 => do
     entail facts (Lin.sub r1 r2)
     entail facts (Lin.sub r2 r1)
@@ -4996,7 +4901,7 @@ def mutArgEq (facts : List Row) : SVal → SVal → V Unit
   | a, b =>
     if a == b then pure () else refuse "mutable byte-list call arguments differ"
 
-def mutArgsEq (facts : List Row) : List SVal → List SVal → V Unit
+def mutArgsEq (facts : Facts) : List SVal → List SVal → V Unit
   | [], [] => pure ()
   | a :: ra, b :: rb => do
     mutArgEq facts a b
@@ -5149,13 +5054,13 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
     | _ => pure (.inr (env, e), s)
 
 /-- Fast linear check when actual and spec `.put` histories have the same length and matching offsets newest-first. -/
-def mutLinearMatch (facts : List Row) : List (Row × Row) → List (Row × Row) → Bool
+def mutLinearMatch (facts : Facts) : List (Row × Row) → List (Row × Row) → Bool
   | [], [] => true
   | (o1, _) :: r1, (o2, _) :: r2 =>
     plain facts (Lin.sub o1 o2) && plain facts (Lin.sub o2 o1) && mutLinearMatch facts r1 r2
   | _, _ => false
 
-def entailPutPairs (facts : List Row) : List (Row × Row) → List (Row × Row) → V Unit
+def entailPutPairs (facts : Facts) : List (Row × Row) → List (Row × Row) → V Unit
   | [], [] => pure ()
   | (_, v1) :: r1, (_, v2) :: r2 => do
     entail facts (Lin.sub v1 v2)
@@ -5200,7 +5105,7 @@ def valueAtBytes (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bo
   | p :: older =>
     let hi := Lin.add lo (Lin.const (n : Int))
     if p.area != a || p.apart s.facts lo hi then valueAtBytes ctx s a lo n one older
-    else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
+    else if p.lo == lo && Lin.isConst p.len == some (n : Int) then
       (p.wholeVal ctx s.facts lo n one).map (·, p.quiet, s)
     else match p.numIn s.facts lo hi, valueAtBytes ctx s a lo n one older with
       | some (r, k), some (base, q, s) =>
@@ -5317,7 +5222,7 @@ a multiple of `m`. -/
 def Lin.rest (x : Row) (m : Int) : Row := ⟨x.coeff, x.constant % m⟩
 
 /-- A row seen at once to lie from 0 to `m - 1`. -/
-def within (facts : List Row) (y : Row) (m : Int) : Bool := plain facts y && plain facts (Lin.sub (Lin.const (m - 1)) y)
+def within (facts : Facts) (y : Row) (m : Int) : Bool := plain facts y && plain facts (Lin.sub (Lin.const (m - 1)) y)
 
 /-- The remainder by a number above zero, where it is known without a new unknown (as `symLow` has it). -/
 def lowOf (s : Sym) (x : Row) (m : Int) : Option Row :=
@@ -5357,12 +5262,12 @@ def highOf (s : Sym) (r : Row) : Option Row :=
 
 /-- Seen at once, a fact being taken more than once: a number not below zero; or so many times a fact (no
 fewer than none) and such a number. -/
-def plainTimes (facts : List Row) (g : Row) : Bool :=
+def plainTimes (facts : Facts) (g : Row) : Bool :=
   plain facts g ||
     -- (the number's own last multiple is looked for once, and no fact is gone through where `|b| ≤ 1`)
     match g.coeff.getLast? with
     | none => false
-    | some b => decide (1 < b.natAbs) && facts.any fun f =>
+    | some b => decide (1 < b.natAbs) && facts.list.any fun f =>
       match f.coeff.getLast? with
       | some a =>
         a != 0 && b % a == 0 && decide (0 ≤ b / a) &&
@@ -5372,7 +5277,7 @@ def plainTimes (facts : List Row) (g : Row) : Bool :=
       | none => false
 
 /-- Two rows are one number: the same row, or each seen at once to be no less than the other. -/
-def sameRow (facts : List Row) (a b : Row) : Bool := Lin.same a b || (plainTimes facts (Lin.sub a b) && plainTimes facts (Lin.sub b a))
+def sameRow (facts : Facts) (a b : Row) : Bool := a == b || (plainTimes facts (Lin.sub a b) && plainTimes facts (Lin.sub b a))
 
 /-- Two numbers held as rows: their sum; their difference, where it is seen at once to be no less than zero;
 whether they are equal, where the facts say at once that they are, or that one is the greater; whether
@@ -5580,13 +5485,13 @@ def wbin (look : Tab) (s : Sym) (op : String) (va vb : WVal) : Option WVal :=
       else wnum s op (Lin.const m) r
     | some (.num x), some (.num y) =>
       if op == "|" then
-        if Lin.same x y && knownNonneg s x then some (.num x)
+        if x == y && knownNonneg s x then some (.num x)
         else (knownBin .or x y s.known).map fun v => .num (Lin.var v)
       else if op == "&" then
-        if Lin.same x y && knownNonneg s x then some (.num x)
+        if x == y && knownNonneg s x then some (.num x)
         else (knownBin .and x y s.known).map fun v => .num (Lin.var v)
       else if op == "^" then
-        if Lin.same x y && knownNonneg s x then some (.num (Lin.const 0))
+        if x == y && knownNonneg s x then some (.num (Lin.const 0))
         else (knownBinEq .xor s.facts x y s.known).map fun v => .num (Lin.var v)
       else wnum s op x y
     | _, _ => none
@@ -5720,7 +5625,7 @@ def flatWordKey (look : Tab) (s : Sym) (w : WordSum) : Key :=
     | some c => .num (Lin.const (c % W32i))
     | none => if isWord32Row s w'.row then .num w'.row else .word w'
   | [(i, 1)] =>
-    if Lin.same w'.row (Lin.const 0) then
+    if w'.row == Lin.const 0 then
       match s.tab.arr[i]? with
       | some (.atom r) => if isWord32Row s r then .num r else .word w'
       | _ => .word w'
@@ -6037,7 +5942,7 @@ def symKnow (advice : Sym → List Row) : Nat → Sym → V Sym
     | some g =>
       if g.coeff.length ≤ s.nvars then do
         entail s.facts g
-        symKnow advice fuel { s with facts := g :: s.facts }
+        symKnow advice fuel { s with facts := [g] ++ s.facts }
       else refuse "a row the proof gives speaks of an unknown that is not in use"
 
 /-- Is an array to be known by its words from here on, or is this to be shown by them? The proof says `t words` or `t value` at each such point. It is a choice
@@ -6148,8 +6053,8 @@ def symReturnSplit : Nat → Ctx → Sym → V Unit
       | some (.know r) =>
         if r.coeff.length ≤ s.nvars then
           let items2 := { items1 with next := items1.next + 1 }
-          match symReturnSplit fuel ctx { s with facts := r :: s.facts } items2 with
-          | .ok (_, items3) => symReturnSplit fuel ctx { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } items3
+          match symReturnSplit fuel ctx { s with facts := [r] ++ s.facts } items2 with
+          | .ok (_, items3) => symReturnSplit fuel ctx { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } items3
           | .error e => .error e
         else .error "split row references an unknown variable"
       | _ => .error "split expects a row (`k ...`)"
@@ -6297,7 +6202,7 @@ def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
 known not to be marked. (So that the state before need not be kept while the statement is gone through:
 its table of words is then changed where it is, not copied.) -/
 def Sym.light (s : Sym) : Sym :=
-  { reg := s.reg, zf := .unknown, cf := .unknown, facts := [], spans := [], spec := [], nvars := 0, q := s.q, mem := s.mem }
+  { reg := s.reg, zf := .unknown, cf := .unknown, facts := {}, spans := [], spec := [], nvars := 0, q := s.q, mem := s.mem }
 
 /-- Whether the value operand of a memory store statement is trace-clean in `s`. -/
 def storeValClean (bind : Bind) (s : Sym) : Stmt → Bool
@@ -6376,7 +6281,7 @@ def symCondFlag (s : Sym) (flag : String) : Flag :=
   if flag == "zf" then s.zf
   else if flag == "hi" then
     match s.zf, s.cf with
-    | .equal a b, .below a' b' => if Lin.same a a' && Lin.same b b' then .below b a else .unknown
+    | .equal a b, .below a' b' => if a == a' && b == b' then .below b a else .unknown
     | _, _ => .unknown
   else s.cf
 
@@ -6400,7 +6305,8 @@ def selectCond (cond : String) : Option (String × Bool) :=
   else none
 
 def setSelectReg (s : Sym) (d : Nat) (v : Row) (q : SMarks) : Sym :=
-  { s with reg := fun r => if r == d then v else s.reg r, q := q }
+  let before := s.reg
+  { s with reg := fun r => if r == d then v else before r, q := q }
 
 /-- All reachable successors of a conditional select `d := if cond then va else vb` (constant-time: no trace event). -/
 def selectWays (s : Sym) (want : Bool) (d : Nat) (va vb : Row) (q' : SMarks) (next : Nat) (f : Flag) : V (List (Sym × Next)) := do
@@ -6577,7 +6483,7 @@ def frameChunks (s : Sym) (cw : Int) (eb : Nat) : Nat → Nat → Option (List S
     | some p =>
       if Lin.isConst p.lo == some lo && Lin.isConst p.len == some (eb : Int) then
         p.num?.bind fun r =>
-          if eb == 8 || plainBelow s.facts r ((256 ^ eb : Nat) - 1) then
+          if eb == 8 || rowBoundedBy s.facts r ((256 ^ eb : Nat) - 1) then
             (frameChunks s cw eb k (off + eb)).map (.lin r :: ·)
           else none
       else none
@@ -6602,7 +6508,7 @@ def frameUniform (s : Sym) (cw : Int) (n : Nat) : Option SVal :=
 
 /-- First piece in `mem` overlapping `.frame` byte `pos`: `none` if not written,
 `some (some (o, w, r))` if covered by a `w`-byte `Piece.num r` (`w ∈ {1, 2, 4, 8}`), `some none` if blocked. -/
-def frameBytePiece (facts : List Row) (pos : Int) : List Piece → Option (Option (Int × Nat × Row))
+def frameBytePiece (facts : Facts) (pos : Int) : List Piece → Option (Option (Int × Nat × Row))
   | [] => none
   | p :: older =>
     let lo := Lin.const pos
@@ -6623,18 +6529,18 @@ def frameByteAt (s : Sym) (pos : Int) : Option (Row × Sym × Bool) :=
   | none =>
     let v := s.nvars
     let r := Lin.var v
-    some (r, { s with nvars := v + 1, facts := r :: Lin.sub (Lin.const 255) r :: s.facts }, false)
+    some (r, { s with nvars := v + 1, facts := [r, Lin.sub (Lin.const 255) r] ++ s.facts }, false)
   | some none => none
   | some (some (o, w, r)) =>
     let lane := (pos - o).toNat
     match Lin.isConst r with
     | some c => some (Lin.const ((c.toNat / 256 ^ lane) % 256), s, true)
     | none =>
-      if lane + 1 == w && (w == 8 || plainBelow s.facts r ((256 ^ w : Nat) - 1)) then
+      if lane + 1 == w && (w == 8 || rowBoundedBy s.facts r ((256 ^ w : Nat) - 1)) then
         let (q, s1) := symTopByte s r lane
         let hi := Lin.sub (Lin.const 255) q
-        let fs := if plain s1.facts q then s1.facts else q :: s1.facts
-        let fs := if plain fs hi then fs else hi :: fs
+        let fs := if plain s1.facts q then s1.facts else [q] ++ s1.facts
+        let fs := if plain fs hi then fs else [hi] ++ fs
         some (q, { s1 with facts := fs }, true)
       else
         let (b, s1) := symByteLane s r lane
@@ -6709,7 +6615,8 @@ registers a callee keeps are as before; every other register holds a number belo
 known; nothing is known of the flags; of the frame, only what lies above the stack pointer is kept (the
 called function's frame and its return address were below). -/
 def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
-  { reg := fun r => if c.scratch.contains r then Lin.var (s.nvars + r) else s.reg r,
+  let (before, unknowns) := (s.reg, s.nvars)
+  { reg := fun r => if c.scratch.contains r then Lin.var (unknowns + r) else before r,
     zf := .unknown, cf := .unknown,
     facts := (c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts,
     spans := s.spans, spec := s.spec, nvars := s.nvars + c.regs, mem := (s.forgetBelow sp).mem,
@@ -7086,7 +6993,7 @@ def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
     | some k =>
       match ctx.contract.regions[k]? with
       | some (_, rlen) =>
-        if Lin.same off (Lin.const 0) && Lin.same len rlen.row then some (.region k)
+        if off == Lin.const 0 && len == rlen.row then some (.region k)
         else some (.slice k off len)
       | none => none
     | none => none
@@ -7723,8 +7630,15 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         pure []
     | none => symInstr ctx s i
 
+/-- The same state. What its registers hold, each a question to all the instructions before, is worked out once. -/
+def Sym.worked (s : Sym) : Sym :=
+  let before := s.reg
+  let held := Array.ofFn fun r : Fin 32 => before r
+  { s with reg := fun r => if h : r < held.size then held[r] else before r }
+
 /-- An instruction: check its processor feature requirement (same coverage rule as calls), then run it. -/
 def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
+  let s := s.worked
   match i.need with
   | some what =>
     if !needCovered ctx what then
@@ -7760,7 +7674,7 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 
 def entrySym (ctx : Ctx) : Sym :=
-  { reg := Lin.var, zf := .unknown, cf := .unknown, facts := entryFacts ctx, spans := [], spec := [], nvars := ctx.nreg,
+  { reg := Lin.var, zf := .unknown, cf := .unknown, facts := entryFacts ctx ++ ({} : Facts), spans := [], spec := [], nvars := ctx.nreg,
     mem := (ctx.contract.outs.zipIdx.filter fun (o, _) => ctx.contract.inouts.contains o).map fun ((x, _, n), w) =>
       ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)],
         ctx.contract.regBounds.filterMap fun (y, o, sz, bd) => if y == x && o + sz ≤ n then some ((o : Int), sz, bd) else none, !ctx.contract.hidden.contains x⟩,
@@ -7814,7 +7728,8 @@ definitions) is still so: those unknowns are what they were. -/
 def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
   let fBase := s.nvars + n
   let gSlots := p.genFrameVars
-  { reg := fun r => if p.keep.contains r then s.reg r else Lin.var (s.nvars + r),
+  let (before, unknowns) := (s.reg, s.nvars)
+  { reg := fun r => if p.keep.contains r then before r else Lin.var (unknowns + r),
     zf := .unknown, cf := .unknown,
     spans := s.spans, spec := s.spec,
     nvars := fBase + gSlots.length,
@@ -7945,19 +7860,19 @@ def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V 
     pure (g0, gs)
 
 /-- What one piece says another says too. -/
-def Says.same (facts : List Row) : Says → Says → Bool
+def Says.same (facts : Facts) : Says → Says → Bool
   | .num a, .num b => a == b || plainEq facts a b
   | a, b => a == b
 
 /-- What `p` says of its bytes `q` says of the same bytes too. -/
-def Piece.saidBy (facts : List Row) (p q : Piece) : Bool :=
+def Piece.saidBy (facts : Facts) (p q : Piece) : Bool :=
   (!p.quiet || q.quiet) && (p.says.isEmpty && p.bounds.isEmpty ||
     (q.lo == p.lo || plainEq facts q.lo p.lo) && (q.len == p.len || plainEq facts q.len p.len) &&
     p.says.all (fun x => q.says.any (x.same facts)) && p.bounds.all q.bounds.contains)
 
 /-- The pieces of `old` that do not stand any more in the list `now`: somewhere where no newer piece of `old` lies over the
 piece, another one lies open now that does not say the same. -/
-def fallen (facts : List Row) (now old : List Piece) : List Piece :=
+def fallen (facts : Facts) (now old : List Piece) : List Piece :=
   (old.zipIdx.filter fun (p, k) =>
     !(stretches facts p.area (old.take k) p.lo p.hi).all fun t =>
       t.piece.isSome || (stretches facts p.area now t.lo t.hi).all fun u => match u.piece with
@@ -8002,11 +7917,11 @@ def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (Li
 
 /-- What is known of memory where a place begins: nothing of the slots of the frame that it drops or that it names and
 does not keep, and of each slot that it says may be marked later not that it is quiet. The rest as it was. -/
-def Place.remembers (ctx : Ctx) (p : Place) (facts : List Row) (mem : List Piece) : List Piece :=
+def Place.remembers (ctx : Ctx) (p : Place) (facts : Facts) (mem : List Piece) : List Piece :=
   let slot (quiet : Bool) (o : Int) : Piece := ⟨.frame, Lin.const o, Lin.const 8, [], [], quiet⟩
   let marked := if ctx.resultPass then p.markedFrameResult else p.markedFrame
   (p.frameDrop.map (slot false) ++ p.genFrameVars.map (fun o => slot (quietAt facts .frame (Lin.const o) (Lin.const (o + 8)) mem) o) ++ mem).map fun q =>
-    if q.area == .frame && marked.any (fun o => !q.apart [] (Lin.const o) (Lin.const (o + 8))) then { q with quiet := false } else q
+    if q.area == .frame && marked.any (fun o => !q.apart {} (Lin.const o) (Lin.const (o + 8))) then { q with quiet := false } else q
 
 /-- What a loop's place keeps of the state `s` in which a path first comes there: every later coming is compared
 with that. -/
@@ -8092,7 +8007,7 @@ def Piece.scoped (ctx : Ctx) (n t : Nat) (p : Piece) : Piece :=
     | .out w => ⟨.out w, Lin.const 0, Lin.const (((ctx.contract.outs[w]?).map (·.2.2)).getD 0 : Nat), [], [], false⟩
 
 /-- The pieces of `old` that say something which none in the list `now` says. -/
-def unsaid (facts : List Row) (now old : List Piece) : List Piece :=
+def unsaid (facts : Facts) (now old : List Piece) : List Piece :=
   old.filter fun p => !(p.says.isEmpty && p.bounds.isEmpty || now.any fun q => q.area == p.area && p.saidBy facts q)
 
 /-- Build the scope-bounded snapshot `first` for a join place `p` from the enclosing scope's `base` state and
@@ -8120,8 +8035,9 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
      !frameVarsPresent p.frameVars s then none
   else
     let regq := placeQuiet ctx p s.q.regq
+    let (here, before) := (s.reg, base.reg)
     some { base with
-      reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
+      reg := fun r => if p.keep.contains r then here r else before r,
       mem := mem,
       tab := firstTab,
       vec := keptVec,

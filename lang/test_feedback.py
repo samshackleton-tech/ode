@@ -334,9 +334,6 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
         text = prove.stopped_text('f','need below\ngs 1',p.runs,str(stop.exception))
         self.assertNotIn('to raise', text)
         self.assertNotIn('one goal', text)
-        hint = tool._diagnostic_hint('refused: prover resource limit reached', 'arm64')
-        self.assertNotIn('MAX_FACTS=0',hint)
-        self.assertIn('invariant',hint)
 
     def test_probe_respects_an_offset_and_its_read_width(self):
         # The natural edge patterns start with a length of three. Pick

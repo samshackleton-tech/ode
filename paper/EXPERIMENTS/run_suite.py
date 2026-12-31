@@ -806,8 +806,6 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
             or "no free call-preserved register" in low
             or ("live across call(s)" in low and "silent stack spilling is disabled" in low)):
         return "reg_alloc_no_free_reg"
-    if "prover resource limit reached" in low or "symbolic state grew past" in low:
-        return "prover_fact_cap"
     if "fast-fail prover stopped" in low:
         return "prover_fast_fail"
     if 'no proof rule for this and mask' in low:

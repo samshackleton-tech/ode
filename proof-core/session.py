@@ -24,11 +24,11 @@ def whole(lines):
 
 
 class Session:
-    def __init__(self, statement_path, head, name, only=False, with_pc=False, max_facts=None):
+    def __init__(self, statement_path, head, name, only=False, with_pc=False):
         if not os.path.exists(EXE):
             raise SystemExit(f"prove: {EXE} is not built: `lake build odeprove` in proof-core")
         self.statement, self.head, self.name = statement_path, list(head), name
-        self.only, self.with_pc, self.max_facts = only, with_pc, max_facts
+        self.only, self.with_pc = only, with_pc
         self.sent, self.begun, self.p = 0, 0, None
         last = next((l.split() for l in reversed(self.head) if l.lstrip(' ').startswith('for ')), [])
         if last != ['for', name]:
@@ -59,10 +59,6 @@ class Session:
         self.base, self.batches, self.said = list(base), [], []
         self.begun += 1
         cmd = [EXE] + (["--only"] if self.only else []) + (["--with-pc"] if self.with_pc else [])
-        env = None
-        if self.max_facts is not None:
-            env = dict(os.environ)
-            env["ODE_PROVE_MAX_FACTS"] = str(self.max_facts)
         # Job.readPair consumes the entire head before the first reply.
         # Keep it beside the generated statement and only for that exchange.
         folder = os.path.dirname(os.path.abspath(self.statement))
@@ -70,7 +66,7 @@ class Session:
             f.write(text)
             f.flush()
             cmd.extend([table, self.statement, f.name, self.name])
-            self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+            self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             self.first, more = self.read()
         if not more: self.close()                    # nothing waits: what it starts from is refused, or shows everything
 

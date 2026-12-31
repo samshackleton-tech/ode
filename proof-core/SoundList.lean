@@ -969,7 +969,7 @@ private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n
 private theorem peelPuts_none {v : SVal} (h : (peelPuts v).2 = []) : (peelPuts v).1 = v := by
   cases v <;> first | rfl | simp [peelPuts] at h
 
-private theorem peelPuts_linear_eq (ctx : Ctx) (s0 : State) {ρ : Nat → Int} {facts : List Row}
+private theorem peelPuts_linear_eq (ctx : Ctx) (s0 : State) {ρ : Nat → Int} {facts : Facts}
     (hf : ∀ f ∈ facts, f.holds ρ) :
     ∀ {mv1 mv2 : SVal} {items rest : Items},
     (peelPuts mv1).1 = (peelPuts mv2).1 →
@@ -1776,14 +1776,14 @@ theorem Piece.num?_mem {p : Piece} {r : Row} (h : p.num? = some r) : Says.num r 
 
 /-- The value that some bytes are said to be: each of its bytes is the one that the newest piece there says. (That is said of the pieces and not of memory,
 because the value under a byte written later is no longer what memory holds.) -/
-theorem Piece.wholeVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ)
+theorem Piece.wholeVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ)
     {p : Piece} {lo : Row} {n : Nat} {one : Bool} {v : SVal} {nv t : Nat}
     (hv : p.wholeVal ctx facts lo n one = some v) (gp : p.good ctx s0 ρ) (wp : p.wf nv t) :
     p.says ≠ [] ∧ v.valid ctx s0 ρ ∧ v.bounded nv ∧ mutValLen ctx v = some n ∧
       ∃ bs, semv ctx s0 ρ v = .bytes bs ∧ bs.length = n ∧
         ∀ {T : List Node} {k : Nat} {c : Nat}, k < n → (∀ y ∈ p.says, y.so ctx s0 ρ T (ev ρ p.lo) (ev ρ lo + k) c) → bs[k]? = some c := by
   unfold Piece.wholeVal at hv
-  have mv : v ∈ (p.values facts one).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none := by
+  have mv : v ∈ (p.values facts one).filterMap fun (v, st) => if st == lo && mutValLen ctx v == some n then some v else none := by
     have pick : ∀ {x y : Option SVal}, (x <|> y) = some v → x = some v ∨ y = some v := fun {x y} h => by cases x with | none => exact Or.inr h | some _ => exact Or.inl h
     have seen : ∀ {c : Bool} {f : SVal → Bool} {l : List SVal}, (if c = true then l.find? f else none) = some v → v ∈ l := fun {c f l} h => by
       split at h
@@ -1798,7 +1798,7 @@ theorem Piece.wholeVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts 
   · next hl =>
     injection h1 with h1; subst h1
     obtain ⟨l1, l2⟩ := Bool.and_eq_true .. ▸ hl
-    have est : st = lo := Lin.same_iff.mp l1
+    have est : st = lo := beq_iff_eq.mp l1
     have len := beq_iff_eq.mp l2
     obtain ⟨ne, valid, w, says⟩ := Piece.values_sound m1 hf gp
     obtain ⟨bs, hbl, _, hbs⟩ := SVal.mut_bytes len valid
@@ -1807,7 +1807,7 @@ theorem Piece.wholeVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts 
     rw [this]; exact List.getElem?_eq_getElem (by omega)
   · cases h1
 
-theorem Piece.numIn_sound {ρ : Nat → Int} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ)
+theorem Piece.numIn_sound {ρ : Nat → Int} {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ)
     {p : Piece} {lo hi r : Row} {k : Nat} (h : p.numIn facts lo hi = some (r, k)) :
     Says.num r ∈ p.says ∧ ev ρ p.len = k ∧ 0 < k ∧ ev ρ lo ≤ ev ρ p.lo ∧ ev ρ p.hi ≤ ev ρ hi := by
   unfold Piece.numIn at h
@@ -1872,7 +1872,7 @@ theorem valueAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (hf 
       split at h
       · next hc =>
         obtain ⟨c1, c2⟩ := Bool.and_eq_true .. ▸ hc
-        have elo : p.lo = lo := Lin.same_iff.mp c1
+        have elo : p.lo = lo := beq_iff_eq.mp c1
         have elen := ev_isConst (ρ := ρ) (beq_iff_eq.mp c2)
         obtain ⟨v', hv', h⟩ := Option.map_eq_some_iff.mp h
         injection h with e1 e2; subst e1 e2
@@ -2077,7 +2077,7 @@ theorem valueAtBytes_sound {ctx : Ctx} {s0 : State} {a : Area} {lo : Row} {n : N
       split at h
       · next hc =>
         obtain ⟨c1, c2⟩ := Bool.and_eq_true .. ▸ hc
-        have elo : p.lo = lo := Lin.same_iff.mp c1
+        have elo : p.lo = lo := beq_iff_eq.mp c1
         have elen := ev_isConst (ρ := ρ) (beq_iff_eq.mp c2)
         obtain ⟨v', hv', h⟩ := Option.map_eq_some_iff.mp h
         injection h with e1 e2; injection e2 with e2 e3; subst e1 e2 e3
