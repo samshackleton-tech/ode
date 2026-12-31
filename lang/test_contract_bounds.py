@@ -168,8 +168,8 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 r = self.pack(example, arch)
                 self.assertEqual(r['verdict'], 'shown')
                 rows = self.rows()
-                self.assertIn(f'below n {limit + 1}', rows)
-                self.assertIn(f'linpre {limit} a2 -1', rows)
+                self.assertIn(f'ask (bin <= (name n) (num {limit}))', rows)
+                self.assertIn('ask (bin <= (bin + (name a2) (num 31)) (num 18446744073709551615))', rows)
                 # `plus` is given the number and makes the pair of words itself.
                 self.assertTrue(any(line.startswith('def ') and '(bin % (name ' in line and ' (num 18446744073709551616))' in line for line in rows))
                 self.assertIn('hidden a2', rows)
@@ -191,7 +191,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 aligned = byte_caller.replace('requires n', 'requires aligned(dst, 4), n')
                 r = self.pack(head + 'extern "C"' + aligned, arch)
                 self.assertEqual(r['verdict'], 'shown')
-                self.assertIn(f'below n {limit + 1}', self.rows())
+                self.assertIn(f'ask (bin <= (name n) (num {limit}))', self.rows())
 
     def test_scalar_result_never_comes_from_an_incidental_register(self):
         import odec

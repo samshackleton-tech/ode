@@ -612,21 +612,18 @@ def Says.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (lo x : 
   | .value v start => ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ k : Nat, (k : Int) = x - ev ρ start → ∀ c', bs[k]? = some c' → c = c'
   | .made l _ start => ∀ j r v : Nat, j < l.n → r < l.eb → x = ev ρ start + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j v → c = v / 256 ^ r % 256
 
-/-- The piece tells something of its bytes: what they are, a bound, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
-def Piece.tells (p : Piece) : Prop := p.says ≠ [] ∨ p.bounds ≠ [] ∨ p.quiet = true
+/-- The piece tells something of its bytes: what they are, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
+def Piece.tells (p : Piece) : Prop := p.says ≠ [] ∨ p.quiet = true
 
 /-- What a piece says is so of the byte `x` of its area. -/
 structure Piece.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (mem : Nat → Byte) (p : Piece) (x : Int) : Prop where
   inside : p.tells → p.area.inside ctx s0 x
   says : ∀ y ∈ p.says, y.so ctx s0 ρ T (ev ρ p.lo) x (mem (p.area.addr ctx s0 x))
 
-/-- What a byte holds is what the newest piece that has it says; and a number that a piece bounds is below its bound, where
-all its bytes are that piece's. -/
+/-- What a byte holds is what the newest piece that has it says. -/
 structure MemOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (pieces : List Piece) (mem : Nat → Byte) : Prop where
   so : ∀ a x p, newest ρ a x pieces = some p → p.so ctx s0 ρ T mem x
   good : ∀ p ∈ pieces, p.good ctx s0 ρ
-  below : ∀ a p, p ∈ pieces → ∀ o n b, (o, n, b) ∈ p.bounds → (∀ k : Nat, k < n → newest ρ a (o + k) pieces = some p) →
-    load mem (a.addr ctx s0 o) n < b
 
 def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .unknown => True
@@ -724,9 +721,14 @@ def LineSays (defs : List Def) (env : List (String × Val)) : SExpr → Prop
     else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
   | _ => False
 
+/-- What an assertion says where a contract asks or promises it, and where a place says it. -/
+def Meant : Bool → List Def → List (String × Val) → SExpr → Prop
+  | true => Asserts
+  | false => LineSays
+
 /-- One of the two sides of a choice is so, of what its names stood for where it became known. -/
 def Choice.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : Choice) : Prop :=
-  EnvV ctx s0 ρ c.env ∧ (LineSays ctx.defs (semEnv ctx s0 ρ c.env) c.left ∨ LineSays ctx.defs (semEnv ctx s0 ρ c.env) c.right)
+  EnvV ctx s0 ρ c.env ∧ (Meant c.promised ctx.defs (semEnv ctx s0 ρ c.env) c.left ∨ Meant c.promised ctx.defs (semEnv ctx s0 ρ c.env) c.right)
 
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
@@ -1050,7 +1052,7 @@ theorem MemOk.mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List 
     (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T') : MemOk ctx s0 ρ' T' pieces mem := by
   have same : ∀ {ar x}, newest ρ' ar x pieces = newest ρ ar x pieces := fun {ar x} =>
     newest_agree a fun p hp => ⟨(wf p hp).lo, (wf p hp).len⟩
-  refine ⟨fun ar x p hp => ?_, fun p hp => Piece.good_agree (wf p hp) a (h.good p hp), fun ar p m o k b hb all => h.below ar p m o k b hb fun j hj => same ▸ all j hj⟩
+  refine ⟨fun ar x p hp => ?_, fun p hp => Piece.good_agree (wf p hp) a (h.good p hp)⟩
   rw [same] at hp
   have g := h.so ar x p hp
   have w := wf p (newest_mem hp).1
@@ -1652,8 +1654,8 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
       congr 1
       rw [List.map_set, Int.toNat_of_nonneg hv0]
 
-/-- What steps that write nothing and set no flag leave as it is: of each piece where it lies and whether it is quiet (the marks depend on that alone), and the two flags. -/
-def Sym.shape (s : Sym) : List (Area × Row × Row × Bool) × Flag × Flag := (s.mem.map fun p => (p.area, p.lo, p.len, p.quiet), s.zf, s.cf)
+/-- What steps that write nothing and set no flag leave as it is: of each piece where it lies and whether it is quiet (the marks depend on that alone), the two flags, and `q`. -/
+def Sym.shape (s : Sym) : List (Area × Row × Row × Bool) × Flag × Flag × SMarks := (s.mem.map fun p => (p.area, p.lo, p.len, p.quiet), s.zf, s.cf, s.q)
 
 /-- A piece that is quiet: its bytes have no mark, where it is the newest that has them. -/
 def MemMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (pieces : List Piece) (m : Nat → Bool) : Prop :=

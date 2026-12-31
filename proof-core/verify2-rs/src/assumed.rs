@@ -85,11 +85,17 @@ impl Assumed {
         if c.scale.as_ref().is_some_and(|s| c.hidden.contains(&s.arg)) {
             return Err("the stack of a function that is assumed to keep a contract".into());
         }
-        let said = c.returns.iter_mut().chain(&mut c.post_facts).chain(&mut c.trace_exprs);
+        let said = c.asks.iter_mut().chain(&mut c.returns).chain(&mut c.post_facts).chain(&mut c.trace_exprs);
         let given = c.ensures.iter_mut().flat_map(|(_, lo, hi, e)| [lo, hi, e]);
         for e in said.chain(given) {
             *e = names.rename(e);
         }
+        let empty = std::collections::HashSet::new();
+        c.defs = if c.asks.iter().all(|e| crate::accord_read::closed_sexpr(&empty, e)) {
+            HashMap::new()
+        } else {
+            here.clone()
+        };
         c.name = self.name.clone();
         Ok(c)
     }

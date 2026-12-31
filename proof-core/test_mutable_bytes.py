@@ -477,7 +477,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
              "i 17 18 .ret\n"
              "arg st inout 16\n"
              "arg x number\n"
-             "below x 256\n"
+             "ask (bin < (name x) (num 256))\n"
              "hidden x\n"
              "returns (ifx (bin == (name x) (num 0)) (num 0) (num 1))\n"
              "ensures st (num 0) (num 16) (with (name st) (num 0) (name x))\n"
@@ -731,12 +731,12 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
             (
                 "dirty_byte_still_dirty_after_call",
                 "kept out of the trace",
-                "for id\nfor caller\n",
+                "for id\nfor caller\nt hold\n",
                 "fn id\n"
                 "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
                 "i 3 4 .ret\n"
                 "arg x number\n"
-                "below x 256\n"
+                "ask (bin < (name x) (num 256))\n"
                 "returns (name x)\n"
                 "stack 0\n"
                 "fn caller\n"
@@ -753,7 +753,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 "i 36 37 .ret\n"
                 "arg st inout 16\n"
                 "arg s number\n"
-                "below s 256\n"
+                "ask (bin < (name s) (num 256))\n"
                 "hidden st\n"
                 "hidden s\n"
                 "returns (ifx (bin == (name s) (num 0)) (num 0) (num 1))\n"
@@ -1265,7 +1265,7 @@ extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vart
             "i 6 7 .ret\n"
             "arg st inout 16\n"
             "arg h number\n"
-            "below h 256\n"
+            "ask (bin < (name h) (num 256))\n"
             "hidden h\n"
             "ensures st (num 0) (num 16) (with (name st) (num 0) (name h))\n"
             "stack 0\n"
@@ -1803,7 +1803,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -
                 "arg st inout 16\n"
                 "arg sec number\n"
                 "hidden sec\n"
-                "below sec 256\n"
+                "ask (bin < (name sec) (num 256))\n"
                 "ensures st (num 0) (num 16) (with (with (name st) (num 1) (name sec)) (num 0) (num 7))\n"
                 "stack 16\n",
                 "for h16t\nfor caller\n",
@@ -2322,7 +2322,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
             "arg sec number\n"
             "hidden st\n"
             "hidden sec\n"
-            "below sec 256\n"
+            "ask (bin < (name sec) (num 256))\n"
             "ensures st (num 0) (num 16) (with (name st) (num 0) (name sec))\n"
             "stack 0\n"
         )
@@ -2577,11 +2577,11 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "i 42 43 .ret\n"
                 "arg sec number\n"
                 "hidden sec\n"
-                "below sec 256\n"
+                "ask (bin < (name sec) (num 256))\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
                 "stack 40\n",
-                "for zero16\nfor m16d\nfor m16t\nfor caller\n",
+                "for zero16\nfor m16d\nfor m16t\nfor caller\nt hold\n",
             ),
             # N8b: dirty arena passed to &[trace u8; 16] refused
             (
@@ -2602,11 +2602,11 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "i 42 43 .ret\n"
                 "arg sec number\n"
                 "hidden sec\n"
-                "below sec 256\n"
+                "ask (bin < (name sec) (num 256))\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
                 "stack 40\n",
-                "for zero16\nfor m16d\nfor pk16t\nfor caller\n",
+                "for zero16\nfor m16d\nfor pk16t\nfor caller\nt hold\n",
             ),
             # N8c: direct load + branch on dirty arena refused at verifier level
             (
@@ -2628,10 +2628,10 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "i 45 46 .ret\n"
                 "arg sec number\n"
                 "hidden sec\n"
-                "below sec 256\n"
+                "ask (bin < (name sec) (num 256))\n"
                 "retbelow 256\n"
                 "stack 40\n",
-                "for zero16\nfor m16d\nfor caller\n",
+                "for zero16\nfor m16d\nfor caller\nt hold\n",
             ),
             # N9: named result on &mut callee refused on local arena
             (
@@ -2963,7 +2963,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
                 "arg a inout 16\n"
                 "arg sec number\n"
                 "hidden sec\n"
-                "below sec 256\n"
+                "ask (bin < (name sec) (num 256))\n"
                 "ensures a (num 0) (num 16) (with (name a) (num 0) (name sec))\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
@@ -2978,7 +2978,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
                 "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
                 "i 3 4 .ret\n"
                 "arg x number\n"
-                "below x 256\n"
+                "ask (bin < (name x) (num 256))\n"
                 "returns (call id1 (name x))\n"
                 "retbelow 256\n"
                 "stack 0\n",

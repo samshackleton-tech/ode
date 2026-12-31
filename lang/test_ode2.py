@@ -842,22 +842,6 @@ fn f(out dst: [16]u8) ensures dst == zeros16() stack(0) {
                 "must match left slice bound",
             ),
             (
-                "field_read_in_requires",
-                """
-record Pair { a: u64, b: u64, }
-fn f(p: Pair, q: Pair) -> u64 requires p.a < q.a ensures result == 0 stack(0) { return 0 }
-""",
-                "record field read `p.a` is not allowed in `requires`",
-            ),
-            (
-                "spec_call_in_requires",
-                """
-spec fn g(x: nat) -> nat { x + 1 }
-fn f(x: u64) -> u64 requires g(x) < 10 ensures result == 0 stack(0) { return 0 }
-""",
-                "call to `g(...)` is not allowed in `requires`",
-            ),
-            (
                 "missing_ret_ensures",
                 """
 fn f(out dst: [8]u8) -> u64 ensures dst == [0 for i in 0..8] stack(0) {
@@ -1748,9 +1732,11 @@ fn bad_pair(out a: Fe, out b: Fe, v: u64)
         self.assertIn("at most one `out`", str(ctx1.exception))
         self.assertIn("one `record`", str(ctx1.exception))
 
-        # 3. Non-scalarized local struct (passed via `out`) named in `invariant` is diagnosed at compile time.
-        src_bad_inv = """
+        # 3. Non-scalarized local struct (passed via `out`) supports constant-offset field invariants (`g.w0 == v`),
+        #    while naming `g` whole in a `spec fn` call without `g == ...` is diagnosed at compile time.
+        src_ok_inv = """
 record Fe { w0: u64, w1: u64 }
+spec fn fe_sum(x: Fe) -> nat { x.w0 + x.w1 }
 fn init_fe(out o: Fe, v: u64)
     ensures o.w0 == v, o.w1 == v
     stack(32)
@@ -1758,7 +1744,7 @@ fn init_fe(out o: Fe, v: u64)
     o.w0 := v
     o.w1 := v
 }
-extern "C" fn bad_inv(v: u64 in 0..100) -> u64
+extern "C" fn ok_inv(v: u64 in 0..100) -> u64
     ensures result == v
     stack(128)
 {
@@ -1773,10 +1759,11 @@ extern "C" fn bad_inv(v: u64 in 0..100) -> u64
     return g.w0
 }
 """
+        _pack_both(src_ok_inv, "ok_inv")
+        src_bad_inv = src_ok_inv.replace("invariant g.w0 == v, acc == 0", "invariant fe_sum(g) == v + v, acc == 0")
         with self.assertRaises(Ode2LowerErr) as ctx2:
             lower_ode2_source(src_bad_inv, src="bad_inv.ode")
-        self.assertIn("cannot be named in `invariant`", str(ctx2.exception))
-        self.assertIn("survives automatically", str(ctx2.exception))
+        self.assertIn("is named by its elements at numbers", str(ctx2.exception))
 
     def test_constant_products_and_overlapping_bits(self):
         # The product may lose its high bits. Subtract the overlap once
@@ -2271,6 +2258,108 @@ extern "C" fn f_ok(out dst: [32]vartime u8, x: vartime u64 in 0..1000, n: vartim
                 )
                 self.assertEqual(res["verdict"], "shown")
 
+    def test_19c_branch_neq_probe_does_not_abort_full_search(self):
+        # At `need branch_neq`, `prove.py` probes `t neq 0` before splitting `t live`.
+        # When `t neq 0` fails downstream (e.g. a word-table `ensures` needs `n < 16` or `n > 16`
+        # in `facts`, not `.neq` in `spec`) and `t live` then hits the quick-pass churn cap,
+        # the discarded `t neq 0` refusal must not stay in `best_last` and suppress Pass 2.
+        src = """
+spec fn leaf_words(b: []u8, pos: nat, n: nat) -> [8]u32 {
+    [b[pos] + i for i in 0..8]
+}
+spec fn sub16_words(s: [16]u8) -> [8]u32 {
+    [s[i] for i in 0..8]
+}
+spec fn merge_words(l: [8]u32, r: [8]u32) -> [8]u32 {
+    [(l[i] + r[i]) % 4294967296 for i in 0..8]
+}
+spec fn tree_at(b: []u8, pos: nat, n: nat, lim: nat) -> [8]u32
+    decreases lim
+{
+    if n <= 2 || lim == 0 { leaf_words(b, pos, n) }
+    else if n == 32 { sub16_words(b[pos..pos + 16]) }
+    else if n == 16 { sub16_words(b[pos..pos + 16]) }
+    else if n == 8 { leaf_words(b, pos, n) }
+    else if n == 4 { leaf_words(b, pos, n) }
+    else {
+        let half: nat = lim / 2
+        let cut: nat = half + 1
+        if n <= cut { tree_at(b, pos, n, half) }
+        else { merge_words(tree_at(b, pos, cut, half), tree_at(b, pos + cut, n - cut, half)) }
+    }
+}
+fn leaf_fn(out dst: [8]vartime u32, b: []vartime u8, pos: vartime u64, n: vartime u64)
+    requires pos + n <= b.len, n >= 1
+    ensures dst == leaf_words(b, pos, n)
+    stack(0)
+{
+    let x: vartime u32 = u32(b[pos])
+    for i in 0..8 invariant dst[0..i] == [u32(b[pos]) + u32(j) for j in 0..i] {
+        dst[i] := x + u32(i)
+    }
+}
+fn sub16(out dst: [8]vartime u32, s: [16]vartime u8)
+    ensures dst == sub16_words(s)
+    stack(0)
+{
+    for i in 0..8 invariant dst[0..i] == [u32(s[j]) for j in 0..i] {
+        dst[i] := u32(s[i])
+    }
+}
+fn merge_fn(mut r: [8]vartime u32, l: [8]vartime u32)
+    ensures r == merge_words(l, old(r))
+    stack(0)
+{
+    for i in 0..8
+        invariant r[0..i] == [(l[j] + old(r)[j]) % 4294967296 for j in 0..i],
+                  r[i..8] == old(r)[i..8]
+    {
+        let lv: vartime u32 = l[i]
+        let rv: vartime u32 = r[i]
+        r[i] := lv +% rv
+    }
+}
+fn build_at(out dst: [8]vartime u32, b: []vartime u8, pos: vartime u64, n: vartime u64, lim: vartime u64)
+    requires pos + n <= b.len, b.len < 1024, n >= 1, n <= lim + 1, lim <= 63
+    ensures dst == tree_at(b, pos, n, lim)
+    decreases lim
+    stack(256 + 256 * bits(lim / 2))
+{
+    if n <= 2 { leaf_fn(dst, b, pos, n); return }
+    if n == 32 { sub16(dst, b + pos); return }
+    if n == 16 { sub16(dst, b + pos); return }
+    if n == 8 { leaf_fn(dst, b, pos, n); return }
+    if n == 4 { leaf_fn(dst, b, pos, n); return }
+    let half = lim >> 1
+    frame(x86_64) let cut = half + 1
+    if n <= cut { build_at(dst, b, pos, n, half); return }
+    var left: [8]vartime u32
+    var right: [8]vartime u32
+    build_at(out left, b, pos, cut, half)
+    build_at(out right, b, pos + cut, n - cut, half)
+    merge_fn(mut right, left)
+    dst[0] := right[0]; dst[1] := right[1]; dst[2] := right[2]; dst[3] := right[3]
+    dst[4] := right[4]; dst[5] := right[5]; dst[6] := right[6]; dst[7] := right[7]
+}
+extern "C" fn f_neq(out dst: [8]vartime u32, b: []vartime u8)
+    requires b.len >= 3, b.len < 64
+    ensures dst == tree_at(b, 0, b.len, 63)
+    stack(2048)
+{
+    build_at(dst, b, 0, b.len, 63)
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "neq_probe.ode")
+            with open(ode_p, "w") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                res = ode_audit.pack_verified(
+                    ode_p, out_obj=os.path.join(td, f"np_{arch}.o"),
+                    fn_name="f_neq", target=arch, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown")
+
     def test_20_out_struct_refinement_bounds(self):
         # The range of a field: promised of an `out` record, and asked of one that is read (`rbelow`)
         # (`u64 in 0..B`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
@@ -2446,13 +2535,13 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
 """
         _pack_both(src_arr, "read_u64_idx1")
 
-        # Out-of-range offset and non-positive upper bound rejected at lowering time (never silently skipped)
+        # Out-of-range offset and vacuous non-positive upper bound rejected at contract fit time (never silently skipped)
         for bad_clause, want_err in [
-            ('extern "C" fn f(p: [2]u64) -> u64 requires p.u64(16) < 10 ensures result == 0 stack(0) { return 0 }', "outside `p`"),
-            ('extern "C" fn f(p: [2]u64) -> u64 requires p[0] < 0 ensures result == 0 stack(0) { return 0 }', "positive exclusive upper bound"),
+            ('extern "C" fn f(p: [16]u8) -> u64 requires p.u64(16) < 10 ensures result == 0 stack(0) { return 0 }', "no call is seen to meet its `requires`"),
+            ('extern "C" fn f(p: [2]u64) -> u64 requires p[0] < 0 ensures result == 0 stack(0) { return 0 }', "no call is seen to meet its `requires`"),
         ]:
-            with self.assertRaises(ode2_lower.Ode2LowerErr) as cm:
-                ode2_lower.lower_ode2_source(bad_clause, "bad.ode")
+            with self.assertRaises(ValueError) as cm:
+                ode_canon.canonicalize_ode(bad_clause, "f")
             self.assertIn(want_err, str(cm.exception))
 
         # `accord-verify-lean` refuses a promise about a place in no array that is written, or past its end (as verify2-rs does)
@@ -4171,9 +4260,9 @@ extern "C" fn prefix_total(out dst: [4]u32, a: [8]vartime u8) -> vartime u32
 }
 """
         _pack_both(src, "prefix_total", check_same_id=True)
-        # Without `h == hist4(a, 8)`, naming local buffer `h` in a scalar invariant is still refused.
+        # Without `h == hist4(a, 8)`, naming local buffer `h` whole in a scalar invariant is still refused.
         bad = src.replace("        invariant h == hist4(a, 8),\n", "        invariant ")
-        with self.assertRaisesRegex(ode_unified.UnifiedErr, r"cannot be named in `invariant`"):
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, r"is named by its elements at numbers"):
             ode_unified.parse_unified(bad, src="bad_sibling.ode", target="x86_64")
 
     def test_what_is_worked_out_before_a_loop_is_so_after_it(self):

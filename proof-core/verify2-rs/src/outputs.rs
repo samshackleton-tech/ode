@@ -12,7 +12,7 @@ use crate::expr::{
     NO_NUMBER,
 };
 use crate::lists::{each_of, in_order, is_each, Each, BYTES};
-use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
+use crate::memory::{load_at, not_known, number, stretches, Area, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{sexpr_is_num, FnCtx, SpecVal, SymState};
 
@@ -255,18 +255,6 @@ pub fn check_ensures(
     }
     let list = Listed { area: Area::Out(w), start: Int::from(start), each, use_spec: has_seq_held(st) };
     list.show(ctx, st, vec![Owed::Part(r_const_u64(start as u64), r_const_u64((start + bytes) as u64))], stream)
-}
-
-/// The number in the `size` bytes from `at` on is below this bound: a piece says so, or it is read and shown.
-pub fn check_below(ctx: &FnCtx<'_>, st: &SymState, area: Area, at: &Int, size: usize, bound: &Int, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    let lo = r_const(at.clone());
-    let says = |p: &Piece| p.bounds.iter().any(|(o, s, b)| o == at && *s == size && b <= bound);
-    if whole_at(&st.facts, area, &st.mem, &lo, &r_const(at + size)).is_some_and(says) {
-        return Ok(());
-    }
-    let mut own = st.clone();
-    let r = load_at(ctx, &mut own, area, &lo, size, stream)?;
-    entail(&own.facts, &r_sub(&r_const(bound - 1), &r), stream)
 }
 
 /// The numbers that stand at the places of which a contract's promises speak, by their names: they are loaded, as an instruction would. `lies`: where in

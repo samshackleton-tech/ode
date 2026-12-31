@@ -1052,13 +1052,13 @@ private theorem mutEq_fold_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
     obtain ⟨_, _, g2, estep⟩ := V.bind_ok estep
     have hp := V.pure_ok estep; injection hp with hs2 _; subst hs2
     obtain ⟨hbidx, hi0, hilt⟩ := hps idx (List.mem_cons_self ..)
-    obtain ⟨bs1', x1, hs1, _, hx1, ρ1, c1, hbv1, hv1_ev⟩ := (readByte_sound E (opener_sound E DEEP) e1 H wf hb1 hbidx hv1).byte
+    obtain ⟨bs1', x1, hs1, _, hx1, ρ1, c1, hbv1, hv1_ev⟩ := (readByte_sound E (opener_sound E DEEP) e1 H wf hb1 hbidx hv1 nofun).byte
     have := Val.bytes_inj (hsem1.symm.trans hs1); subst this
     have hb2_1 := SVal.bounded_mono c1.mono hb2
     have hv2_1 := (SVal.valid_agree hb2 c1.agree).mp hv2
     have hsem2_1 : semv ctx s0 ρ1 mv2 = .bytes bs2 := by rw [← semv_agree hb2 c1.agree, hsem2]
     have eidx1 : ev ρ1 idx = ev ρ idx := (ev_agree hbidx c1.agree).symm
-    obtain ⟨bs2', x2, hs2, _, hx2, ρ2, c2, hbv2, hv2_ev⟩ := (readByte_sound E (opener_sound E DEEP) e2 c1.holds c1.wf hb2_1 (bounded_mono c1.mono hbidx) hv2_1).byte
+    obtain ⟨bs2', x2, hs2, _, hx2, ρ2, c2, hbv2, hv2_ev⟩ := (readByte_sound E (opener_sound E DEEP) e2 c1.holds c1.wf hb2_1 (bounded_mono c1.mono hbidx) hv2_1 nofun).byte
     have := Val.bytes_inj (hsem2_1.symm.trans hs2); subst this
     have p1 := entail_sound g1 ρ2 c2.holds.facts
     have p2 := entail_sound g2 ρ2 c2.holds.facts
@@ -1712,7 +1712,7 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     have bv := ok.bounded _ hm
     obtain ⟨ins, ρ1, c1, bn, en⟩ := loadIn_sound E _ h1 H wf (bounded_add (bounded_const _ _) bj) ps
     obtain ⟨bs, hs, j0, ρ2, c2, bx, w, small, ew, bytes⟩ := readArray_le E (opener_sound E DEEP) h2 c1.holds c1.wf ps hba (SVal.bounded_mono c1.mono bv)
-      (bounded_mono c1.mono bj) ((SVal.valid_agree bv c1.agree).mp (ok.valid _ hm))
+      (bounded_mono c1.mono bj) ((SVal.valid_agree bv c1.agree).mp (ok.valid _ hm)) nofun
     have p1 := entail_sound g1 ρ2 c2.holds.facts; have p2 := entail_sound g2 ρ2 c2.holds.facts
     have c12 := c1.then c2
     rw [ev_sub, ew, ← ev_agree bn c2.agree, en, ev_add, ev_const] at p1 p2

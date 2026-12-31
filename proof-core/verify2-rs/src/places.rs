@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 
 use num_traits::{One, ToPrimitive, Zero};
 
-use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::arith::{pow2, r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::calls::{call_promise, name_words, put_unread};
 use crate::expr::{
     check_facts, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, pop_words, row_plain_eq, same_at, suppose,
     words_stand_at, Followed, MutMode, NamedList, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
-use crate::memory::{lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
+use crate::memory::{load_at, lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
 use crate::parser::{Array, Place, PlaceArray, ProofStream};
 use crate::state::{sexpr_is_num, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
@@ -46,11 +46,70 @@ fn place_env(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<H
     env_of(ctx, &pl.names, &pl.frame_vars, st, pl.pc, kind)
 }
 
+fn array_at(ctx: &FnCtx<'_>, array: &Array) -> Option<(Area, Int, usize)> {
+    match array {
+        Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
+        Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
+    }
+}
+
+fn place_at(ctx: &FnCtx<'_>, array: &Array, off: usize, sz: usize) -> Option<(Area, Int)> {
+    let (area, base, n) = array_at(ctx, array)?;
+    (matches!(sz, 1 | 2 | 4 | 8) && off.checked_add(sz).is_some_and(|end| end <= n)).then(|| (area, base + off))
+}
+
+fn places_disjoint(ctx: &FnCtx<'_>, frame_vars: &[(String, i64)], places: &[(String, Array, usize, usize, bool)]) -> bool {
+    for (i, (x, arr, off, sz, _)) in places.iter().enumerate() {
+        let Some((a, lo)) = place_at(ctx, arr, *off, *sz) else { return false };
+        let hi = &lo + *sz;
+        if a == Area::Frame && !frame_vars.iter().all(|(_, fo)| &hi <= &Int::from(*fo) || Int::from(*fo) + 8 <= lo) {
+            return false;
+        }
+        for (x2, arr2, off2, sz2, _) in &places[i + 1..] {
+            let Some((a2, lo2)) = place_at(ctx, arr2, *off2, *sz2) else { return false };
+            if x2 == x || (a == a2 && !(hi <= lo2 || &lo2 + *sz2 <= lo)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn at_quiet(ctx: &FnCtx<'_>, quiet: bool) -> bool {
+    quiet || (ctx.result_pass && ctx.hidden.is_empty())
+}
+
+fn load_place_at(
+    ctx: &FnCtx<'_>,
+    kind: &str,
+    pc: u64,
+    places: &[(String, Array, usize, usize, bool)],
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<(String, SpecVal)>, String> {
+    let mut out = Vec::with_capacity(places.len());
+    for (x, arr, off, sz, quiet) in places {
+        let Some((area, lo)) = place_at(ctx, arr, *off, *sz) else {
+            return Err(format!("at the {kind} {pc} `{x}` is not within a written array or the frame"));
+        };
+        let lo_r = r_const(lo.clone());
+        let r = load_at(ctx, st, area, &lo_r, *sz, stream)?;
+        if at_quiet(ctx, *quiet) && !quiet_at(&st.facts, area, &st.mem, &lo_r, &r_const(lo + *sz)) {
+            return Err(format!("at the {kind} {pc} what `{x}` holds may depend on values kept out of the trace"));
+        }
+        out.push((x.clone(), SpecVal::Row(r)));
+    }
+    Ok(out)
+}
+
 fn clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<(), String> {
     let issue = if !pl.keep.contains(ctx.sp_reg) {
         "keep must include the stack pointer"
-    } else if pl.names.iter().any(|(_, r)| !st.regs.contains_key(r)) || pl.frame_vars.iter().any(|(_, o)| st.cell_at(*o).is_none()) {
-        "invalid name or slot clause"
+    } else if pl.names.iter().any(|(_, r)| !st.regs.contains_key(r))
+        || pl.frame_vars.iter().any(|(_, o)| st.cell_at(*o).is_none())
+        || !places_disjoint(ctx, &pl.frame_vars, &pl.places)
+    {
+        "invalid name, slot, or `at` clause"
     } else {
         return Ok(());
     };
@@ -66,10 +125,7 @@ const NOT_THE_END: &str = "a place says that this is all of what an array holds:
 impl PlaceArray {
     /// Where the array begins, and how many bytes there are from there on.
     fn place(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, usize)> {
-        match &self.array {
-            Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
-            Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
-        }
+        array_at(ctx, &self.array)
     }
 
     /// Is it a list, by its text? Then it is shown element by element, and any part of it may be said. Any other is one value, of which all has to be said.
@@ -176,7 +232,9 @@ impl PlaceArray {
 
 /// What the place says is so of this state. Gives what the place's names stand for.
 fn place_shown(ctx: &FnCtx<'_>, pl: &Place, st: &mut SymState, stream: &mut ProofStream<'_>, kind: &str) -> Result<HashMap<String, SpecVal>, String> {
-    let env = place_env(ctx, pl, st, kind)?;
+    let mut env = place_env(ctx, pl, st, kind)?;
+    let left = load_place_at(ctx, kind, pl.pc, &pl.places, st, stream)?;
+    env.extend(left);
     check_facts(ctx, &pl.facts, &env, st, stream, false)?;
     pl.arrays.iter().try_for_each(|said| said.shown(ctx, pl.pc, &env, st, stream))?;
     Ok(env)
@@ -195,17 +253,14 @@ impl Says {
 
 impl Piece {
     fn says_nothing(&self) -> bool {
-        self.says.is_empty() && self.bounds.is_empty()
+        self.says.is_empty()
     }
 
     /// What this piece says of its bytes the other one says of the same bytes too.
     fn said_by(&self, facts: &FactList, other: &Piece) -> bool {
         let same_bytes = || row_plain_eq(facts, &other.lo, &self.lo) && row_plain_eq(facts, &other.len, &self.len);
         (!self.quiet || other.quiet)
-            && (self.says_nothing()
-                || same_bytes()
-                    && self.says.iter().all(|x| other.says.iter().any(|y| x.same(facts, y)))
-                    && self.bounds.iter().all(|b| other.bounds.contains(b)))
+            && (self.says_nothing() || same_bytes() && self.says.iter().all(|x| other.says.iter().any(|y| x.same(facts, y))))
     }
 }
 
@@ -237,13 +292,16 @@ fn quiet_slot(st: &SymState, o: i64) -> bool {
 /// be marked later not that it is quiet. The rest as it was.
 fn remembers(ctx: &FnCtx<'_>, pl: &Place, st: &SymState) -> Vec<Piece> {
     let slot = |o: i64, quiet: bool| Piece::new(Area::Frame, r_const_i64(o), r_const_i64(8), Vec::new(), quiet);
+    let mask = pl.places.iter().filter_map(|(_, arr, off, sz, _)| {
+        place_at(ctx, arr, *off, *sz).map(|(area, lo)| Piece::new(area, r_const(lo), r_const_u64(*sz as u64), Vec::new(), false))
+    });
     let dropped = pl.frame_drop.iter().map(|&o| slot(o, false));
     let named = pl.gen_frame_vars().into_iter().map(|o| slot(o, quiet_slot(st, o)));
     let stays = |p: &&Piece| match p.area {
         Area::Out(w) => pl.carries(&ctx.outs_list[w].0),
         Area::Frame => true,
     };
-    let mut mem: Vec<Piece> = dropped.chain(named).chain(st.mem.iter().filter(stays).cloned()).collect();
+    let mut mem: Vec<Piece> = mask.chain(dropped).chain(named).chain(st.mem.iter().filter(stays).cloned()).collect();
     let (marked, nothing) = (marked_slots(ctx, pl), FactList::new());
     for p in mem.iter_mut().filter(|p| p.area == Area::Frame) {
         p.quiet &= marked.iter().all(|&o| p.apart(&nothing, &r_const_i64(o), &r_const(Int::from(o) + 8)));
@@ -411,13 +469,23 @@ fn general(ctx: &FnCtx<'_>, pl: &Place, first: &SymState) -> SymState {
         any(&mut g, r_var(base + k));
         g.regs.insert(r.to_string(), r_var(base + k));
     }
-    let (slots, base) = (pl.gen_frame_vars(), base + ctx.reg_names.len());
-    g.nvars = base + slots.len();
-    let mut mem = Vec::with_capacity(slots.len() + g.mem.len());
-    for (k, &o) in slots.iter().enumerate() {
-        any(&mut g, r_var(base + k));
-        mem.push(Piece::new(Area::Frame, r_const_i64(o), r_const_i64(8), vec![Says::Num(r_var(base + k))], quiet_slot(first, o)));
+    let (slots, f_base) = (pl.gen_frame_vars(), base + ctx.reg_names.len());
+    let p_base = f_base + slots.len();
+    g.nvars = p_base + pl.places.len();
+    let mut mem = Vec::with_capacity(pl.places.len() + slots.len() + g.mem.len());
+    for (k, (_, arr, off, sz, quiet)) in pl.places.iter().enumerate() {
+        let v = r_var(p_base + k);
+        g.facts.push(v.clone());
+        g.facts.push(r_sub(&r_const(pow2(8 * *sz as u32) - Int::one()), &v));
+        if let Some((area, lo)) = place_at(ctx, arr, *off, *sz) {
+            mem.push(Piece::new(area, r_const(lo), r_const_u64(*sz as u64), vec![Says::Num(v)], at_quiet(ctx, *quiet)));
+        }
     }
+    for (k, &o) in slots.iter().enumerate() {
+        any(&mut g, r_var(f_base + k));
+        mem.push(Piece::new(Area::Frame, r_const_i64(o), r_const_i64(8), vec![Says::Num(r_var(f_base + k))], quiet_slot(first, o)));
+    }
+    g.mem.retain(|q| !mem.iter().any(|p| p.covers(q)));
     mem.append(&mut g.mem);
     g.mem = mem;
     g
@@ -428,8 +496,12 @@ pub fn general_state(
     ctx: &FnCtx<'_>, pl: &Place, first: &SymState, stream: &mut ProofStream<'_>, kind: &str,
 ) -> Result<(HashMap<String, SpecVal>, SymState), String> {
     let mut g = general(ctx, pl, first);
-    let env = place_env(ctx, pl, &g, kind)?;
-    pl.facts.iter().try_for_each(|fact| suppose(ctx, fact, &env, &mut g, stream))?;
+    let mut env = place_env(ctx, pl, &g, kind)?;
+    let p_base = first.nvars + ctx.reg_names.len() + pl.gen_frame_vars().len();
+    for (k, (x, ..)) in pl.places.iter().enumerate() {
+        env.insert(x.clone(), SpecVal::Row(r_var(p_base + k)));
+    }
+    pl.facts.iter().try_for_each(|fact| suppose(false, ctx, fact, &env, &mut g, stream))?;
     pl.arrays.iter().try_for_each(|said| said.suppose(ctx, &env, &mut g, stream))?;
     Ok((env, g))
 }
@@ -529,6 +601,7 @@ mod tests {
             marked_frame_result: HashSet::new(),
             decreases: None,
             arrays: Vec::new(),
+            places: Vec::new(),
             is_join: false,
             drop_arrays: Vec::new(),
         };

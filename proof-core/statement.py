@@ -326,37 +326,6 @@ class Definitions(dict):
         return tuple(out)
 
 
-def with_numbers(e, consts):
-    """The expression with each constant that it names as the number that it is. (It binds no name.)"""
-    if isinstance(e, list): return [with_numbers(x, consts) for x in e]
-    if not isinstance(e, tuple): return e
-    if e[0] == "name" and e[1] in consts: return consts[e[1]] if isinstance(consts[e[1]], tuple) else ("num", consts[e[1]])
-    return tuple(with_numbers(x, consts) for x in e)
-
-
-def linear_expr(e, num_args, consts=None, _seen=()):
-    """Parse a linear integer combination of number parameters (resolving non-shadowed integer constants):
-    returns (const, {name: coeff}) or None."""
-    if isinstance(e, int): return (e, {})                   # (the value of a constant)
-    if e[0] == "num": return (e[1], {})
-    if e[0] == "name" and e[1] in num_args: return (0, {e[1]: 1})
-    if e[0] == "name" and consts and e[1] in consts and e[1] not in _seen:
-        return linear_expr(consts[e[1]], num_args, consts, _seen + (e[1],))
-    if e[0] == "bin" and e[1] in ("+", "-"):
-        a, b = linear_expr(e[2], num_args, consts, _seen), linear_expr(e[3], num_args, consts, _seen)
-        if a is None or b is None: return None
-        sign = 1 if e[1] == "+" else -1
-        c = dict(a[1])
-        for k, v in b[1].items(): c[k] = c.get(k, 0) + sign * v
-        return (a[0] + sign * b[0], c)
-    if e[0] == "bin" and e[1] == "*":
-        a, b = linear_expr(e[2], num_args, consts, _seen), linear_expr(e[3], num_args, consts, _seen)
-        if a is None or b is None: return None
-        if not a[1]: return (a[0] * b[0], {k: a[0] * v for k, v in b[1].items()})
-        if not b[1]: return (b[0] * a[0], {k: b[0] * v for k, v in a[1].items()})
-    return None
-
-
 def stack_bits_spec(e, num_args):
     """Parse `BASE + STEP * bits((ARG - SUB) / DIV)` (with optional `- SUB` and `/ DIV`), or None."""
     if not (e[0] == "bin" and e[1] == "+" and e[2][0] == "num" and e[2][1] >= 0): return None
@@ -528,90 +497,9 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     for what in c["needs"]:
         if not re.fullmatch(r"[a-z0-9]+", what): raise SystemExit(f"statement: the contract of {name} has a `needs` line the verifier in Lean does not read yet")
         out.append(f"needs {what}")
-    def _fmt_req_expr(ex):
-        if not isinstance(ex, tuple) or not ex:
-            return str(ex)
-        k = ex[0]
-        if k == "num": return str(ex[1])
-        if k == "name": return str(ex[1])
-        if k == "bin": return f"{_fmt_req_expr(ex[2])} {ex[1]} {_fmt_req_expr(ex[3])}"
-        if k == "call": return f"{ex[1]}({', '.join(_fmt_req_expr(a) for a in ex[2])})"
-        if k == "index": return f"{_fmt_req_expr(ex[1])}[{_fmt_req_expr(ex[2])}]"
-        if k == "un": return f"{ex[1]}{_fmt_req_expr(ex[2])}"
-        return str(ex)
-
-    def _req_why(ex):
-        if not isinstance(ex, tuple) or not ex:
-            return "not a linear comparison over numeric parameters"
-        k = ex[0]
-        if k == "call":
-            return f"call to `{ex[1]}(...)` is not allowed in `requires`"
-        if k == "index":
-            return "buffer indexing is not allowed in `requires`"
-        if k == "bin":
-            if ex[1] in ("||", "&&"):
-                return f"boolean `{ex[1]}` is not allowed in `requires` (write separate `requires` clauses)"
-            if ex[1] in ("%", "/", "&", "|", "^", "<<", ">>", "*%"):
-                return f"operator `{ex[1]}` is not linear in `requires` (use `aligned(x, A)` for alignment)"
-            for sub in (ex[2], ex[3]):
-                w = _req_why(sub)
-                if "is not allowed" in w or "is not linear" in w:
-                    return w
-        return "not a linear expression over numeric parameters"
-
-    numbers = {x: v for x, v in dict(consts).items() if x not in names}
+    scope = Scope(consts, frozenset(names))
     for e in c["asks"]:
-        e = with_numbers(e, numbers)
-        # `requires NAME >= K`, `requires NAME < K`: what the caller sees to, of a number in a register
-        # (`NAME <= K` is `NAME < K + 1`)
-        if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and e[2][1] in num_args
-                and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64): out.append(f"{'atleast' if e[1] == '>=' else 'below'} {e[2][1]} {e[3][1]}")
-        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "num" and e[3][0] == "name" and e[3][1] in num_args
-                and 0 <= e[2][1] < 2 ** 64): out.append(f"atleast {e[3][1]} {e[2][1]}")
-        elif (e[0] == "bin" and e[1] == "<" and e[2][0] == "num" and e[3][0] == "name" and e[3][1] in num_args
-                and 0 <= e[2][1] < 2 ** 64 - 1): out.append(f"atleast {e[3][1]} {e[2][1] + 1}")
-        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "name" and e[2][1] in num_args
-                and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64 - 1): out.append(f"below {e[2][1]} {e[3][1] + 1}")
-        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "bin" and e[2][1] == "+"
-                and e[2][2][0] == "bin" and e[2][2][1] == "*"
-                and e[2][2][2][0] == "num" and e[2][2][2][1] > 0
-                and e[2][2][3][0] == "name" and e[2][2][3][1] in num_args
-                and e[2][3][0] == "num" and e[3][0] == "num"
-                and 0 <= e[2][3][1] <= e[3][1] and (e[3][1] - e[2][3][1]) // e[2][2][2][1] < 2 ** 64 - 1):
-            out.append(f"below {e[2][2][3][1]} {(e[3][1] - e[2][3][1]) // e[2][2][2][1] + 1}")
-        elif e[0] == "bin" and e[1] == "==":
-            la, lb = linear_expr(e[2], num_args, consts), linear_expr(e[3], num_args, consts)
-            if la is None or lb is None:
-                raise SystemExit(
-                    f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
-                    f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
-                )
-            for k, cs in (
-                (lb[0] - la[0], {a: lb[1].get(a, 0) - la[1].get(a, 0) for a in set(la[1]) | set(lb[1])}),
-                (la[0] - lb[0], {a: la[1].get(a, 0) - lb[1].get(a, 0) for a in set(la[1]) | set(lb[1])}),
-            ):
-                pairs = " ".join(f"{a} {cs[a]}" for a, _ in c["args"] if cs.get(a, 0) != 0)
-                out.append(f"linpre {k}" + (f" {pairs}" if pairs else ""))
-        elif e[0] == "bin" and e[1] in ("<=", "<", ">=", ">"):
-            la, lb = linear_expr(e[2], num_args, consts), linear_expr(e[3], num_args, consts)
-            if la is None or lb is None:
-                raise SystemExit(
-                    f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
-                    f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
-                )
-            if e[1] in ("<=", "<"):
-                k = lb[0] - la[0] - (1 if e[1] == "<" else 0)
-                cs = {a: lb[1].get(a, 0) - la[1].get(a, 0) for a in set(la[1]) | set(lb[1])}
-            else:
-                k = la[0] - lb[0] - (1 if e[1] == ">" else 0)
-                cs = {a: la[1].get(a, 0) - lb[1].get(a, 0) for a in set(la[1]) | set(lb[1])}
-            pairs = " ".join(f"{a} {cs[a]}" for a, _ in c["args"] if cs.get(a, 0) != 0)
-            out.append(f"linpre {k}" + (f" {pairs}" if pairs else ""))
-        else:
-            raise SystemExit(
-                f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
-                f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
-            )
+        out.append("ask " + sexp_assert(e, scope))
     if c["decreases"]:
         if c["decreases"][0] == "name" and c["decreases"][1] in num_args:
             out.append(f"fndecreases {c['decreases'][1]}")
@@ -667,7 +555,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     if [arg for arg in out_only if arg in c["trace"]]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).
-    scope = Scope(consts, frozenset(names))
     for te in c.get("trace_exprs", []):
         out.append("traceexpr " + sexp(te, scope))
     if c.get("result_dep") is not None:
@@ -686,8 +573,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
     for x, run, off, sz in c.get("places", ()):
         out.append(f"left {x} {run} {off} {sz}")
-    for rb_run, rb_off, rb_sz, rb_bd in c.get("reg_bounds", ()):
-        out.append(f"rbelow {rb_run} {rb_off} {rb_sz} {rb_bd}")
     pf_scope = scope.with_name("result")
     for x, *_ in c.get("places", ()):
         pf_scope = pf_scope.with_name(x)

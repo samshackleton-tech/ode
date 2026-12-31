@@ -50,8 +50,6 @@ pub struct Piece {
     pub lo: Row,
     pub len: Row,
     pub says: Vec<Says>,
-    /// (place, bytes, bound): the number there is below the bound.
-    pub bounds: Vec<(Int, usize, Int)>,
     /// It is known not to depend on what is kept out of the trace.
     pub quiet: bool,
 }
@@ -77,7 +75,7 @@ pub fn at_once(facts: &FactList, g: &Row) -> bool {
 
 impl Piece {
     pub fn new(area: Area, lo: Row, len: Row, says: Vec<Says>, quiet: bool) -> Self {
-        Piece { area, lo, len, says, bounds: Vec::new(), quiet }
+        Piece { area, lo, len, says, quiet }
     }
 
     pub fn hi(&self) -> Row {
@@ -111,7 +109,7 @@ impl Piece {
     }
 
     /// The other piece lies wholly under this one: nobody comes to it any more.
-    fn covers(&self, older: &Piece) -> bool {
+    pub fn covers(&self, older: &Piece) -> bool {
         if self.area != older.area {
             return false;
         }
@@ -636,7 +634,7 @@ pub fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size:
 }
 
 /// The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte of a
-/// value, in this order. (Eight bytes are two words before they are bytes of a value.) Where the piece bounds it, it is below that.
+/// value, in this order. (Eight bytes are two words before they are bytes of a value.)
 fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let k = st.facts.const_of(&r_sub(o, &p.lo));
     let r = if let (Some(x), Some(k), Some(n)) = (p.num(), &k, number(&p.len)) {
@@ -661,11 +659,6 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
     if size == 4 && p.has_words() {
         if let Some(id) = number(o).and_then(|at| st.word_at(p.area, at)) {
             st.is_term(&r, id);
-        }
-    }
-    if let Some(at) = number(o) {
-        for (_, _, bound) in p.bounds.iter().filter(|(c, n, _)| c == at && *n == size) {
-            st.facts.push(r_sub(&r_const(bound - 1), &r));
         }
     }
     Ok(r)

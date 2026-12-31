@@ -871,7 +871,8 @@ def _place_field(line):
 _OPERAND = re.compile(r'(?<![.\w])([A-Za-z_]\w*)(\s*\()?')
 
 
-_BINDING = re.compile(r'^(\s*(?:name|slot)\s+)(\w+)(\s*=.*)$')
+_BINDING = re.compile(r'^(\s*(?:name|slot|at)\s+)(\w+)(\s*=.*)$')
+_AT_BINDING = re.compile(r'^(\s*at\s+)(\w+)(\s*=\s*)(\w+|-\d+)(\s+\d+\s+\d+(?:\s+quiet)?\s*\n?)$')
 
 
 def _place_sites(text):
@@ -884,7 +885,10 @@ def place_references(text):
     """Free references in source expressions, in the same scopes as remap_places."""
     for lines, local in _place_sites(text):
         for line in lines:
-            if field := _place_field(line):
+            if am := _AT_BINDING.match(line):
+                if not am[4].startswith('-'):
+                    yield am[4], False
+            elif field := _place_field(line):
                 for word, call in _OPERAND.findall(field[2]):
                     if call or word not in local:
                         yield word, bool(call)
@@ -918,7 +922,9 @@ def remap_places(text, definitions, names):
             return local.get(word, names.get(word, word))
 
         for line in lines:
-            if _BINDING.match(line):
+            if am := _AT_BINDING.match(line):
+                yield am[1] + local[am[2]] + am[3] + names.get(am[4], am[4]) + am[5]
+            elif _BINDING.match(line):
                 yield _BINDING.sub(lambda m: m[1] + local[m[2]] + m[3], line)
             elif m := _place_field(line):
                 yield m[1] + _OPERAND.sub(replace, m[2]) + m[3]
@@ -945,9 +951,12 @@ def remap_proof_expr(line, top_map, names):
 
 def remap_proof_field(line, top_map, names):
     """In proof records an array that a clause is about sits outside the expression, as do those that a place drops."""
-    if names and (m := re.match(r' *(?:array +[^ ]+|drop_array .*)', line)):
-        tag, runs = re.match(r'( *[^ ]+)(.*)', m[0]).groups()
-        line = tag + re.sub(r'[^ ]+', lambda m: names.get(m[0], m[0]), runs) + line[m.end():]
+    if names:
+        if m := re.match(r'( *at +[^ ]+ +)([^ ]+)', line):
+            line = m[1] + names.get(m[2], m[2]) + line[m.end():]
+        elif m := re.match(r' *(?:array +[^ ]+|drop_array .*)', line):
+            tag, runs = re.match(r'( *[^ ]+)(.*)', m[0]).groups()
+            line = tag + re.sub(r'[^ ]+', lambda m: names.get(m[0], m[0]), runs) + line[m.end():]
     return remap_proof_expr(line, top_map, names)
 
 

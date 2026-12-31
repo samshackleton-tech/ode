@@ -621,8 +621,7 @@ theorem Sym.nameWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
       have at_ : ∀ k : Nat, q.area.addr ctx s0 (ev ρ1 q.lo + k) = q.area.addr ctx s0 (lo + k) := fun k => by rw [elo]
       have hin' : ∀ k : Nat, k < n → q.area.inside ctx s0 (ev ρ1 q.lo + k) := fun k hk => by rw [elo]; exact hin k hk
       refine ⟨ρ1, ⟨C1.agree, C1.mono, ?_, W1.write ⟨C1.wf.pieces q mq |>.lo, C1.wf.pieces q mq |>.len, fun y hy => ?_⟩, C1.ext⟩, fun m Mm => ?_⟩
-      · refine Holds.write (q := { q with says := q.says ++ [.words (s.newWords (n / 4) ps).1] }) (mem := st.mem) E H1 (elen ρ1) hin' (fun _ _ => rfl) (fun y hy => ?_) (fun k hk y hy => ?_) fun o m b hb all =>
-          C1.holds.pieces.below q.area q mq o m b hb fun k hk => top (all k hk)
+      · refine Holds.write (q := { q with says := q.says ++ [.words (s.newWords (n / 4) ps).1] }) (mem := st.mem) E H1 (elen ρ1) hin' (fun _ _ => rfl) (fun y hy => ?_) (fun k hk y hy => ?_)
         · rcases List.mem_append.mp hy with hy | hy
           · exact C1.holds.pieces.good q mq y hy
           · rw [List.mem_singleton.mp hy]; trivial
@@ -676,7 +675,7 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
   have hlen : ev ρ' (Lin.const (t.n : Int)) = t.n := ev_const ..
   have ins' : ∀ k : Nat, k < t.n → t.a.inside ctx s0 (ev ρ' (Lin.const t.o) + k) := fun k hk => by rw [ev_const]; exact ins k hk
   refine ⟨ρ', ⟨ag, Nat.le_trans (Nat.le_add_right _ c.regs) (Nat.le_add_right _ _), ?_, ?_, ext⟩, hret', Nat.le_add_right _ _, fun m m' hm hc Mm => ?_⟩
-  · refine Holds.write (mem := s2.mem) (n := t.n) E H1 hlen ins' (fun y hy => ?_) (fun y hy => ?_) (fun k hk y hy => ?_) (fun o m b hb all => ?_)
+  · refine Holds.write (mem := s2.mem) (n := t.n) E H1 hlen ins' (fun y hy => ?_) (fun y hy => ?_) (fun k hk y hy => ?_)
     · simp only [ev_const] at hy; simp [beforeWrites, outside hy]
     · rw [Piece.ev_hi]
       dsimp only
@@ -689,7 +688,6 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
       rcases List.mem_cons.mp hy with rfl | hy
       · exact words_so n4 (fun k hk => by rw [hden k hk, getD_of_lt _ _ (by simp; omega), List.getElem_map, List.getElem_range]) t.o hk
       · exact Says.so_mono (hsays y hy).1 ag wf.words.table wf.words.atoms ext ((hsays y hy).2.2 k hk)
-    · cases hb
   · exact W1.write ⟨bounded_const .., bounded_const .., fun y hy => by
       rcases List.mem_cons.mp hy with rfl | hy
       · exact lt
@@ -798,7 +796,7 @@ theorem args_keys {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {T : 
 
 /-- What a call of a function that writes a run may be taken by: shown from where the runs lie. -/
 theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
-    (H : Holds ctx s0 ρ s st) (hq : q.fits) {items rest : Items} (hbounds : callBoundsOk s c items = .ok ((), rest))
+    (H : Holds ctx s0 ρ s st) (hq : q.fits)
     {t : Target} {run : String} {r : Nat} (houts : c.outs = [(run, r, t.n)]) (K : t.Ok ctx s0 sp (entry.reg r))
     (hio : c.inouts = [] ∨ c.inouts = [(run, r, t.n)] ∧ Handed ctx s0 (ctx.contract.perm s0).read (st.reg RSP) (entry.reg r) t.n)
     (regions : ∀ r l, (r, l) ∈ c.regions → Placed ctx s0 sp t (entry.reg r) (l.val entry)) :
@@ -807,7 +805,7 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
   have hs : -(ctx.contract.stackAt s0 : Int) ≤ sp := by have := A.low; omega
   have single : ∀ {x r' m}, (x, r', m) ∈ c.outs → r' = r ∧ m = t.n := fun {x r' m} hm => by
     rw [houts, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; exact ⟨h1, h2⟩
-  refine A.pre E H hq hbounds (fun r l m => (regions r l m).handed E A.here) (fun x r' m hm => ?_)
+  refine A.pre E H hq (fun r l m => (regions r l m).handed E A.here) (fun x r' m hm => ?_)
     (fun x r' m hm => by obtain ⟨rfl, rfl⟩ := single hm; exact K.handed E A.here) (by rw [houts]; exact List.pairwise_singleton _ _)
     (fun x r' m hm r'' l m' => by obtain ⟨rfl, rfl⟩ := single hm; exact ((regions r'' l m').apart E hs K).symm)
   rcases hio with hio | ⟨hio, h⟩
@@ -1285,9 +1283,8 @@ theorem symCallWrites_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
       obtain ⟨ρ3, C3, marks3⟩ := Sym.nameWords_sound E C2.holds C2.wf n4 K.inside (fun k _ => E.addr_add i0) (fun p mp k mk => Key.wf_mono C2.mono C2.ext.le (hkeys p mp k mk)) say
       exact ⟨ρ3, C2.then C3, fun m m' hm hc Mm => marks3 m' (marks m m' hm hc Mm)⟩
     · -- by words
-      obtain ⟨_, _, hbounds, h⟩ := V.bind_ok h
       obtain ⟨run, ho, _, _, _⟩ := Contract.writes_spec hwr
-      obtain ⟨pre, read, write⟩ := A1.preW E C1.holds hq hbounds (t := ⟨a, lo, n⟩) ho K (by
+      obtain ⟨pre, read, write⟩ := A1.preW E C1.holds hq (t := ⟨a, lo, n⟩) ho K (by
         rcases Contract.inouts_of ho with hio | hio
         · exact Or.inl hio
         · exact Or.inr ⟨hio, G.handed E K A1.here (by rw [hio]; exact List.cons_ne_nil _ _)⟩) hregions

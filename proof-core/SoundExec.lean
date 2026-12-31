@@ -3100,7 +3100,7 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
       (∀ r l, (r, l) ∈ regionsIn c args regs →
         ∃ o lr, (o, lr) ∈ reads ∧ (s_in.reg r : Int) = (s0.reg RSP : Int) + o ∧
           (l.val s_in : Int) = rowEval ρ lr ∧ sym.spOff ≤ o ∧ 0 ≤ rowEval ρ lr ∧ o + rowEval ρ lr ≤ 0) ∧
-      (∀ x b r, (x, b) ∈ c.bounds → regOfIn x args regs = some r →
+      (∀ x b r, (x, b) ∈ c.asks.filterMap askBound → regOfIn x args regs = some r →
         (∃ k, (x, k) ∈ args ∧ match k with | .number => True | _ => False) →
         s_in.reg r < b) ∧
       (∀ p ∈ outs0, p ∈ outs) ∧
@@ -3649,10 +3649,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
   simp only [hclT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   unfold callClausesOk at hclT
   simp only [Bool.and_eq_true] at hclT
-  obtain ⟨⟨⟨⟨⟨⟨⟨hregBds0, hpreLines0⟩, hatLeast0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
-  have hregBds : c.regBounds = [] := List.isEmpty_iff.mp hregBds0
-  have hpreLines : c.preLines = [] := List.isEmpty_iff.mp hpreLines0
-  have hatLeast : c.atLeast = [] := List.isEmpty_iff.mp hatLeast0
+  obtain ⟨⟨⟨⟨hstackBits, hinouts0⟩, hdist⟩, hasksNum⟩, hresDisj⟩ := hclT
   have hinouts : c.inouts = [] := List.isEmpty_iff.mp hinouts0
   cases halT : checkCallAligns sym c
   case false => simp only [halT, Bool.not_false, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
@@ -3758,9 +3755,94 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
       | false => rfl
       | true => have := hinOutSub a ho; rw [hnotF] at this; exact Bool.noConfusion this
   have hpreIn : c.pre q s_in := by
+    have hargsLen : ∀ (as : List (String × Kind)) (rs : List Nat) s0' o0 r0 b0 s' o' r' b' idx0 idx1,
+        checkCallArgs sym c as rs s0' o0 r0 b0 arr idx0 = .ok ((s', o', r', b'), idx1) → as.length ≤ rs.length := by
+      intro as; induction as with
+      | nil => intros; exact Nat.zero_le _
+      | cons hd tl ih =>
+        intro rs s0' o0 r0 b0 s' o' r' b' idx0 idx1 hk
+        rcases hd with ⟨nm, kd⟩
+        cases rs with
+        | nil => cases kd <;> (simp [checkCallArgs] at hk; exact (evErr_ok hk).elim)
+        | cons r rt =>
+          refine Nat.succ_le_succ ?_
+          cases kd with
+          | out n =>
+            simp only [checkCallArgs] at hk
+            cases h1 : sym.getReg r <;> simp only [h1] at hk; · exact (evErr_ok hk).elim
+            next rv =>
+              cases h2 : rowSpOff rv <;> simp only [h2] at hk; · exact (evErr_ok hk).elim
+              by_cases hsp : sym.spOff ≤ ‹_› ∧ ‹_› + (n : Int) ≤ 0
+              · simp only [hsp, decide_true, Bool.true_and] at hk; exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+              · simp [hsp] at hk; exact (evErr_ok hk).elim
+          | inout _ => simp [checkCallArgs] at hk; exact (evErr_ok hk).elim
+          | number =>
+            simp only [checkCallArgs] at hk
+            cases h1 : sym.getReg r <;> simp only [h1] at hk; · exact (evErr_ok hk).elim
+            obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+            obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+            obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+            exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+          | bytes lenNm =>
+            simp only [checkCallArgs] at hk
+            cases h1 : sym.getReg r <;> cases h2 : c.regOf lenNm <;> simp only [h1, h2] at hk
+            any_goals exact (evErr_ok hk).elim
+            next rv lr =>
+              cases h3 : rowSpOff rv <;> cases h4 : sym.getReg lr <;> simp only [h3, h4] at hk
+              any_goals exact (evErr_ok hk).elim
+              next off _ =>
+                by_cases hsp : sym.spOff ≤ off
+                · simp only [hsp, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hk
+                  obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+                  obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+                  by_cases hms : matchStdinSlice sym off ‹_› = true
+                  · simp only [hms, ↓reduceIte] at hk
+                    obtain ⟨_, _, _, hk⟩ := evBind_ok hk; exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+                  · simp only [hms, Bool.false_eq_true, ↓reduceIte] at hk
+                    cases hm2 : matchStdinAtOff sym off <;> simp only [hm2] at hk
+                    · exact (evErr_ok hk).elim
+                    · obtain ⟨_, _, _, hk⟩ := evBind_ok hk; obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+                      obtain ⟨_, _, _, hk⟩ := evBind_ok hk; exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+                · simp only [hsp, decide_false, Bool.not_false, ↓reduceIte] at hk; exact (evErr_ok hk).elim
+          | bytesConst n =>
+            simp only [checkCallArgs] at hk
+            cases h1 : sym.getReg r <;> simp only [h1] at hk; · exact (evErr_ok hk).elim
+            next rv =>
+              cases h2 : rowSpOff rv <;> simp only [h2] at hk; · exact (evErr_ok hk).elim
+              next off =>
+                cases hsp : (decide (sym.spOff ≤ off) && decide (off + (n : Int) ≤ 0))
+                · simp only [hsp, Bool.not_false, ↓reduceIte] at hk; exact (evErr_ok hk).elim
+                · simp only [hsp, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hk
+                  cases hm1 : matchSpecBytes sym off n <;> simp only [hm1] at hk
+                  · cases hm2 : matchStdinAtOff sym off <;> simp only [hm2] at hk
+                    · exact (evErr_ok hk).elim
+                    · obtain ⟨_, _, _, hk⟩ := evBind_ok hk; obtain ⟨_, _, _, hk⟩ := evBind_ok hk
+                      obtain ⟨_, _, _, hk⟩ := evBind_ok hk; exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+                  · exact ih rt _ _ _ _ _ _ _ _ _ _ hk
+    have hnumLookup : ∀ (as : List (String × Kind)) (rs : List Nat) (x : String),
+        allDistinctStr (as.map Prod.fst) = true → (x, .number) ∈ as → as.length ≤ rs.length →
+        ∃ r, regOfIn x as rs = some r ∧ (envIn c s_in as rs).lookup x = some (.int (s_in.reg r)) := by
+      intro as; induction as with
+      | nil => intro _ _ _ hm _; cases hm
+      | cons hd tl ih =>
+        intro rs x hd0 hm hlen
+        rcases hd with ⟨nm, kd⟩
+        cases rs with
+        | nil => simp at hlen
+        | cons r rt =>
+          simp only [List.map_cons, allDistinctStr, Bool.and_eq_true, Bool.not_eq_true'] at hd0
+          rcases List.mem_cons.mp hm with heq | hm'
+          · injection heq with h1 h2; subst h1 h2
+            exact ⟨r, by simp [regOfIn], by simp [envIn]⟩
+          · have hne : x ≠ nm := fun heq => by
+              subst heq
+              have hmem : x ∈ tl.map Prod.fst := List.mem_map.mpr ⟨(x, .number), hm', rfl⟩
+              rw [list_contains_iff_mem.mpr hmem] at hd0; cases hd0.1
+            obtain ⟨r', hrg', hlk'⟩ := ih rt x hd0.2 hm' (Nat.le_of_succ_le_succ hlen)
+            exact ⟨r', by simp [regOfIn, beq_false_of_ne (Ne.symm hne), hrg'], (envIn_cons_lookup_ne hne).trans hlk'⟩
     unfold Contract.pre
     refine ⟨afterCall_rip p q i s, afterCall_small H.small, by omega, by omega, hqfits,
-      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro r l hm; obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hm
       exact ⟨by omega, Or.inr (by omega)⟩
     · intro x r n hm; rw [hcOutsEq] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
@@ -3770,24 +3852,51 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
       have hd := checkOutsVsReads_sound H.facts hovs outOff outSz (by rw [hOutsEq]; simp) o' lr' hmr'
       omega
     · rw [hcOutsEq]; exact List.Pairwise.cons (fun _ h => by cases h) List.Pairwise.nil
-    · intro x b hbm r hrg
-      have hnum := (List.all_eq_true.mp hboundsNum) (x, b) hbm
-      obtain ⟨⟨y, ky⟩, hyMem, hyB⟩ := List.any_eq_true.mp hnum
-      simp only [Bool.and_eq_true, beq_iff_eq] at hyB
-      obtain ⟨rfl, hky⟩ := hyB
-      exact hBds y b r hbm hrg ⟨ky, hyMem, by cases ky <;> simp at hky ⊢⟩
-    · intro _ _ h; rw [hatLeast] at h; cases h
     · cases ha : c.arm64
       · simp only [ha, Bool.false_eq_true, ↓reduceIte, hspIn, Contract.slot]; omega
       · simp only [ha, ↓reduceIte, hspIn, Contract.slot]; omega
-    · intro _ _ h; rw [hpreLines] at h; cases h
     · exact checkCallAligns_sound H hsp16 hargRegOk halT
     · intro x y L hdm _ bx lx by_ ly hbx hby j1 hj1 j2 hj2
       obtain ⟨rfl, ox, lrx, oy, lry, hlx, hly, hsep⟩ := checkDeclaredDisjoint_sound H.facts hdisj x y L hdm
       obtain ⟨hx1, hx2⟩ := hAcc.allBOk x ox lrx hlx bx lx hbx
       obtain ⟨hy1, hy2⟩ := hAcc.allBOk y oy lry hly by_ ly hby
       omega
-    · intro _ _ _ _ h; rw [hregBds] at h; cases h
+    · intro e hm
+      have ha := (List.all_eq_true.mp hasksNum) e hm
+      cases hab : askBound e with
+      | none => rw [hab] at ha; cases ha
+      | some xb =>
+        rcases xb with ⟨x, b⟩
+        rw [hab] at ha
+        obtain ⟨⟨y, ky⟩, hyMem, hyB⟩ := List.any_eq_true.mp ha
+        simp only [Bool.and_eq_true, beq_iff_eq] at hyB
+        obtain ⟨rfl, hky⟩ := hyB
+        have hxNum : (y, .number) ∈ c.args := by cases ky <;> simp at hky; exact hyMem
+        obtain ⟨r, hrg, hlk⟩ := hnumLookup c.args c.argRegs y hdist hxNum (hargsLen _ _ _ _ _ _ _ _ _ _ _ _ hargs)
+        have hlt : s_in.reg r < b := hBds y b r (List.mem_filterMap.mpr ⟨e, hm, hab⟩) hrg ⟨.number, hxNum, trivial⟩
+        unfold askBound at hab
+        split at hab
+        · next x' n =>
+          by_cases hn0 : 0 ≤ n
+          · simp only [hn0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hab
+            obtain ⟨rfl, rfl⟩ := hab
+            have hne1 : ("<" == "&&") = false := rfl
+            have hne2 : ("<" == "||") = false := rfl
+            have hne3 : ("<" == "==") = false := rfl
+            simp only [Asserts, hne1, hne2, hne3, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨s_in.reg r, n, ⟨1, hlk⟩, ⟨1, by simp [evalSpec, hn0]⟩, by simp [binop]; omega⟩
+          · simp [hn0] at hab
+        · next x' n =>
+          by_cases hn0 : 0 ≤ n
+          · simp only [hn0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hab
+            obtain ⟨rfl, rfl⟩ := hab
+            have hne1 : ("<=" == "&&") = false := rfl
+            have hne2 : ("<=" == "||") = false := rfl
+            have hne3 : ("<=" == "==") = false := rfl
+            simp only [Asserts, hne1, hne2, hne3, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨s_in.reg r, n, ⟨1, hlk⟩, ⟨1, by simp [evalSpec, hn0]⟩, by simp [binop]; omega⟩
+          · simp [hn0] at hab
+        · cases hab
   refine RunsExec.call (execPerm spec.stack s0) p (ExecPost spec defs input) s io i name q
     (c.perm s_in) (c.post defs s_in) c.keeps hfetch hcall hfind ?_ ?_ ?_
     (hmeets s_in hclearIn hpreIn)

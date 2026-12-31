@@ -41,9 +41,12 @@ def WordSoundOut (tabText : String) (arm : Bool) (initial final : State) : Prop 
       decNops r.id = r.fields.length)
 
 private theorem word_pre_lt {arm : Bool} {pr : Program} {initial : State}
-    (hpre : (Arm64Tab.order arm).pre pr initial) : wordIn arm initial < 4294967296 :=
-  hpre.2.2.2.2.2.2.2.2.1 "a1" 4294967296 (List.Mem.head _) (if arm then 1 else 6)
-    (by cases arm <;> decide)
+    (hpre : (Arm64Tab.order arm).pre pr initial) : wordIn arm initial < 4294967296 := by
+  obtain ⟨x, y, ⟨fx, vx⟩, ⟨fy, vy⟩, hlt⟩ := hpre.2.2.2.2.2.2.2.2.2.2.2 _ (List.Mem.head _)
+  cases fx; · cases vx
+  cases fy; · cases vy
+  cases arm <;> simp [Arm64Tab.order, evalSpec, Contract.env, envIn, Contract.argRegs, argRegsArm, argRegsX86, List.lookup] at vx vy <;>
+    subst vx vy <;> simp [binop] at hlt <;> simp [wordIn] <;> omega
 
 theorem word_observed {tabText : String} {arm : Bool} {initial final : State} (htab : checkTabText tabText = true) (hw : wordIn arm initial < 4294967296)
     (post : (Arm64Tab.order arm).post Arm64Tab.text initial final) : WordSoundOut tabText arm initial final := by

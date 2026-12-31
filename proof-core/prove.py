@@ -122,7 +122,7 @@ def places(places_text, keep={}, marked={}, regs=None, marked_result={}, marked_
     for kind, at, body in _sites(places_text):
         if kind == "wrap":  # Used during search, not a proof declaration.
             continue
-        clauses, named, also, memory, slots, kept, kept_vec, dropped = [], [], [], [], [], [], [], []
+        clauses, named, also, memory, ats, slots, kept, kept_vec, dropped = [], [], [], [], [], [], [], [], []
         measure = None
         for line in body:
             m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)
@@ -140,6 +140,11 @@ def places(places_text, keep={}, marked={}, regs=None, marked_result={}, marked_
             if m:
                 clauses.append(f"slot {m[1]} {m[2]}")
                 slots.append(int(m[2]))
+                continue
+            m = re.fullmatch(r"at (\w+) = (\w+|-\d+) (\d+) (\d+)( quiet)?", line)
+            if m:
+                q = "" if m[1] in drop_quiet.get(at, ()) or m[2] in drop_quiet.get(at, ()) else (m[5] or "")
+                ats.append(f"at {m[1]} {m[2]} {m[3]} {m[4]}{q}")
                 continue
             if line.startswith("fact "):
                 clauses.append("fact " + sexp_assert(_parse_expr(line[5:], fact=True)))
@@ -166,14 +171,14 @@ def places(places_text, keep={}, marked={}, regs=None, marked_result={}, marked_
         if at == 0:
             if memory:
                 raise SystemExit("prove: a place at entry cannot assert a written range")
-            if measure is not None or any(c.startswith("fact ") for c in clauses):
+            if not ats and (measure is not None or any(c.startswith("fact ") for c in clauses)):
                 out.extend(["check 0", *clauses])
                 if measure is not None:
                     out.append(f"fact (bin >= {measure} (num 0))")
 
         # Emit after the last field. A measure does not end the block.
         join = kind == "join"
-        out.extend([f"{'join' if join else 'place'} {at}", *clauses])
+        out.extend([f"{'join' if join else 'place'} {at}", *ats, *clauses])
         out.append("keep " + " ".join(r for r in reg_list if r and (join or r not in named or r in also)
                                        and r in keep.get(at, reg_list)))
         saved = [o for o in slots if o not in loose_frame.get(at, [])] if join else kept
@@ -2023,7 +2028,7 @@ class Prover:
             if m: raise MarkedFrameResult(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedFrame(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
-            m = re.search(r"at the place (\d+) what `(\S+)` holds may depend on values kept out of the trace", said)
+            m = re.search(r"at the (?:join )?place (\d+) what `(\S+)` holds may depend on values kept out of the trace", said)
             if m: raise DropQuiet(int(m.group(1)), m.group(2))
             if "a path returns to it" in said:
                 self.last = said; self.last_proof = proof
@@ -2166,7 +2171,7 @@ class Prover:
                     # needs inequalities instead. Try the merged state, but
                     # restore the signs before splitting on a field.
                     weighted = any(abs(c) > 1 for _, c in d_row.c)
-                    with self.speculative(merge=weighted) as ok:
+                    with self.speculative(restore_diag=True, merge=weighted) as ok:
                         done = self.solve(proof + ['t neq 0'], allow_split=allow_split,
                                           split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
@@ -2192,6 +2197,7 @@ class Prover:
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
                 at_call = self._before_cut(proof, rep)
+                at_call_fail = None
                 for g, raw_g in zip(goals, raw_goals):
                     if not g.c or any(f.c == g.c and f.k <= g.k for f in facts): continue        # (a fact says it at once)
                     if refutation(facts + [negation(g)]) is None and not (rep.thing or len(rep.before) > 2): continue
@@ -2208,6 +2214,10 @@ class Prover:
                                 if done is not None:
                                     ok[0] = True
                                     return done
+                                if self.best_last is not None:
+                                    at_call_fail = (self.best_last_proof, self.best_last, self.best_last_in_spec)
+                                elif at_call_fail is None:
+                                    at_call_fail = (cand, ans_rep.raw, in_spec)
                         continue
                     # Before an `ensures`: `t next` passes any earlier point that takes rows and lacks nothing.
                     for passed in range(9):
@@ -2219,6 +2229,9 @@ class Prover:
                     if next_rep is not None:
                         break
                 if next_rep is None:                           # none has: each can be a case of its own; or it is shown without (the bytes one by one)
+                    if at_call_fail is not None:
+                        self.fail(at_call_fail[0], at_call_fail[1], in_spec=at_call_fail[2])
+                        return None
                     done = None if at_call is not None else self._try_return_split(proof, rep, goals[:1], allow_split, split_depth, in_spec)
                     if done is None: done = self.solve(proof + ["t next"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is None: self.fail(proof, said)
@@ -2248,7 +2261,7 @@ class Prover:
                 proof = proof + ["t open 0"]
             elif what == "disj":                               # `a || b`: one of the two, or cases of the first comparison in it that is not decided here
                 for arm in ("t left", "t right"):
-                    with self.speculative() as ok:
+                    with self.speculative(restore_diag=True) as ok:
                         done = self.solve(proof + [arm], allow_split=allow_split,
                                           split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
@@ -2262,7 +2275,7 @@ class Prover:
                     if ans.is_need("disj"):
                         row, *facts = (parse_row(f, ans.sparse_rows) for f in ans.raw_facts)
                         if refutation(facts + [row]) is not None or refutation(facts + [negation(row)]) is not None: continue
-                    with self.speculative() as ok:
+                    with self.speculative(restore_diag=True) as ok:
                         done = self._solve_from(cases, ans, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
                             ok[0] = True
@@ -2670,7 +2683,7 @@ class Prover:
             elif what == "held" and rep.fresh:                 # a value becomes held here: held; in the search that opens such values, opened
                 self.saw_fresh = True
                 if self.open_new:
-                    with self.speculative() as ok_o:
+                    with self.speculative(restore_diag=True) as ok_o:
                         done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
                             ok_o[0] = True
@@ -2762,7 +2775,7 @@ class Prover:
                         self.last, self.last_proof = before, before_proof
                     if self.hard_refusal: return None
                     if rep.can_hold:
-                        with self.speculative() as ok_h:
+                        with self.speculative(restore_diag=True) as ok_h:
                             done = self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                             if done is not None:
                                 ok_h[0] = True
@@ -3137,7 +3150,11 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     p.close()
                     continue
                 except DropQuiet as e:
-                    drop_quiet.setdefault(e.args[0], []).append(e.args[1])
+                    cur = drop_quiet.setdefault(e.args[0], [])
+                    if e.args[1] in cur:
+                        p.close()
+                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    cur.append(e.args[1])
                     seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work

@@ -45,8 +45,8 @@ CASES = [
         "i 6 7 .ret\n"
         "arg a number\n"
         "arg b number\n"
-        "below a 100\n"
-        "below b 100\n"
+        "ask (bin < (name a) (num 100))\n"
+        "ask (bin < (name b) (num 100))\n"
         "result result\n"
         "postfact (bin <= (name result) (num 250))\n"
         "stack 0\n",
@@ -69,7 +69,7 @@ CASES = [
         "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
         "i 7 8 .ret\n"
         "arg a0 number\n"
-        "below a0 4\n"
+        "ask (bin < (name a0) (num 4))\n"
         "returns (ifx (bin < (name a0) (num 8)) (num 7) (num 9))\n",
         "for f\n"
         "t lt\n",
@@ -200,7 +200,7 @@ CASES = [
         "i 20 24 .ret\n"
         "arg a0 bytes a0_len\n"
         "arg a0_len number\n"
-        "atleast a0_len 16\n"
+        "ask (bin >= (name a0_len) (num 16))\n"
         "stack 16\n",
         "for accord_ivbnmck52kdegiz6ofleepgmhf42rgx4lks6viliyxnxl5dvetpq\n",
         "i 0 4 .sub_sp 0x10\ni 4 8 .ldr128 31 .x0 0x0\ni 8 12 .str128_sp 31 0x0\ni 12 16 .movi .x0 0x0\n", "i 0 4 .movi .x0 0x0\ni 4 8 .ldr128 31 .x0 0x0\ni 8 12 .str128_sp 31 0x0\ni 12 16 .sub_sp 0x10\n"),
@@ -272,7 +272,7 @@ CASES = [
         "i 41 42 .ret\n"
         "arg o out 32\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "ensures o (num 0) (num 32) (call __ode2_seq_eight_o_3 (name k))\n"
         "keeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9\n"
         "fn h1\n"
@@ -283,7 +283,7 @@ CASES = [
         "i 13 14 .ret\n"
         "arg a bytes 32\n"
         "arg i number\n"
-        "below i 8\n"
+        "ask (bin < (name i) (num 8))\n"
         "returns (bin + (bin + (bin + (index (name a) (bin * (num 4) (name i))) (bin * (num 256) (index (name a) (bin + (bin * (num 4) (name i)) (num 1))))) (bin * (num 65536) (index (name a) (bin + (bin * (num 4) (name i)) (num 2))))) (bin * (num 16777216) (index (name a) (bin + (bin * (num 4) (name i)) (num 3)))))\n"
         "fn accord_sdztbgk72fy5w4xi5fgrdi533x3vf3rt5n3qoehb6v4lp7wekkiq\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x28)\n"
@@ -297,8 +297,8 @@ CASES = [
         "i 31 32 .ret\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a0 100\n"
-        "below a1 8\n"
+        "ask (bin < (name a0) (num 100))\n"
+        "ask (bin < (name a1) (num 8))\n"
         "returns (call f0 (name a1) (name a0))\n"
         "stack 48\n"
         "def __ode2_seq_eight_o_3 k = (call le_bytes (num 4) (each (call f0 (name i) (name k)) i (num 0) (num 8)))\n"
@@ -542,7 +542,7 @@ CASES = [
         "i 40 44 .ret\n"
         "arg o out 16\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "ensures o (num 0) (num 16) (call __ode2_seq_bytes_o_2 (name k))\n"
         "keeps x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x0 x1 x2 x3 x4 x5 x6 x7 x9 x10 x11 x14 x15\n"
         "fn accord_6oczg74dmcxvcwlqjwuejn3tjdwbgd4ge5a4ut3esxzuoqajprmq\n"
@@ -575,8 +575,8 @@ CASES = [
         "i 100 104 .ret\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a0 16\n"
-        "below a1 100\n"
+        "ask (bin < (name a0) (num 16))\n"
+        "ask (bin < (name a1) (num 100))\n"
         "stack 64\n"
         "def __ode2_seq_bytes_o_2 k = (each (call f0 (name i) (name k)) i (num 0) (num 16))\n"
         "def __ode2_inv_f_t_6 k = (call le_bytes (num 4) (each (call f0 (name j) (name k)) j (num 0) (num 8)))\n"
@@ -692,13 +692,13 @@ CASES = [
         "i 53 54 .ret\n"
         "arg s bytes s_len\n"
         "arg s_len number\n"
-        "linpre -512 s_len 1\n"
+        "ask (bin >= (name s_len) (num 512))\n"
         "returns (call f0 (name s))\n"
         "fn accord_7cebdi3pgauok2vjstciazaipbofuowvuw2jui7z4ap4kronrzma\n"
         "i 0 5 .jmp h0\n"
         "arg a0 bytes a0_len\n"
         "arg a0_len number\n"
-        "linpre -512 a0_len 1\n"
+        "ask (bin >= (name a0_len) (num 512))\n"
         "def f1 a0 a1 a2 = (ifx (ifx (bin >= (name a1) (name a2)) (bin == (num 0) (num 0)) (bin == (index (name a0) (name a1)) (num 0))) (name a1) (call f1 (name a0) (bin + (name a1) (num 1)) (name a2)))\n"
         "def f0 a0 = (bin - (call f1 (name a0) (num 345) (num 500)) (num 345))\n",
         "for h0\n"
@@ -774,7 +774,7 @@ CASES = [
         "i 44 48 .ret\n"
         "arg o out 32\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "ensures o (num 0) (num 32) (call __ode2_seq_eight_o_3 (name k))\n"
         "keeps x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x0 x1 x2 x3 x4 x5 x6 x7 x9 x10 x11 x14 x15\n"
         "fn accord_4eabu33z3xpjpm4kizcsgnwyzp6y5ysx2zm5fwenabkhaw6hdzba\n"
@@ -810,8 +810,8 @@ CASES = [
         "arg a0 number\n"
         "arg a1 number\n"
         "arg a2 number\n"
-        "below a1 8\n"
-        "below a2 100\n"
+        "ask (bin < (name a1) (num 8))\n"
+        "ask (bin < (name a2) (num 100))\n"
         "stack 48\n"
         "def __ode2_seq_eight_o_3 k = (call le_bytes (num 4) (each (call f0 (name i) (name k)) i (num 0) (num 8)))\n"
         "def __ode2_inv_f_t_6 k = (call le_bytes (num 4) (each (call f0 (name j) (name k)) j (num 0) (num 8)))\n"
@@ -957,8 +957,8 @@ CASES = [
         "i 52 56 .add 64 (.reg .rsp) (.imm 0x8)\n"
         "i 56 57 .ret\n"
         "arg a0 number\n"
-        "atleast a0 1\n"
-        "below a0 3\n"
+        "ask (bin >= (name a0) (num 1))\n"
+        "ask (bin < (name a0) (num 3))\n"
         "stack 8\n",
         "for accord_r33aekoq2wj2eroujlxybbxl6zaaxnm3byzoj3wai42qil3hmxfa\n"
         "place 18\n"
@@ -1022,8 +1022,8 @@ CASES = [
         "i 3 4 .ret\n"
         "arg a bytes a_len\n"
         "arg a_len number\n"
-        "atleast a_len 1\n"
-        "below a_len 100\n"
+        "ask (bin >= (name a_len) (num 1))\n"
+        "ask (bin < (name a_len) (num 100))\n"
         "returns (call f0 (name a))\n"
         "stack 0\n"
         "argregs rdi rsi\n"
@@ -1036,8 +1036,8 @@ CASES = [
         "i 12 17 .jmp h0\n"
         "arg a0 bytes a0_len\n"
         "arg a0_len number\n"
-        "below a0_len 100\n"
-        "atleast a0_len 10\n"
+        "ask (bin < (name a0_len) (num 100))\n"
+        "ask (bin >= (name a0_len) (num 10))\n"
         "def f0 a0 = (index (name a0) (num 0))\n",
         "for h0\n"
         "t open 0\n"
@@ -1047,7 +1047,7 @@ CASES = [
         "d -18446744073709551613 7:1\n"
         "q 0 2 1\n"
         "t hold\n",
-        "i 3 4 .ret\narg a bytes a_len\narg a_len number\natleast a_len 1\nbelow a_len 100\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .jmp h0\n", "i 3 4 .jmp h0\narg a bytes a_len\narg a_len number\natleast a_len 1\nbelow a_len 100\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .ret\n"),
+        "i 3 4 .ret\narg a bytes a_len\narg a_len number\nask (bin >= (name a_len) (num 1))\nask (bin < (name a_len) (num 100))\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .jmp h0\n", "i 3 4 .jmp h0\narg a bytes a_len\narg a_len number\nask (bin >= (name a_len) (num 1))\nask (bin < (name a_len) (num 100))\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .ret\n"),
     (
         "gs -1",
         "at place 7 a loop back-edge requires a `decreases` measure",
@@ -1174,7 +1174,7 @@ CASES = [
         "i 43 44 .ret\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a1 256\n"
+        "ask (bin < (name a1) (num 256))\n"
         "returns (call f0 (name a0) (name a1))\n"
         "retbelow 257\n"
         "def f1 a0 = (ifx (bin < (name a0) (num 48)) (num 0) (ifx (bin <= (name a0) (num 57)) (num 1) (num 0)))\n"
@@ -1247,8 +1247,8 @@ CASES = [
         "i 52 56 .add 64 (.reg .rsp) (.imm 0x8)\n"
         "i 56 57 .ret\n"
         "arg a0 number\n"
-        "atleast a0 1\n"
-        "below a0 3\n"
+        "ask (bin >= (name a0) (num 1))\n"
+        "ask (bin < (name a0) (num 3))\n"
         "stack 8\n",
         "for accord_r33aekoq2wj2eroujlxybbxl6zaaxnm3byzoj3wai42qil3hmxfa\n"
         "place 18\n"
@@ -1327,7 +1327,7 @@ CASES = [
         "i 40 44 .ret\n"
         "arg a bytes a_len\n"
         "arg a_len number\n"
-        "below a_len 101\n"
+        "ask (bin < (name a_len) (num 101))\n"
         "returns (call f0 (name a) (num 0) (num 0))\n"
         "fn accord_unrgasojvnsld3cwz66bug2tuy6zs5e2y7sumnzvoiummsitdnja\n"
         "machine arm64\n"
@@ -1338,9 +1338,9 @@ CASES = [
         "arg a0_len number\n"
         "arg a1 number\n"
         "arg a2 number\n"
-        "below a0_len 101\n"
-        "linpre 0 a1 -1 a2 1\n"
-        "below a2 1\n"
+        "ask (bin < (name a0_len) (num 101))\n"
+        "ask (bin >= (name a2) (name a1))\n"
+        "ask (bin < (name a2) (num 1))\n"
         "returns (call f0 (name a0) (num 0) (num 0))\n"
         "def f0 a0 a1 a2 = (ifx (bin >= (name a1) (call len (name a0))) (name a2) (call f0 (name a0) (bin + (name a1) (num 1)) (bin + (name a2) (index (name a0) (name a1)))))\n",
         "for h0\n"
@@ -1517,8 +1517,8 @@ CASES = [
         "i 79 80 .ret\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a0 4\n"
-        "below a1 100\n"
+        "ask (bin < (name a0) (num 4))\n"
+        "ask (bin < (name a1) (num 100))\n"
         "stack 32\n"
         "def __ode2_inv_f_t_6 k = (call le_bytes (num 8) (each (bin + (call f0 (name j) (name k)) (num 21474836480)) j (num 0) (num 4)))\n"
         "def f0 a0 a1 = (bin + (bin * (num 3) (name a0)) (name a1))\n",
@@ -1601,7 +1601,7 @@ CASES = [
         "i 7 8 .ret\n"
         "arg st inout 13\n"
         "arg i number\n"
-        "below i 13\n"
+        "ask (bin < (name i) (num 13))\n"
         "fn h2\n"
         "i 0 4 .lea_idx .r10 .rdi .rsi 0x0\n"
         "i 4 8 .movzx8 .r11 (.mem .r10 0x0)\n"
@@ -1609,7 +1609,7 @@ CASES = [
         "i 11 12 .ret\n"
         "arg st bytes 13\n"
         "arg k number\n"
-        "below k 13\n"
+        "ask (bin < (name k) (num 13))\n"
         "returns (call f0 (name st) (name k))\n"
         "fn accord_cpgg42nqdenwqddo6dlkp4gsaeqg6vmpbnj5olb72e4vdqps5taq\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
@@ -1626,7 +1626,7 @@ CASES = [
         "arg a0 number\n"
         "arg a1 number\n"
         "arg a2 number\n"
-        "below a2 13\n"
+        "ask (bin < (name a2) (num 13))\n"
         "stack 256\n"
         "def f0 a0 a1 = (index (name a0) (name a1))\n"
         "def f2 = (list (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0))\n",
@@ -1888,7 +1888,7 @@ CASES = [
         "i 32 36 .ret\n"
         "arg a0 inout 8\n"
         "arg a1 number\n"
-        "below a1 9\n"
+        "ask (bin < (name a1) (num 9))\n"
         "ensures a0 (num 0) (num 8) (call f0 (name a0) (name a1))\n"
         "def f0 a0 a1 = (ifx (bin == (name a1) (num 0)) (name a0) (with (call f0 (name a0) (bin - (name a1) (num 1))) (bin - (name a1) (num 1)) (num 1)))\n",
         "for accord_wcucyc4kmsu22rp6h7xk6v6k2drdn44f2jyyd6u6evbtt5klvt4a\n"
@@ -1927,7 +1927,7 @@ CASES = [
         "i 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 10 11 .ret\n"
         "arg a0 number\n"
-        "below a0 1000\n"
+        "ask (bin < (name a0) (num 1000))\n"
         "returns (let d (call dbl (name a0)) (bin + (name d) (num 1)))\n",
         "for f\n"
         "d 0 7:1\n"
@@ -2005,7 +2005,7 @@ CASES = [
         "i 56 60 .ret\n"
         "arg o out 32\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "ensures o (num 0) (num 32) (call __ode2_seq_high_o_5 (name k))\n"
         "fn accord_z3zsmmqkcbnxls7worwrdjv5g3f3thm27ottu4jkl7677bhxt7eq\n"
         "machine arm64\n"
@@ -2017,7 +2017,7 @@ CASES = [
         "i 20 24 .ret\n"
         "arg a0 out 32\n"
         "arg a1 number\n"
-        "below a1 100\n"
+        "ask (bin < (name a1) (num 100))\n"
         "ensures a0 (num 0) (num 32) (call f0 (name a1))\n"
         "stack 16\n"
         "def __ode2_seq_high_o_5 k = (call le_bytes (num 4) (each (call f2 (name i) (name k)) i (num 0) (num 8)))\n"
@@ -2111,7 +2111,7 @@ CASES = [
         "i 30 31 .ret\n"
         "arg o out 16\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "fn accord_rrsl6jqetvtdaffvo2anfexpswitphdh5ogkv5zuy2wr2oou2axq\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
         "i 4 7 .mov 64 (.reg .r9) (.reg .rdi)\n"
@@ -2125,8 +2125,8 @@ CASES = [
         "i 36 37 .ret\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a0 16\n"
-        "below a1 16\n"
+        "ask (bin < (name a0) (num 16))\n"
+        "ask (bin < (name a1) (num 16))\n"
         "stack 32\n"
         "def nth j k = (bin + (bin * (num 3) (name j)) (name k))\n"
         "def __ode2_seq_bytes_o_2 k = (each (call nth (name i) (name k)) i (num 0) (num 16))\n",
@@ -2234,7 +2234,7 @@ CASES = [
         "i 7 8 .ret\n"
         "arg o out 16\n"
         "arg v number\n"
-        "below v 16\n"
+        "ask (bin < (name v) (num 16))\n"
         "left o.0.8 o 0 8\n"
         "postfact (bin < (name o.0.8) (num 16))\n"
         "left o.8.8 o 8 8\n"
@@ -2248,8 +2248,8 @@ CASES = [
         "i 10 11 .ret\n"
         "arg p bytes 16\n"
         "returns (bin + (call __ode2_rd_u64 (name p) (num 0)) (call __ode2_rd_u64 (name p) (num 8)))\n"
-        "rbelow p 0 8 16\n"
-        "rbelow p 8 8 16\n"
+        "ask (bin < (call .u64 (name p) (num 0)) (num 16))\n"
+        "ask (bin < (call .u64 (name p) (num 8)) (num 16))\n"
         "fn accord_cj2kcwntxf4cu7h7akrdljq3rk6mp5uqxws43fz3vclbhvfbhruq\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
         "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
@@ -2259,7 +2259,7 @@ CASES = [
         "i 21 25 .add 64 (.reg .rsp) (.imm 0x18)\n"
         "i 25 26 .ret\n"
         "arg a0 number\n"
-        "below a0 16\n"
+        "ask (bin < (name a0) (num 16))\n"
         "returns (bin + (call f0 (name a0)) (name a0))\n"
         "stack 32\n"
         "def __ode2_rd_u64 b o = (bin + (bin + (bin + (bin + (bin + (bin + (bin + (index (name b) (name o)) (bin * (num 256) (index (name b) (bin + (name o) (num 1))))) (bin * (num 65536) (index (name b) (bin + (name o) (num 2))))) (bin * (num 16777216) (index (name b) (bin + (name o) (num 3))))) (bin * (num 4294967296) (index (name b) (bin + (name o) (num 4))))) (bin * (num 1099511627776) (index (name b) (bin + (name o) (num 5))))) (bin * (num 281474976710656) (index (name b) (bin + (name o) (num 6))))) (bin * (num 72057594037927936) (index (name b) (bin + (name o) (num 7)))))\n"
@@ -2360,7 +2360,7 @@ CASES = [
         "i 32 36 .ret\n"
         "arg a0 inout 8\n"
         "arg a1 number\n"
-        "below a1 9\n"
+        "ask (bin < (name a1) (num 9))\n"
         "ensures a0 (num 0) (num 8) (call f0 (name a0) (name a1))\n"
         "def f0 a0 a1 = (ifx (bin == (name a1) (num 0)) (name a0) (with (call f0 (name a0) (bin - (name a1) (num 1))) (bin - (name a1) (num 1)) (num 1)))\n",
         "for accord_wcucyc4kmsu22rp6h7xk6v6k2drdn44f2jyyd6u6evbtt5klvt4a\n"
@@ -2821,7 +2821,7 @@ CASES = [
         "i 43 44 .ret\n"
         "arg a0 out 4\n"
         "arg a1 number\n"
-        "below a1 100\n"
+        "ask (bin < (name a1) (num 100))\n"
         "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
         "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
         "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
@@ -3040,7 +3040,7 @@ CASES = [
         "i 3 6 .add 64 (.reg .rax) (.reg .rdi)\n"
         "i 6 7 .ret\n"
         "arg a0 number\n"
-        "below a0 8\n"
+        "ask (bin < (name a0) (num 8))\n"
         "returns (bin + (name a0) (name a0))\n"
         "retbelow 15\n",
         "for accord_je3hblo3rjjgmzb7b6hsfg2y3xpxda3hmlrz6h5dfkpkz43r2wmq\n"
@@ -3064,7 +3064,7 @@ CASES = [
         "i 4 4 .ret\n"
         "arg o out 8\n"
         "arg x number\n"
-        "below x 5\n"
+        "ask (bin < (name x) (num 5))\n"
         "left o.0.8 o 0 8\n"
         "postfact (bin < (name o.0.8) (num 5))\n"
         "ensures o (num 0) (num 8) (call __ode2_struct_give_o_1 (name x))\n"
@@ -3091,7 +3091,7 @@ CASES = [
         "i 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 10 11 .ret\n"
         "arg a0 number\n"
-        "below a0 1000\n"
+        "ask (bin < (name a0) (num 1000))\n"
         "returns (let d (call dbl (name a0)) (bin + (name d) (num 1)))\n",
         "for f\n"
         "d 0 7:1\n"
@@ -3166,16 +3166,16 @@ CASES = [
         "i 48 49 .ret\n"
         "arg x number\n"
         "arg n number\n"
-        "below x 256\n"
-        "below n 17\n"
+        "ask (bin < (name x) (num 256))\n"
+        "ask (bin < (name n) (num 17))\n"
         "returns (call f0 (name x) (name n))\n"
         "retbelow 10000\n"
         "fn accord_zfs4h37m72iw7lte4jss3ehc6fyv5z2e2ntlobrhfyq5eicax45a\n"
         "i 0 5 .jmp h0\n"
         "arg a0 number\n"
         "arg a1 number\n"
-        "below a0 256\n"
-        "below a1 17\n"
+        "ask (bin < (name a0) (num 256))\n"
+        "ask (bin < (name a1) (num 17))\n"
         "def f1 a0 = (bin % (bin + (name a0) (num 8)) (num 256))\n"
         "def f0 a0 a1 = (ifx (bin == (name a1) (num 0)) (num 0) (bin + (call f0 (name a0) (bin - (name a1) (num 1))) (call f1 (bin % (bin - (bin + (name a0) (name a1)) (num 1)) (num 256)))))\n",
         "for h0\n"
@@ -3628,7 +3628,7 @@ CASES = [
         "arg st inout 256\n"
         "arg o number\n"
         "arg v number\n"
-        "linpre 254 o -1\n"
+        "ask (bin >= (num 254) (name o))\n"
         "ensures st (num 0) (num 256) (call f1 (name st) (name o) (name v))\n"
         "keeps rbx rbp r12 r13 r14 r15 rax rdi rsi rdx rcx r8 r9\n"
         "fn accord_gmj43jpqjb34ji2fzftlbs2o7xdgrpsycva2qtjehgmosfpcqhhq\n"
@@ -3737,15 +3737,15 @@ CASES = [
         "t ge\n",
         "def f0 a0 a1 a2 a3 = (ifx (bin >= (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n", "def f0 a0 a1 a2 a3 = (ifx (bin < (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n"),
     (
-        "a called function bounds a field in memory that is not known to lie below that bound",
-        "a called function bounds a field in memory that is not known to lie below that bound",
+        "what a called function is given as `p` is not known as one array",
+        "what a called function is given as `p` is not known as one array",
         "fn h0\n"
         "i 0 3 .mov 64 (.mem .rdi 0x0) (.reg .rsi)\n"
         "i 3 7 .mov 64 (.mem .rdi 0x8) (.reg .rsi)\n"
         "i 7 8 .ret\n"
         "arg o out 16\n"
         "arg v number\n"
-        "below v 16\n"
+        "ask (bin < (name v) (num 16))\n"
         "left o.0.8 o 0 8\n"
         "postfact (bin < (name o.0.8) (num 16))\n"
         "left o.8.8 o 8 8\n"
@@ -3759,8 +3759,8 @@ CASES = [
         "i 10 11 .ret\n"
         "arg p bytes 16\n"
         "returns (bin + (call __ode2_rd_u64 (name p) (num 0)) (call __ode2_rd_u64 (name p) (num 8)))\n"
-        "rbelow p 0 8 16\n"
-        "rbelow p 8 8 16\n"
+        "ask (bin < (call .u64 (name p) (num 0)) (num 16))\n"
+        "ask (bin < (call .u64 (name p) (num 8)) (num 16))\n"
         "fn accord_cj2kcwntxf4cu7h7akrdljq3rk6mp5uqxws43fz3vclbhvfbhruq\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
         "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
@@ -3771,7 +3771,7 @@ CASES = [
         "i 25 29 .add 64 (.reg .rsp) (.imm 0x18)\n"
         "i 29 30 .ret\n"
         "arg a0 number\n"
-        "below a0 16\n"
+        "ask (bin < (name a0) (num 16))\n"
         "returns (bin + (call f0 (name a0)) (name a0))\n"
         "stack 32\n"
         "def __ode2_rd_u64 b o = (bin + (bin + (bin + (bin + (bin + (bin + (bin + (index (name b) (name o)) (bin * (num 256) (index (name b) (bin + (name o) (num 1))))) (bin * (num 65536) (index (name b) (bin + (name o) (num 2))))) (bin * (num 16777216) (index (name b) (bin + (name o) (num 3))))) (bin * (num 4294967296) (index (name b) (bin + (name o) (num 4))))) (bin * (num 1099511627776) (index (name b) (bin + (name o) (num 5))))) (bin * (num 281474976710656) (index (name b) (bin + (name o) (num 6))))) (bin * (num 72057594037927936) (index (name b) (bin + (name o) (num 7)))))\n"
@@ -3872,7 +3872,7 @@ CASES = [
         "i 4 8 .ret\n"
         "arg dst out 1\n"
         "arg x number\n"
-        "below x 256\n"
+        "ask (bin < (name x) (num 256))\n"
         "hidden x\n"
         "ensures dst (num 0) (num 1) (list (name x))\n"
         "fn accord_p6jzrbwo4wnuxzspzo6s67jmrgwuiey2wnb4v54ijfgx5nikul2a\n"
@@ -3886,7 +3886,7 @@ CASES = [
         "i 24 28 .ret\n"
         "arg a0 out 1\n"
         "arg a1 number\n"
-        "below a1 256\n"
+        "ask (bin < (name a1) (num 256))\n"
         "hidden a1\n"
         "stack 32\n",
         "for h0\n"
@@ -3939,7 +3939,7 @@ CASES = [
         "i 4 4 .ret\n"
         "arg o out 8\n"
         "arg x number\n"
-        "below x 5\n"
+        "ask (bin < (name x) (num 5))\n"
         "left o.0.8 o 0 8\n"
         "postfact (bin < (name o.0.8) (num 5))\n"
         "ensures o (num 0) (num 8) (call __ode2_struct_give_o_1 (name x))\n"
@@ -3993,45 +3993,50 @@ CASES = [
         "for caller\n",
         "keepsvec xmm6 xmm7\n", "keepsvec xmm6 xmm6\n"),
     (
-        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
-        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
+        "an `ask` of `g` that is no comparison of what it is given",
+        "an `ask` of `g` that is no comparison of what it is given",
         "fn g\n"
         "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
         "i 4 5 .ret\n"
         "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
+        "ask (bin < (call .u64 (name a) (num 8)) (num 100))\n"
         "stack 0\n",
         "for g\n",
-        "rbelow a 8 8 100", "rbelow zz 8 8 100"),
+        "(name a)", "(name zz)"),
     (
-        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
-        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
+        "at the join place 16 invalid name, slot, vector or cell clause",
+        "at join place 16 invalid name, slot, or `at` clause",
         "fn g\n"
-        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
-        "i 4 5 .ret\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 1)\n"
+        "i 7 10 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
+        "i 10 14 .mov 64 (.mem .rdi 8) (.reg .rax)\n"
+        "i 14 16 .jmp 16\n"
+        "i 16 17 .ret\n"
+        "arg o out 16\n"
         "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
+        "disjoint o a 1\n"
         "stack 0\n",
-        "for g\n",
-        "rbelow a 8 8 100", "rbelow a 12 8 100"),
-    (
-        "a called function bounds a field in memory that is not known to lie below that bound",
-        "a called function bounds a field in memory that is not known to lie below that bound",
-        "fn g\n"
-        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
-        "i 4 5 .ret\n"
-        "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
-        "stack 0\n"
-        "fn f\n"
-        "i 0 4 .call g\n"
-        "i 4 8 .ret\n"
-        "arg b bytes 16\n"
-        "rbelow b 8 8 100\n"
-        "stack 40\n",
         "for g\n"
-        "for f\n",
-        "arg b bytes 16\nrbelow b 8 8 100\n", "arg b number\n"),
+        "join 16\n"
+        "keep rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\n"
+        "at x o 8 8\n",
+        "at x o 8 8", "at x a 8 8"),
+    (
+        "at the join place 16 invalid name, slot, vector or cell clause",
+        "at join place 16 invalid name, slot, or `at` clause",
+        "fn g\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 1)\n"
+        "i 7 10 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
+        "i 10 14 .mov 64 (.mem .rdi 8) (.reg .rax)\n"
+        "i 14 16 .jmp 16\n"
+        "i 16 17 .ret\n"
+        "arg o out 16\n"
+        "stack 0\n",
+        "for g\n"
+        "join 16\n"
+        "keep rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\n"
+        "at x o 8 8\n",
+        "at x o 8 8", "at x o 0 8\nat y o 4 8"),
     (
         "invalid custom calling convention",
         "invalid custom calling convention: return register `rsp` is SP/LINK",
@@ -4206,7 +4211,7 @@ CASES = [
         "i 7 8 .ret\n"
         "arg a0 inout 4\n"
         "arg x number\n"
-        "below x 257\n"
+        "ask (bin < (name x) (num 257))\n"
         "ensures a0 (num 0) (num 4) (call f1 (name a0) (name x))\n"
         "stack 0\n"
         "def f1 a0 x = (with (with (with (with (name a0) (num 0) (bin % (name x) (num 256))) (num 1) (bin / (name x) (num 256))) (num 2) (num 0)) (num 3) (num 0))\n",
@@ -4264,7 +4269,7 @@ CASES = [
         "i 40 44 .ret\n"
         "arg o out 16\n"
         "arg k number\n"
-        "below k 100\n"
+        "ask (bin < (name k) (num 100))\n"
         "ensures o (num 0) (num 16) (call __ode2_seq_bytes_o_2 (name k))\n"
         "keeps x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x0 x1 x2 x3 x4 x5 x6 x7 x9 x10 x11 x14 x15\n"
         "fn f\n"
@@ -4596,14 +4601,14 @@ CASES = [
         "arg o out 16\n"
         "arg p bytes n\n"
         "arg n number\n"
-        "atleast n 17\n"
+        "ask (bin >= (name n) (num 17))\n"
         "stack 40\n"
         "def same a = (name a)\n",
         "for g\n"
         "t words\n"
         "for f\n"
         "t value\n",
-        "atleast n 17\n", "atleast n 9\n"),
+        "ask (bin >= (name n) (num 17))\n", "ask (bin >= (name n) (num 9))\n"),
     (
         "arguments `o` and `a` are not shown to be 1-byte disjoint",
         "arguments `o` and `a` are not shown to be 1-byte disjoint",
@@ -4864,7 +4869,7 @@ CASES = [
         "i 43 44 .ret\n"
         "arg a0 out 4\n"
         "arg a1 number\n"
-        "below a1 100\n"
+        "ask (bin < (name a1) (num 100))\n"
         "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
         "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
         "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
@@ -5016,7 +5021,7 @@ CASES = [
         "i 42 43 .ret\n"
         "arg o out 32\n"
         "arg k number\n"
-        "below k 8\n"
+        "ask (bin < (name k) (num 8))\n"
         "ensures o (num 0) (num 32) (call __ode2_seq_count_from_o_1 (name k))\n"
         "keeps rbx rbp r12 r13 r14 r15 rax rdi rsi rdx rcx r8 r9 r11\n"
         "fn f\n"
@@ -5036,7 +5041,7 @@ CASES = [
         "i 54 58 .add 64 (.reg .rsp) (.imm 0x48)\n"
         "i 58 59 .ret\n"
         "arg a0 number\n"
-        "below a0 8\n"
+        "ask (bin < (name a0) (num 8))\n"
         "stack 80\n"
         "def __ode2_seq_count_from_o_1 k = (call le_bytes (num 8) (each (call f0 (name i) (name k)) i (num 0) (num 4)))\n"
         "def f0 a0 a1 = (bin + (name a0) (name a1))\n",
@@ -5275,7 +5280,7 @@ CASES = [
         "arg a0 out 8\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "atleast a1_len 12\n"
+        "ask (bin >= (name a1_len) (num 12))\n"
         "disjoint a0 a1 1\n"
         "hidden a1\n"
         "ensures a0 (num 0) (num 8) (slice (name a1) (num 4) (num 12))\n"
@@ -5362,7 +5367,7 @@ CASES = [
         "i 43 44 .ret\n"
         "arg a0 out 4\n"
         "arg a1 number\n"
-        "below a1 100\n"
+        "ask (bin < (name a1) (num 100))\n"
         "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
         "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
         "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
@@ -5387,7 +5392,7 @@ CASES = [
         "i 43 44 .ret\n"
         "arg a0 out 4\n"
         "arg a1 number\n"
-        "below a1 100\n"
+        "ask (bin < (name a1) (num 100))\n"
         "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
         "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
         "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
@@ -5469,7 +5474,7 @@ CASES = [
         "i 25 26 .ret\n"
         "arg o out 3\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
@@ -5480,7 +5485,7 @@ CASES = [
         "i 22 26 .add 64 (.reg .rsp) (.imm 0x18)\n"
         "i 26 27 .ret\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "returns (name a)\n"
         "stack 32\n",
         "for g\n"
@@ -5500,7 +5505,7 @@ CASES = [
         "i 25 26 .ret\n"
         "arg o out 3\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
@@ -5511,7 +5516,7 @@ CASES = [
         "i 22 26 .add 64 (.reg .rsp) (.imm 0x18)\n"
         "i 26 27 .ret\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "returns (name a)\n"
         "stack 32\n",
         "for g\n"
@@ -5531,7 +5536,7 @@ CASES = [
         "i 25 26 .ret\n"
         "arg o out 3\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
@@ -5541,7 +5546,7 @@ CASES = [
         "i 17 18 .ret\n"
         "arg o out 8\n"
         "arg a number\n"
-        "below a 256\n"
+        "ask (bin < (name a) (num 256))\n"
         "ensures o (num 5) (num 8) (list (name a) (num 2) (num 3))\n"
         "stack 16\n",
         "for g\n"
@@ -6145,7 +6150,7 @@ SHOWN = [
         "arg a0 inout 16\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "atleast a1_len 20\n",
+        "ask (bin >= (name a1_len) (num 20))\n",
         "for f\n"
         "d -20 2:1\n"
         "d 18446744073709551616 1:-1 2:-1\n"
@@ -6166,7 +6171,7 @@ SHOWN = [
         "arg o inout 16\n"
         "arg p bytes n\n"
         "arg n number\n"
-        "atleast n 16\n"
+        "ask (bin >= (name n) (num 16))\n"
         "stack 40\n"
         "def same a = (name a)\n",
         "for g\n"
@@ -6188,7 +6193,7 @@ SHOWN = [
         "arg o out 16\n"
         "arg p bytes n\n"
         "arg n number\n"
-        "atleast n 20\n"
+        "ask (bin >= (name n) (num 20))\n"
         "stack 44\n"
         "def same a = (name a)\n",
         "for g\n"
@@ -6225,7 +6230,7 @@ SHOWN = [
         "i 8 9 .ret\n"
         "arg o out 16\n"
         "arg a bytes 16\n"
-        "rbelow a 8 1 100\n"
+        "ask (bin < (index (name a) (num 8)) (num 100))\n"
         "ensures o (num 0) (num 16) (call firsts (name a))\n"
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 16)\n"
@@ -6254,9 +6259,9 @@ SHOWN = [
         "arg a1 number\n"
         "arg a2 number\n"
         "arg a3 number\n"
-        "linpre -1 a1 -1 a2 1\n"
-        "linpre -1 a2 -17 a3 1\n"
-        "below a3 16\n"
+        "ask (bin >= (name a2) (bin + (num 1) (name a1)))\n"
+        "ask (bin >= (name a3) (bin + (num 1) (bin * (num 17) (name a2))))\n"
+        "ask (bin < (name a3) (num 16))\n"
         "returns (index (name a0) (name a3))\n",
         "for f\n"
         "d 0 7:1\n"
@@ -6290,7 +6295,7 @@ SHOWN = [
         "i 7 8 .ret\n"
         "arg o out 16\n"
         "arg v number\n"
-        "below v 16\n"
+        "ask (bin < (name v) (num 16))\n"
         "ensures o (num 0) (num 16) (call __ode2_struct_make_o_1 (name v))\n"
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
@@ -6299,8 +6304,8 @@ SHOWN = [
         "i 13 14 .ret\n"
         "arg a0 out 16\n"
         "arg a1 number\n"
-        "atleast a1 16\n"
-        "below a1 16\n"
+        "ask (bin >= (name a1) (num 16))\n"
+        "ask (bin < (name a1) (num 16))\n"
         "ensures a0 (num 0) (num 16) (call f0 (name a1))\n"
         "stack 16\n"
         "def __ode2_elem_make_o_1 v __i = (ifx (bin == (name __i) (num 0)) (call f2 (name v)) (name v))\n"
@@ -6389,7 +6394,7 @@ SHOWN = [
         "arg o out 16\n"
         "arg a bytes a_len\n"
         "arg a_len number\n"
-        "below a_len 100\n"
+        "ask (bin < (name a_len) (num 100))\n"
         "ensures o (num 0) (num 16) (call f0 (name a))\n"
         "fn f\n"
         "machine arm64\n"
@@ -6405,8 +6410,8 @@ SHOWN = [
         "arg a0 bytes a0_len\n"
         "arg a0_len number\n"
         "arg a1 out 16\n"
-        "linpre 8 a0_len -9\n"
-        "linpre -8 a0_len 9\n"
+        "ask (bin <= (bin + (bin + (bin + (bin + (bin + (bin + (bin + (bin + (name a0_len) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (num 8))\n"
+        "ask (bin >= (bin + (bin + (bin + (bin + (bin + (bin + (bin + (bin + (name a0_len) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (name a0_len)) (num 8))\n"
         "ensures a1 (num 0) (num 16) (call f0 (name a0))\n"
         "stack 16\n"
         "def f0 a0 = (call le_bytes (num 4) (each (bin % (call len (name a0)) (num 4294967296)) v0 (num 0) (num 4)))\n",
@@ -6419,8 +6424,8 @@ SHOWN = [
         "d -8 1:9\n"
         "d 8 1:-9\n"
         "q 1 2 | 0 1 0 1 18 1 1 1 1 18 2 1 3 1 1\n"
-        "t words\n"
         "q 1 2 | 0 1 0 1 18 1 1 1 1 18 2 1 3 1 1\n"
+        "t words\n"
         "t value\n"
         "t open 0\n"
         "d 0 70:1\n"
@@ -7391,7 +7396,7 @@ FILES = [
         "arg a0 out 1\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "below a1_len 1025\n"
+        "ask (bin < (name a1_len) (num 1025))\n"
         "disjoint a0 a1 1\n"
         "ensures a0 (num 0) (num 1) (call f0 (name a1))\n"
         "stack 64\n"
@@ -7512,8 +7517,8 @@ FILES = [
         "arg st inout 64\n"
         "arg i number\n"
         "arg v number\n"
-        "below v 256\n"
-        "below i 64\n"
+        "ask (bin < (name v) (num 256))\n"
+        "ask (bin < (name i) (num 64))\n"
         "hidden st\n"
         "hidden v\n"
         "returns (index (name st) (name i))\n"
@@ -7575,7 +7580,7 @@ FILES = [
         "arg a0 out 1\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "below a1_len 1025\n"
+        "ask (bin < (name a1_len) (num 1025))\n"
         "disjoint a0 a1 1\n"
         "ensures a0 (num 0) (num 1) (call f0 (name a1))\n"
         "stack 64\n"
@@ -7702,7 +7707,7 @@ FILES = [
         "arg a0 out 1\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "below a1_len 1025\n"
+        "ask (bin < (name a1_len) (num 1025))\n"
         "disjoint a0 a1 1\n"
         "ensures a0 (num 0) (num 1) (call f0 (name a1))\n"
         "stack 64\n"
@@ -7829,7 +7834,7 @@ FILES = [
         "arg a0 out 1\n"
         "arg a1 bytes a1_len\n"
         "arg a1_len number\n"
-        "below a1_len 1025\n"
+        "ask (bin < (name a1_len) (num 1025))\n"
         "disjoint a0 a1 1\n"
         "ensures a0 (num 0) (num 1) (call f0 (name a1))\n"
         "stack 64\n"

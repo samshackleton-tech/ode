@@ -201,6 +201,13 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
                 slot_to_name[int(off_s)] = vname
                 rewritten.append((ln, f"slot {vname} = {off_s}"))
                 continue
+            m = re.fullmatch(r"at\s+(\w+)\s*=\s*(\w+|-\d+)\s+(\d+)\s+(\d+)(\s+quiet)?", line)
+            if m:
+                vname, run, off_s, sz_s, q = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
+                if vname in explicit_names: stop(src, ln, f"a {what} gives the name `{vname}` twice")
+                explicit_names[vname] = None
+                rewritten.append((ln, f"at {vname} = {run} {off_s} {sz_s}{q}"))
+                continue
             m = re.fullmatch(r"keep_slot\s+(.+)", line)
             if m:
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]

@@ -178,17 +178,6 @@ theorem Tells.plain (W : Tells c x) : Plain c := by
       · exact absurd rfl fits
     · exact absurd a h3
 
-/-- The value of a parameter's name. -/
-theorem env_called {arm : Bool} {t : List Nat} {e : SExpr} (T : Plain t) {k : Nat} (h : k < words.at t 6) (s : State) :
-    ((asContract arm t e).env s).lookup (called k) = some (.int (s.reg (num arm (param (machine arm) k)))) := by
-  have few := T.few
-  rw [param_num (by omega)]
-  have a : words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
-  have b : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
-  show (Ode.envIn _ s ((List.range (words.at t 6)).map fun k => (called k, .number)) (if arm then Ode.argRegsArm else Ode.argRegsX86)).lookup (called k) = _
-  generalize asContract arm t e = c
-  cases arm <;> rcases a with a | a | a | a <;> rw [a] at h ⊢ <;> rcases b with rfl | rfl | rfl | rfl <;> first | omega | rfl
-
 /-- The expression says of the result what the table says. -/
 theorem Tells.promises (W : Tells c x) (arm : Bool) : Promises arm c x.ensures.term (x.defs.map DefS.made) := by
   intro s
@@ -202,31 +191,28 @@ theorem Tells.promises (W : Tells c x) (arm : Bool) : Promises arm c x.ensures.t
 /-- What `accord-verify-lean` makes of the parameters, by the table. -/
 theorem params_told : ∀ (ys : List TypeS) (k : Nat), (∀ j (h : j < ys.length), TypeAt c (12 + 4 * (k + j)) ys[j]) →
     (namedFrom k ys).map (fun q => (q.name, Ode.Kind.number)) = (List.range' k ys.length).map (fun k => (called k, .number)) ∧
-    highs (namedFrom k ys) = ((List.range' k ys.length).filter fun k => words.at c (12 + 4 * k + 1) != 0).map (fun k => (called k, words.at c (12 + 4 * k + 3) % 1099511627776 + 1)) ∧
-    lows (namedFrom k ys) = ((List.range' k ys.length).filter fun k => words.at c (12 + 4 * k + 1) != 0 && words.at c (12 + 4 * k + 2) % 1099511627776 != 0).map (fun k => (called k, words.at c (12 + 4 * k + 2) % 1099511627776)) ∧
+    asksOf (namedFrom k ys) = (List.range' k ys.length).flatMap (paramAsks c) ∧
     ((namedFrom k ys).filter fun q => !q.vartime).map (·.name) = ((List.range' k ys.length).filter fun k => words.at c (12 + 4 * k) == 0).map called
-  | [], _, _ => ⟨rfl, rfl, rfl, rfl⟩
+  | [], _, _ => ⟨rfl, rfl, rfl⟩
   | y :: ys, k, h => by
-    obtain ⟨h1, h2, h3, h4⟩ := params_told ys (k + 1) fun j hj => by
+    obtain ⟨h1, h2, h4⟩ := params_told ys (k + 1) fun j hj => by
       have := h (j + 1) (by rw [List.length_cons]; omega)
       rw [List.getElem_cons_succ, show k + (j + 1) = k + 1 + j by omega] at this; exact this
     obtain ⟨v, r⟩ := h 0 (by simp)
     rw [Nat.add_zero, List.getElem_cons_zero] at v r
     rw [namedFrom, List.length_cons, List.range'_succ]
-    refine ⟨by rw [List.map_cons, List.map_cons, h1], ?_, ?_, ?_⟩
-    · unfold highs at h2 ⊢
-      rw [List.flatMap_cons, h2, List.filter_cons]
+    refine ⟨by rw [List.map_cons, List.map_cons, h1], ?_, ?_⟩
+    · unfold asksOf at h2 ⊢
+      rw [List.flatMap_cons, List.flatMap_cons, h2]
+      congr 1
+      unfold paramAsks
       rcases r.is with ⟨e, z⟩ | ⟨lo, hi, e, r1, r2, r3, r4, r5⟩
       · simp [e, z]
-      · rw [e, r1]; simp [r3, Nat.mod_eq_of_lt (show hi - 1 < 1099511627776 by omega), show hi - 1 + 1 = hi by omega]
-    · unfold lows at h3 ⊢
-      rw [List.flatMap_cons, h3, List.filter_cons]
-      rcases r.is with ⟨e, z⟩ | ⟨lo, hi, e, r1, r2, r3, r4, r5⟩
-      · simp [e, z]
-      · rw [e, r1, r2, Nat.mod_eq_of_lt (show lo < 1099511627776 by omega)]
-        by_cases l0 : lo = 0
-        · simp [l0]
-        · simp [l0, Nat.pos_of_ne_zero l0, r2, Nat.mod_eq_of_lt (show lo < 1099511627776 by omega)]
+      · rw [e, r1, r2, r3]
+        simp only [beq_iff_eq, Nat.one_ne_zero, ↓reduceIte,
+          Nat.mod_eq_of_lt (show lo < 1099511627776 by omega),
+          Nat.mod_eq_of_lt (show hi - 1 < 1099511627776 by omega),
+          show hi - 1 + 1 = hi by omega]
     · rw [List.filter_cons, List.filter_cons, v]
       cases y.vartime <;> simp [h4]
 
@@ -303,7 +289,7 @@ theorem Tells.clean (W : Tells c x) (arm : Bool) (v : x.ret.vartime = true) : (a
 theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map DefS.parsed) x.parsed = .ok (x.defs.map DefS.made, asContract arm c x.ensures.term) := by
   have P := plainly x.defs
   have F := W.fine
-  obtain ⟨a1, a2, a3, a4⟩ := params_told (c := c) x.params 0 fun j hj => by rw [Nat.zero_add]; exact W.each j hj
+  obtain ⟨a1, a2, a4⟩ := params_told (c := c) x.params 0 fun j hj => by rw [Nat.zero_add]; exact W.each j hj
   have names : (namedFrom 0 x.params).map (·.name) = (List.range' 0 x.params.length).map called := by have := congrArg (List.map Prod.fst) a1; rwa [List.map_map, List.map_map] at this
   have hlen : (namedFrom 0 x.params).length = x.params.length := by have := congrArg List.length names; simp at this; exact this
   have told : contractMade arm (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.stack x.ensures.term = asContract arm c x.ensures.term := by
@@ -312,7 +298,7 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
       rcases W.result.2.is with ⟨e, z⟩ | ⟨lo, hi, e, r1, r2, r3, r4, r5⟩
       · rw [e, ite_eq_left z]; rfl
       · rw [e, show words.at c 9 = 1 from r1, show words.at c 10 = lo from r2, show words.at c 11 = hi - 1 from r3, ite_eq_right (by decide), show hi - 1 + 1 = hi by omega]; rfl
-    rw [List.range_eq_range', W.count, a1, a2, a3, a4]
+    rw [List.range_eq_range', W.count, a1, a2, a4]
     dsimp only
     rw [hr, show stack1 c - 1 = x.stack by unfold stack1; rw [W.stack]; rfl]
   rw [← told]
@@ -330,20 +316,42 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
       · rw [e]; exact sum_lower P (fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2) none)
     (fun v => by rw [told]; exact W.clean arm v) (by have := W.small; omega) (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
 
+theorem paramAsks_closed (t : List Nat) (k : Nat) (ns : List String) : ∀ e ∈ paramAsks t k, Ode.closedSExpr ns e = true := by
+  intro e he; unfold paramAsks at he
+  split at he
+  · cases he
+  · dsimp only at he
+    split at he
+    · simp only [List.singleton_append, List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl <;> rfl
+    · simp only [List.nil_append, List.mem_singleton] at he
+      subst he; rfl
+
+theorem asContract_asksOk (arm : Bool) (t : List Nat) (e : SExpr) (defs : List Def) :
+    (asContract arm t e).asksOk defs = true := by
+  have hcl : (asContract arm t e).asks.all (Ode.closedSExpr []) = true := by
+    rw [List.all_eq_true]
+    intro a ha; obtain ⟨k, _, hpa⟩ := List.mem_flatMap.mp ha
+    exact paramAsks_closed t k [] a hpa
+  unfold Ode.Contract.asksOk; simp [hcl]
+
 theorem Tells.closes (W : Tells c x) (arm : Bool) : closed (x.defs.map DefS.made) (asContract arm c x.ensures.term) = true := by
   have have_ : ∀ k, k ∈ x.defs.map (·.k) → fname k ∈ (x.defs.map DefS.made).map Def.name := fun k hk => by
     obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hk
     exact List.mem_map.mpr ⟨d.made, List.mem_map.mpr ⟨d, hd, rfl⟩, rfl⟩
   unfold closed
-  rw [show expressions (asContract arm c x.ensures.term) = [x.ensures.term] from rfl]
+  rw [show expressions (asContract arm c x.ensures.term) = (asContract arm c x.ensures.term).asks ++ [x.ensures.term] by simp [expressions, asContract]]
   dsimp only
   rw [Bool.and_eq_true, List.all_eq_true, List.all_eq_true]
   constructor
   · intro e he
-    rw [List.mem_singleton.mp he]
-    rcases W.result_is with ⟨k, e, -⟩ | ⟨s, e, -, -, -, u⟩
-    · rw [e]; rfl
-    · rw [e]; exact term_closed fun k hk => have_ k ((W.defs.known k (u k hk).1).mp (u k hk).2)
+    rcases List.mem_append.mp he with ha | he
+    · obtain ⟨k, _, hpa⟩ := List.mem_flatMap.mp ha
+      exact paramAsks_closed c k _ e hpa
+    · rw [List.mem_singleton.mp he]
+      rcases W.result_is with ⟨k, e, -⟩ | ⟨s, e, -, -, -, u⟩
+      · rw [e]; rfl
+      · rw [e]; exact term_closed fun k hk => have_ k ((W.defs.known k (u k hk).1).mp (u k hk).2)
   · intro e he
     obtain ⟨d, hd, rfl⟩ := List.mem_map.mp he
     exact term_closed fun k hk => have_ k (W.defs.uses hd k hk)
@@ -363,7 +371,7 @@ theorem read_is {b : ByteArray} (arm : Bool) (h : words.at (fn_contract.read_con
   rw [contract_parse W.fine]
   show (do let (defs, c) ← contractOf arm (x.defs.map DefS.parsed) x.parsed; _) = _
   rw [W.contract arm]
-  show (if (!closed (x.defs.map DefS.made) (asContract arm _ x.ensures.term)) = true then _ else _) = _
-  rw [W.closes arm]; rfl
+  show (if (!closed (x.defs.map DefS.made) (asContract arm _ x.ensures.term) || !(asContract arm _ x.ensures.term).asksOk (x.defs.map DefS.made)) = true then _ else _) = _
+  rw [W.closes arm, asContract_asksOk]; rfl
 
 end OdeVerify

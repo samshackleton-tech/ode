@@ -553,8 +553,8 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
     pure arr
   let run (c : Ctx) : Option String :=
     if let some why := passIssue c then some why else
-    let s0 := entrySym c
     let act : V Unit := do
+      let s0 ← tagPc 0 [] (fold (suppose true c (symEnv c.contract)) (entrySym c) c.contract.asks)
       let _ ← exploreAt c livePrefix c.steps true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
       if ← finished then pure () else refuse "the proof says more than is asked of it"
     match act (Items.ofList proof) with

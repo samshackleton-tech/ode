@@ -115,9 +115,13 @@ class TestOdeToolCLI(unittest.TestCase):
         offset = 'terminator(s,345,500)-345'
         named = 'spec fn offset(s: []u8) -> nat { terminator(s,345,500)-345 }\n'
         cases = {
-            # The callee states the offset with arithmetic around the call: the caller must open it.
+            # A tail call discharges the helper's `requires` semantically and matches its `returns`.
+            'tail_inside': (spec + helper % ('156', offset) + scan % ('j-345', '155')
+                            + entry % (offset, '    return prelen(s)\n'), None),
+            # A non-tail call with arithmetic around the call in `ensures`: the caller must open it.
             'inside': (spec + helper % ('156', offset) + scan % ('j-345', '155')
-                       + entry % (offset, '    return prelen(s)\n'), "evaluating `prelen`'s `ensures` for this call"),
+                       + entry % (offset, '    let e = prelen(s)\n    let z = e ^ 1\n    return z ^ 1\n'),
+                       "evaluating `prelen`'s `ensures` for this call"),
             # The callee returns the position and the caller subtracts: the result has no floor.
             'floor': (spec + helper % ('501', 'terminator(s,345,500)') + scan % ('j', '500')
                       + entry % (offset, '    let e = prelen(s)\n    return e - 345\n'),

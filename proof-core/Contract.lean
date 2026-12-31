@@ -45,7 +45,7 @@ structure Def where
   name : String
   params : List String
   body : SExpr
-  deriving Repr, Inhabited
+  deriving Repr, Inhabited, DecidableEq
 
 def binop (op : String) : Val → Val → Option Val
   | .int a, .int b =>
@@ -288,19 +288,17 @@ structure Contract where
   args : List (String × Kind)
   returns : Option SExpr
   retRange : ResultRange := {}
+  asks : List SExpr := []              -- what the caller sees to, beside alignment and separation: assertions about what is given
+  defs : List Def := []                -- the definitions that `asks` may use (`[]` where none is used)
   postFacts : List SExpr := []         -- what is promised beside equations: assertions (comparisons, `&&`, `||`) about what was given, the result, and `places`
   places : List (String × String × Nat × Nat) := []  -- (a name, run, off, sz): in `postFacts` the name is the number that sz bytes of the run make from off on, at return
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
-  preLines : List (Int × List (String × Int)) := []  -- (k, [(arg, a), ...]): linear entry precondition `0 ≤ k + Σ a * arg`
   result : Option String := none      -- `returns r`, r no name of the specification's: the number returned, by that name in `ensures`
   ensures : List Ensure := []
   needs : List String := []           -- what the processor must have (`avx512`). The machine of Machine.lean has every row of
                                       -- the table, so this says nothing here; it is carried for the caller to see.
-  bounds : List (String × Nat) := []  -- (an argument that is a number, n): the caller sees to it that the number is below n
-  regBounds : List (String × Nat × Nat × Nat) := []  -- (array, off, sz, n): at entry the number of sz bytes there is below n, of an array that is `filled`
-  atLeast : List (String × Nat) := []     -- (an argument that is a number, n): the caller sees to it that the number is no less than n
   aligns : List (String × Nat) := []      -- (a parameter, A): the caller sees to it that its value is a multiple of A (A > 0)
   disjoint : List (String × String × Nat) := []  -- (argA, argB, G): granule-disjoint at granule size G (G > 0; 1 = byte, 64/128 = cache line, 4096/16384 = VM page)
   hidden : List String := []              -- the runs given to read whose bytes may be marked, and the
@@ -442,19 +440,8 @@ def inoutsIn : List (String × Kind) → List Nat → List (String × Nat × Nat
 bytes). Those it may also read (`inout`) are among them. -/
 def Contract.outs (c : Contract) : List (String × Nat × Nat) := outsIn c.args c.argRegs
 
-def bytesConstsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
-  | (x, .bytesConst n) :: args, r :: regs => (x, r, n) :: bytesConstsIn args regs
-  | _ :: args, _ :: regs => bytesConstsIn args regs
-  | _, _ => []
-
-/-- The runs of a fixed count of bytes the function may only read. -/
-def Contract.bytesConsts (c : Contract) : List (String × Nat × Nat) := bytesConstsIn c.args c.argRegs
-
 /-- The runs the function may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
-
-/-- The arrays of a fixed length that hold something at entry: those that may only be read, and those that may be read and written. -/
-def Contract.filled (c : Contract) : List (String × Nat × Nat) := c.bytesConsts ++ c.inouts
 
 /-- The address is in a run that the function may read and may write, `s` being the state at entry. -/
 def Contract.inInout (c : Contract) (s : State) (a : Nat) : Bool := c.inouts.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n
@@ -490,12 +477,22 @@ def Contract.stackAt (c : Contract) (s : State) : Nat :=
 theorem Contract.stack_le_stackAt (c : Contract) (s : State) : c.stack ≤ c.stackAt s :=
   Nat.le_add_right _ _
 
-/-- Value of a linear entry precondition `(k, ts)` at entry state `s`. -/
-def preLineVal (c : Contract) (s : State) (k : Int) (ts : List (String × Int)) : Int :=
-  k + ts.foldl (fun acc (x, a) =>
-    match c.regOf x with
-    | some r => acc + a * (s.reg r : Int)
-    | none => acc) 0
+/-- What an assertion (`ask …`, `fact …` or `postfact …`) says under concrete values `env`:
+conjunction `&&`, disjunction `||`, equality `==` (both have a value, and it is the same),
+or another comparison (`<=`, `<`, `>=`, `>`) between two numbers. -/
+def Asserts (defs : List Def) (env : List (String × Val)) : SExpr → Prop
+  | .bin op a b =>
+    if op == "&&" then Asserts defs env a ∧ Asserts defs env b
+    else if op == "||" then Asserts defs env a ∨ Asserts defs env b
+    else if op == "==" then ∃ v, Value defs env a v ∧ Value defs env b v
+    else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
+  | _ => False
+
+/-- Are the definitions that `c.asks` may use those of `defs` (or a closed prefix of `defs`, or none)? -/
+def Contract.asksOk (c : Contract) (defs : List Def) : Bool :=
+  decide (c.defs == defs) || c.asks.all (closedSExpr []) ||
+  (decide (defs.take c.defs.length == c.defs) && c.asks.all (closedSExpr (c.defs.map Def.name)) &&
+   c.defs.all fun d => closedSExpr (c.defs.map Def.name) d.body)
 
 def Contract.inFrame (c : Contract) (s : State) (a : Nat) : Bool := s.reg RSP - c.stackAt s ≤ a && a < s.reg RSP
 
@@ -514,9 +511,8 @@ def Program.fits (p : Program) : Prop := ∀ oi ∈ p.code, p.base + oi.2.next <
 x86-64, none on AArch64) are in memory; each run given to read
 lies in memory, apart from that frame and from the address to return to; each run given to
 write lies in memory, apart from that frame, from the address to return to, from every run given to read
-and from every other run given to write. A number the contract bounds is below its bound. A number the
-contract asks to be no less than another is so. On AArch64 the stack pointer is a multiple of 16 (the
-processor faults at a load or store whose base is a stack pointer that is not). -/
+and from every other run given to write; on AArch64 the stack pointer is a multiple of 16; and what the
+contract asks (`asks`, `aligns`, `disjoint`) holds. -/
 def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   s.rip = p.base ∧ (∀ r, s.reg r < M64) ∧
   c.stackAt s ≤ s.reg RSP ∧ s.reg RSP + c.slot < M64 ∧ p.fits ∧
@@ -526,15 +522,12 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
     s.reg r + n ≤ M64 ∧ (s.reg r + n ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
     ∀ r' l, (r', l) ∈ c.regions → s.reg r + n ≤ s.reg r' ∨ s.reg r' + l.val s ≤ s.reg r) ∧
   (c.outs.Pairwise fun (_, r, n) (_, r', n') => s.reg r + n ≤ s.reg r' ∨ s.reg r' + n' ≤ s.reg r) ∧
-  (∀ x b, (x, b) ∈ c.bounds → ∀ r, c.regOf x = some r → s.reg r < b) ∧
-  (∀ x k, (x, k) ∈ c.atLeast → ∀ r, c.regOf x = some r → k ≤ s.reg r) ∧
   (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
-  (∀ k ts, (k, ts) ∈ c.preLines → 0 ≤ preLineVal c s k ts) ∧
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan s x = some (bx, lx) → c.bufSpan s y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
-  (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.filled → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
+  (∀ e ∈ c.asks, Asserts c.defs (c.env s) e)
 
 /-- At this address is a byte of an instruction of one of the program's functions. -/
 def InCode (world : List Program) (a : Nat) : Prop := ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next
@@ -559,17 +552,6 @@ def Ensure.holds (e : Ensure) (c : Contract) (defs : List Def) (s s' : State) : 
     Value defs (c.envAfter s s') e.value (.bytes l) ∧
     0 ≤ a ∧ a + l.length = b ∧ b ≤ n ∧
     ∀ k (h : k < l.length), (s'.mem (s.reg r + a.toNat + k)).val = l[k]
-
-/-- What an assertion (`fact …` or `postfact …`) says under concrete values `env`:
-conjunction `&&`, disjunction `||`, equality `==` (both have a value, and it is the same),
-or another comparison (`<=`, `<`, `>=`, `>`) between two numbers. -/
-def Asserts (defs : List Def) (env : List (String × Val)) : SExpr → Prop
-  | .bin op a b =>
-    if op == "&&" then Asserts defs env a ∧ Asserts defs env b
-    else if op == "||" then Asserts defs env a ∨ Asserts defs env b
-    else if op == "==" then ∃ v, Value defs env a v ∧ Value defs env b v
-    else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
-  | _ => False
 
 /-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each` binders). -/
 def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool

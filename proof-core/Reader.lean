@@ -151,14 +151,6 @@ def parseProofGroup (dict : Array Row) (ws : List String) : Except String (List 
     let ss ← parseSteps [] stepToks
     pure (rs, ss)
 
-def readLinPairs : List String → Option (List (String × Int))
-  | [] => some []
-  | x :: a :: rest => do
-    let ai ← readInt a
-    let more ← readLinPairs rest
-    some ((x, ai) :: more)
-  | _ => none
-
 /-- A general register of the machine a function is for, by the name it has there. (`x9` is no register
 of x86-64 and `r9` none of AArch64, though the two have one number: a proof says a register by one name.) -/
 def regOn (arm64 : Bool) (name : String) : Except String Nat :=
@@ -210,7 +202,7 @@ where items : SExpr → String
   | .cons a rest => " " ++ shown a ++ items rest
   | _ => ""
 
-def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "left", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
+def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "left", "ask", "postfact", "result", "ensures", "needs", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "def"]
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   if line.any invalidRecordChar then
@@ -311,9 +303,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["needs", what] =>
     if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
     else onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }
-  | ["below", name, n] => match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with bounds := g.contract.bounds ++ [(name, n)] } }
-    | none => throw s!"cannot read {line}"
+  | "ask" :: _ => do
+    let e ← readSExpr (rest line 1)
+    onLast fun g => { g with contract := { g.contract with asks := g.contract.asks ++ [e] } }
   | ["retbelow", value] | ["retfrom", value] => onLastE fun g => do
     let some n := recordNat value | throw s!"cannot read {line}"
     let b := g.contract.retRange
@@ -326,15 +318,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["left", name, run, off, sz] => match recordNat off, recordNat sz with
     | some off, some sz => onLast fun g => { g with contract := { g.contract with places := g.contract.places ++ [(name, run, off, sz)] } }
     | _, _ => throw s!"cannot read {line}"
-  | ["rbelow", name, off, sz, n] => match recordNat off, recordNat sz, recordNat n with
-    | some off, some sz, some n =>
-      if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
-        onLast fun g => { g with contract := { g.contract with regBounds := g.contract.regBounds ++ [(name, off, sz, n)] } }
-      else throw s!"cannot read {line}"
-    | _, _, _ => throw s!"cannot read {line}"
-  | ["atleast", name, n] => match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with atLeast := g.contract.atLeast ++ [(name, n)] } }
-    | none => throw s!"cannot read {line}"
   | ["align", name, n] => match recordNat n with
     | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with aligns := g.contract.aligns ++ [(name, n)] } }
                 else throw s!"cannot read {line}"
@@ -391,9 +374,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["fndecreases", name] => onLastE fun g => do
     if g.contract.decreases.isSome then throw s!"refused: duplicate measure: {line}"
     pure { g with contract := { g.contract with decreases := some name } }
-  | "linpre" :: c :: more => match readInt c, readLinPairs more with
-    | some ci, some ps => onLast fun g => { g with contract := { g.contract with preLines := g.contract.preLines ++ [(ci, ps)] } }
-    | _, _ => throw s!"cannot read {line}"
   | "postfact" :: _ => onLastE fun g => do
     let e ← readSExpr (rest line 1)
     pure { g with contract := { g.contract with postFacts := g.contract.postFacts ++ [e] } }
@@ -435,6 +415,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let names ← nameOnce "check" line name reg r c.names c.frameVars
       pure { c with names := names }
     else inPlaceE fun g p => do
+      if p.places.any (·.1 == name) then throw s!"refused: a place gives the name {name} twice: {line}"
       let r ← regOn g.contract.arm64 reg
       let names ← nameOnce "place" line name reg r p.names p.frameVars
       pure { p with names := names }
@@ -444,6 +425,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
         let slots ← slotOnce "check" line name o c.names c.frameVars
         pure { c with frameVars := slots }
       else inPlaceE fun _ p => do
+        if p.places.any (·.1 == name) then throw s!"refused: a place gives the name {name} twice: {line}"
         let slots ← slotOnce "place" line name o p.names p.frameVars
         pure { p with frameVars := slots }
     | none => throw s!"cannot read {line}"
@@ -478,6 +460,17 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     else inPlace fun p => { p with facts := p.facts ++ [e] }
   | "decreases" :: _ => do let e ← readSExpr (rest line 1); inPlace fun p => { p with decreases := e }
   | "array" :: run :: _ => inPlaceE fun _ p => do pure { p with arrays := p.arrays ++ [← readArray line run (rest line 2)] }
+  | ["at", name, run, off, sz] | ["at", name, run, off, sz, "quiet"] =>
+    let quiet := fields.length == 6
+    let arr := match readInt run with | some o => .inr o | none => .inl run
+    match recordNat off, recordNat sz with
+    | some off, some sz =>
+      if !(sz == 1 || sz == 2 || sz == 4 || sz == 8) then throw s!"cannot read {line}"
+      else inPlaceE fun _ p => do
+        if p.names.any (·.1 == name) || p.frameVars.any (·.1 == name) || p.places.any (·.1 == name) then
+          throw s!"refused: a place gives the name {name} twice: {line}"
+        pure { p with places := p.places ++ [(name, arr, off, sz, quiet)] }
+    | _, _ => throw s!"cannot read {line}"
   | ["t", name] => onCur fun g => pure { g with proof := .tag name 0 :: g.proof }
   | ["t", name, n] => match recordNat n with
     | some n => onCur fun g => pure { g with proof := .tag name n :: g.proof }
@@ -504,7 +497,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
 
 /-- Reverse lists accumulated in O(1) prepend order (`code` and `proof`) once parsing finishes. -/
 def Job.finish (t : Job) : Job :=
-  { t with fns := t.fns.map fun g => { g with code := g.code.reverse, proof := g.proof.reverse } }
+  { t with fns := t.fns.map fun g =>
+      { g with code := g.code.reverse, proof := g.proof.reverse,
+               contract := { g.contract with defs := if g.contract.asks.all (closedSExpr []) then [] else t.defs } } }
 
 def Job.finishChecked (t : Job) : Except String Job := do
   -- Resolve names after all arguments are in scope. Each must denote
@@ -519,10 +514,8 @@ def Job.finishChecked (t : Job) : Except String Job := do
         if !(c.args.any fun | (n, .number) => n == len | _ => false) then
           throw s!"refused: length `{len}` is not a number argument in `{f.name}`"
       | _ => pure ()
-    for (_, terms) in c.preLines do
-      for (name, _) in terms do
-        if (c.regOf name).isNone then
-          throw s!"refused: a linear entry condition names no such argument `{name}` in `{f.name}`"
+    if !c.asks.all (·.isAssertOk fun x => c.args.any fun (n, k) => n == x && (match k with | .out _ => false | _ => true)) then
+      throw s!"refused: an `ask` of `{f.name}` that is no comparison of what it is given"
     for (name, run, off, sz) in c.places do
       if !(c.outs.any fun o => o.1 == run && off + sz ≤ o.2.2) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || c.args.any (·.1 == name) then
         throw s!"refused: no such place in what `{f.name}` writes: `{name}`"

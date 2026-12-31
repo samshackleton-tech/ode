@@ -1280,14 +1280,10 @@ pub fn eval_table_expr(
                 if mk {
                     return Err(format!("{op} address depends on values kept out of the trace"));
                 }
-                // a run given to read, and below what a number in it is by the contract
+                // a run given to read
                 if let Some((name, base)) = given_to_read(ctx, &addr) {
                     let o = r_sub(&addr, &r_var(base));
                     let r = read_array(ctx, st, &SpecVal::Buf(name.clone()), &o, msz, stream)?;
-                    let here = |b: &&(String, usize, usize, Int)| b.0 == *name && number(&o) == Some(&Int::from(b.1)) && b.2 == msz;
-                    for (_, _, _, bound) in ctx.fn_decl.reg_bounds.iter().filter(here) {
-                        st.facts.push(r_sub(&r_const(bound - Int::one()), &r));
-                    }
                     return Ok((TableVal::Row(r), !ctx.buf_clean[name]));
                 }
                 // the frame, or a run given to write

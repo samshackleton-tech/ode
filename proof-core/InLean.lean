@@ -12,6 +12,7 @@ namespace InLean
 
 open Lean Meta Elab
 deriving instance Hashable, ToExpr for Ode.SExpr
+deriving instance ToExpr for Ode.Def
 deriving instance ToExpr for Ode.Kind
 deriving instance ToExpr for Ode.Ensure
 deriving instance ToExpr for Ode.StackBits

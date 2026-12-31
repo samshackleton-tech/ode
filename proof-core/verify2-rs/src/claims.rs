@@ -599,8 +599,8 @@ impl World<'_> {
             claim!(matches!(&is, Some(Val::Int(n)) if !n.is_negative() && most.as_ref().is_none_or(|m| n < m)), "{v:?} is {is:?}, not below {most:?}");
         }
         let places = self.places(at, st);
-        for (k, p) in mem.iter().enumerate().filter(|(_, p)| !p.says.is_empty() || !p.bounds.is_empty()) {
-            let ((zero, from, to), (area, lo, hi)) = (self.area(p.area), &places[k]);
+        for (k, p) in mem.iter().enumerate().filter(|(_, p)| !p.says.is_empty()) {
+            let ((_, from, to), (area, lo, hi)) = (self.area(p.area), &places[k]);
             claim!(lo >= hi || from <= *lo && *hi <= to, "a piece from {lo} to {hi} of {area:?}");
             let bytes = open(&places, k);
             for x in &p.says {
@@ -608,10 +608,6 @@ impl World<'_> {
                     let is = self.byte(*area, b);
                     claim!(said.is_none() || is == said, "byte {b} of {area:?} is {is:?}, and the state says {said:?}: {x:?}");
                 }
-            }
-            for (o, n, most) in p.bounds.iter().filter(|(o, n, _)| (0..*n).all(|i| bytes.contains(&(o + i)))) {
-                let is = load(&self.now.mem, &(&zero + o), *n);
-                claim!(is.as_ref().is_some_and(|is| is < most), "{area:?} at {o} holds {is:?}, not below {most}");
             }
         }
         let mut seen: Vec<(&SpecVal, Option<Vec<u8>>)> = Vec::new();

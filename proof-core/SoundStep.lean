@@ -797,14 +797,30 @@ theorem readBefore_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
         simp only [Int.natCast_add, Int.natCast_mul]
       · cases h
 
+/-- Adding a true bounded row via `addPlain` preserves `Holds` and `WF`. -/
+theorem addPlain_mem {facts : Facts} {r f : Row} (m : f ∈ addPlain facts r) : f = r ∨ f ∈ facts := by
+  unfold addPlain at m
+  split at m
+  · exact Or.inr m
+  · exact (Facts.mem_more.mp m).elim Or.inl Or.inr
+
+theorem carried_addPlain {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} {r : Row}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hr : 0 ≤ ev ρ r) (hb : bounded s.nvars r) :
+    Carried ctx s0 ρ s ρ { s with facts := addPlain s.facts r } st :=
+  ⟨Agree.refl _ _, Nat.le_refl _,
+    { H with facts := fun f m => (addPlain_mem m).elim (fun e => e ▸ hr) (H.facts f) },
+    { wf with words := wf.words.mono rfl rfl (Nat.le_refl _),
+              facts := fun f m => (addPlain_mem m).elim (fun e => e ▸ hb) (wf.facts f) }, Ext.refl _⟩
+
 /-- Unified soundness of `readBaseSpan` for any snapshot source `src` (`.region`, `.inRun`, `.mutCall`)
 and width `w ∈ {1, 2, 4, 8}`. -/
 theorem readBaseSpan_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {src : SVal} {lenRow o v : Row} {w n : Nat} {f : Nat → Nat}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : readBaseSpan ctx s src lenRow o w items = .ok ((v, s'), rest))
+    {assumed : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : readBaseSpan ctx s src lenRow o w assumed items = .ok ((v, s'), rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (hbs : src.bounded s.nvars) (hbo : bounded s.nvars o)
-    (hs : SpanSource ctx s0 ρ src n f) (hlen : ev ρ lenRow = (n : Int)) :
+    (hbs : src.bounded s.nvars) (hbo : bounded s.nvars o) (hblen : bounded s.nvars lenRow)
+    (hs : SpanSource ctx s0 ρ src n f) (hlen : ev ρ lenRow = (n : Int))
+    (hass : assumed = true → 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n : Int)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars v ∧
       0 ≤ ev ρ' o ∧ ev ρ' o + (w : Int) ≤ (n : Int) ∧ validWidth w = true ∧
       ev ρ' v = (loadN f (ev ρ' o).toNat w : Int) := by
@@ -825,13 +841,29 @@ theorem readBaseSpan_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {src : SVal} {l
       exact ⟨ρ, Sym.wordBounds_sound H wf k.1, k.1, k.2.1, k.2.2.1, hw, k.2.2.2⟩
     | none =>
       simp only [hr] at h
-      obtain ⟨_, _, e1, h⟩ := V.bind_ok h
-      obtain ⟨_, _, e2, h⟩ := V.bind_ok h
-      have g1 := entail_sound e1 ρ H.facts
-      have g2 := entail_sound e2 ρ H.facts
-      simp only [ev_sub, ev_add, ev_const, hlen] at g2
+      obtain ⟨s0', _, e0, h⟩ := V.bind_ok h
+      have hpre : 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n : Int) ∧ Carried ctx s0 ρ s ρ s0' st := by
+        cases assumed with
+        | false =>
+          obtain ⟨_, _, e1, e0⟩ := V.bind_ok e0
+          obtain ⟨_, _, e2, e0⟩ := V.bind_ok e0
+          have hp0 := V.pure_ok e0; injection hp0 with hs0 _; subst hs0
+          have g1 := entail_sound e1 ρ H.facts
+          have g2 := entail_sound e2 ρ H.facts
+          simp only [ev_sub, ev_add, ev_const, hlen] at g2
+          exact ⟨g1, by omega, Carried.here H wf⟩
+        | true =>
+          have hp0 := V.pure_ok e0; injection hp0 with hs0 _; subst hs0
+          obtain ⟨g1, g2⟩ := hass rfl
+          have c0a := carried_addPlain H wf g1 hbo
+          have c0b := carried_addPlain (r := Lin.sub lenRow (Lin.add o (Lin.const (w : Int)))) c0a.holds c0a.wf
+            (by simp only [ev_sub, ev_add, ev_const, hlen]; omega)
+            (bounded_sub hblen (bounded_add hbo (bounded_const _ _)))
+          exact ⟨g1, g2, c0a.then c0b⟩
+      obtain ⟨g1, g2, c0⟩ := hpre
       obtain ⟨⟨w', s1⟩, _, ep, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1⟩ := popSpanSplits_sound ep H wf
+      obtain ⟨ρ1, c1'⟩ := popSpanSplits_sound ep c0.holds c0.wf
+      have c1 := c0.then c1'
       have eo1 : ev ρ1 o = ev ρ o := (ev_agree hbo c1.agree).symm
       have hbo1 := bounded_mono c1.mono hbo
       have hbs1 := SVal.bounded_mono c1.mono hbs
@@ -861,8 +893,9 @@ theorem readBaseSpan_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {src : SVal} {l
 
 /-- Soundness of `readSpan`: reading `w` bytes (`w ∈ {1, 2, 4, 8}`) from read-only run `r`. -/
 theorem readSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) {s s' : Sym} {r w : Nat} {o v : Row}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : readSpan ctx s r o w items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : bounded s.nvars o) :
+    {assumed : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : readSpan ctx s r o w assumed items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : bounded s.nvars o)
+    (hass : assumed = true → ∀ base len, ctx.contract.regions[r]? = some (base, len) → 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (len.val s0 : Int)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars v ∧
       ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ 0 ≤ ev ρ' o ∧ ev ρ' o + (w : Int) ≤ (len.val s0 : Int) ∧
         ev ρ' v = (load s0.mem (s0.reg base + (ev ρ' o).toNat) w : Int) := by
@@ -871,9 +904,14 @@ theorem readSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx 
   | some bl =>
     obtain ⟨base, len⟩ := bl
     simp only [readSpan, hreg] at h
-    have hlen := RegionLen.ev_row H.entry len (regions_lt (List.mem_of_getElem? hreg)).2
-    obtain ⟨ρ', c, bv, g1, g2, _, hev⟩ := readBaseSpan_sound h H wf trivial hb
-      (n := len.val s0) (f := fun k => (s0.mem (s0.reg base + k)).val) ⟨base, len, hreg, rfl, rfl⟩ hlen
+    have hlt := regions_lt (List.mem_of_getElem? hreg)
+    have hlen := RegionLen.ev_row H.entry len hlt.2
+    have hblen : bounded s.nvars len.row := by
+      cases len with
+      | reg lr => exact bounded_var (Nat.lt_of_lt_of_le (hlt.2 lr rfl) wf.regs)
+      | const _ => exact bounded_const _ _
+    obtain ⟨ρ', c, bv, g1, g2, _, hev⟩ := readBaseSpan_sound h H wf trivial hb hblen
+      (n := len.val s0) (f := fun k => (s0.mem (s0.reg base + k)).val) ⟨base, len, hreg, rfl, rfl⟩ hlen (fun ha => hass ha base len hreg)
     refine ⟨ρ', c, bv, base, len, rfl, g1, g2, ?_⟩
     rw [hev, loadN_shift]
 
@@ -999,34 +1037,21 @@ theorem pow8 : (256 : Nat) ^ 8 = M64 := by decide
 namespace Setting
 variable {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
 include E
-/-- A number the contract bounds is below its bound at entry. -/
-theorem bound {x : String} {b r : Nat}
-    (h : (x, b) ∈ ctx.contract.bounds) (hr : ctx.contract.regOf x = some r) : s0.reg r < b :=
-  E.pre.2.2.2.2.2.2.2.2.1 x b h r hr
-
-/-- A number the contract asks to be no less than another is so at entry. -/
-theorem atLeast {x : String} {k r : Nat} (h : (x, k) ∈ ctx.contract.atLeast) (hr : ctx.contract.regOf x = some r) : k ≤ s0.reg r :=
-  E.pre.2.2.2.2.2.2.2.2.2.1 x k h r hr
 /-- On AArch64 the stack pointer is a multiple of 16 at entry. -/
-theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.1
+theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.1
 theorem aligned (h : ctx.contract.arm64 = true) : s0.reg RSP % 16 = 0 := by simpa [h] using E.alignedSp
-/-- Each multi-variable linear entry precondition holds at entry. -/
-theorem preLine {k : Int} {ts : List (String × Int)} (h : (k, ts) ∈ ctx.contract.preLines) :
-    0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
 /-- Each declared parameter alignment precondition holds at entry. -/
 theorem align {x : String} {al r : Nat} (h : (x, al) ∈ ctx.contract.aligns) (hpos : 0 < al) (hr : ctx.contract.regOf x = some r) :
     s0.reg r % al = 0 :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
+  E.pre.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
 /-- Each declared granule-disjointness precondition holds at entry. -/
 theorem disjoint {x y : String} {L bx lx by_ ly : Nat} (h : (x, y, L) ∈ ctx.contract.disjoint) (hL : 0 < L)
     (hx : ctx.contract.bufSpan s0 x = some (bx, lx)) (hy : ctx.contract.bufSpan s0 y = some (by_, ly)) :
     ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
-/-- Each number that the contract bounds at entry is below its bound there. -/
-theorem regBound {x : String} {off sz b r n : Nat}
-    (h : (x, off, sz, b) ∈ ctx.contract.regBounds) (hr : (x, r, n) ∈ ctx.contract.filled) (hle : off + sz ≤ n) :
-    load s0.mem (s0.reg r + off) sz < b :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
+  E.pre.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
+/-- Each declared entry `ask` holds at entry under `ctx.contract.defs`. -/
+theorem ask {e : SExpr} (h : e ∈ ctx.contract.asks) : Asserts ctx.contract.defs (ctx.contract.env s0) e :=
+  E.pre.2.2.2.2.2.2.2.2.2.2.2 e h
 end Setting
 
 theorem memSize_le {f : String} {n : Nat} (h : memSize f = some n) : 0 < n ∧ n ≤ 8 := by
@@ -1052,101 +1077,12 @@ abbrev StoreOk {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) : 
       ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x n } ∧
         ∀ (m : Nat → Bool) (b : Bool), (clean = true → b = false) → MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' s'.mem (markBytes m a n b)
 
-theorem bytesConstsIn_mem_regions (c : Contract) :
-    ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
-      (x, r, n) ∈ bytesConstsIn args regs → (r, .const n) ∈ regionsIn c args regs
-  | [], _, _, _, _, m => by simp [bytesConstsIn] at m
-  | _ :: _, [], _, _, _, m => by simp [bytesConstsIn] at m
-  | (x', .bytesConst n') :: args, r' :: regs, x, r, n, m => by
-    simp only [bytesConstsIn, regionsIn, List.mem_cons, Prod.mk.injEq] at m ⊢
-    rcases m with ⟨rfl, rfl, rfl⟩ | m
-    · exact Or.inl ⟨rfl, rfl⟩
-    · exact Or.inr (bytesConstsIn_mem_regions c args regs x r n m)
-  | (_, .bytes len) :: args, _ :: regs, x, r, n, m => by
-    simp only [bytesConstsIn, regionsIn] at m ⊢
-    cases c.regOf len with
-    | none => exact bytesConstsIn_mem_regions c args regs x r n m
-    | some l => exact List.mem_cons_of_mem _ (bytesConstsIn_mem_regions c args regs x r n m)
-  | (_, .number) :: args, _ :: regs, x, r, n, m
-  | (_, .out _) :: args, _ :: regs, x, r, n, m
-  | (_, .inout _) :: args, _ :: regs, x, r, n, m =>
-    bytesConstsIn_mem_regions c args regs x r n m
-
-theorem bytesConstsIn_argRegs :
-    ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
-      (x, r, n) ∈ bytesConstsIn args regs → r ∈ regs
-  | [], _, _, _, _, m => by simp [bytesConstsIn] at m
-  | _ :: _, [], _, _, _, m => by simp [bytesConstsIn] at m
-  | (x', .bytesConst n') :: args, r' :: regs, x, r, n, m => by
-    simp only [bytesConstsIn, List.mem_cons, Prod.mk.injEq] at m ⊢
-    rcases m with ⟨rfl, rfl, rfl⟩ | m
-    · exact Or.inl rfl
-    · exact Or.inr (bytesConstsIn_argRegs args regs x r n m)
-  | (_, .bytes _) :: args, _ :: regs, x, r, n, m
-  | (_, .number) :: args, _ :: regs, x, r, n, m
-  | (_, .out _) :: args, _ :: regs, x, r, n, m
-  | (_, .inout _) :: args, _ :: regs, x, r, n, m =>
-    List.mem_cons_of_mem _ (bytesConstsIn_argRegs args regs x r n m)
-
-theorem regBoundFacts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
-    {r base : Nat} {len : RegionLen} (hreg : ctx.contract.regions[r]? = some (base, len))
-    {o v : Row} {size : Nat} {ρ' : Nat → Int} {nvars : Nat}
-    (hbv : bounded nvars v)
-    (heq : ev ρ' v = load s0.mem (s0.reg base + (ev ρ' o).toNat) size) :
-    (∀ f ∈ regBoundFacts ctx r o v size, Row.holds ρ' f) ∧
-    (∀ f ∈ regBoundFacts ctx r o v size, bounded nvars f) := by
-  unfold regBoundFacts
-  cases hoc : Lin.isConst o with
-  | none => simp
-  | some oc =>
-    simp only [hreg]
-    cases len with
-    | reg _ => simp
-    | const cnt =>
-      simp only
-      split
-      next hbounds =>
-        cases hbc : ctx.contract.bytesConsts.find? (fun p => p.2.1 == base && p.2.2 == cnt) with
-        | none => simp
-        | some bc =>
-          obtain ⟨name, r', n'⟩ := bc
-          simp only
-          have hmem := List.mem_of_find?_eq_some hbc
-          have hcond := List.find?_some hbc
-          simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-          obtain ⟨hr', hn'⟩ := hcond
-          rw [hr', hn'] at hmem
-          have eo := ev_isConst (ρ := ρ') hoc
-          constructor
-          · intro f hf
-            obtain ⟨⟨x, bo, sz, bd⟩, hrb, hfm⟩ := List.mem_filterMap.mp hf
-            dsimp only at hfm
-            split at hfm
-            next hc =>
-              simp only [Bool.and_eq_true, beq_iff_eq] at hc
-              obtain ⟨⟨hx, hbo⟩, hsz⟩ := hc
-              rw [hx, hbo, hsz] at hrb
-              injection hfm with hfm; subst hfm
-              have hlt : load s0.mem (s0.reg base + oc.toNat) size < bd :=
-                E.regBound hrb (List.mem_append_left _ hmem) (by omega)
-              rw [holds_iff, ev_sub, ev_const, heq, eo]
-              omega
-            next => cases hfm
-          · intro f hf
-            obtain ⟨⟨x, bo, sz, bd⟩, _, hfm⟩ := List.mem_filterMap.mp hf
-            dsimp only at hfm
-            split at hfm
-            next =>
-              injection hfm with hfm; subst hfm
-              exact bounded_sub (bounded_const _ _) hbv
-            next => cases hfm
-      next => simp
-
 /-- Soundness of `readInRunSpan`: reading `w` bytes (`w ∈ {1, 2, 4, 8}`) from entry memory of mutable run `k`. -/
 theorem readInRunSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0)
-    {s s' : Sym} {k w : Nat} {o b : Row} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : readInRunSpan ctx s k o w items = .ok ((b, s'), rest))
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hbo : bounded s.nvars o) :
+    {s s' : Sym} {k w : Nat} {o b : Row} {assumed : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : readInRunSpan ctx s k o w assumed items = .ok ((b, s'), rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hbo : bounded s.nvars o)
+    (hass : assumed = true → ∀ nm base n, ctx.contract.outs[k]? = some (nm, base, n) → 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n : Int)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars b ∧
       ∃ nm base n, ctx.contract.outs[k]? = some (nm, base, n) ∧
         0 ≤ ev ρ' o ∧ ev ρ' o + (w : Int) ≤ (n : Int) ∧
@@ -1162,7 +1098,7 @@ theorem readInRunSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting
       obtain ⟨j, _, rfl⟩ := List.mem_map.mp hc; exact (s0.mem _).isLt
     have hs : SpanSource ctx s0 ρ (.inRun k) n (fun j => bs.getD j 0) :=
       ⟨bs, by simp [mutValLen, ho], by simp [SVal.valid, ho], by simp [semv, ho, bs], by simp [bs], hbslt, rfl⟩
-    obtain ⟨ρ', c, hbb, ho0, holt, _, hev⟩ := readBaseSpan_sound h H wf trivial hbo hs (ev_const _ _)
+    obtain ⟨ρ', c, hbb, ho0, holt, _, hev⟩ := readBaseSpan_sound h H wf trivial hbo (bounded_const _ _) hs (ev_const _ _) (fun ha => hass ha nm base n ho)
     refine ⟨ρ', c, hbb, nm, base, n, rfl, ho0, holt, ?_⟩
     rw [hev, load_eq_loadN_bytes (bs := bs) (o := (ev ρ' o).toNat) w (by simp only [bs, List.length_map, List.length_range]; omega) fun j hj c' hc => by
       rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
@@ -3921,9 +3857,12 @@ theorem symDivByte_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {ρ : Nat 
         simp only [symDivByte, hk, hp, hs, Bool.false_eq_true, ↓reduceIte]
         exact symDivide_sound (ctx := ctx) (s0 := s0) H wf hx (by decide) x0
 
-/-- A step that keeps the shape keeps both flags. -/
+/-- A step that keeps the shape keeps both flags and `q`. -/
 theorem Sym.flags_of_shape {s s' : Sym} (h : s'.shape = s.shape) : s'.zf = s.zf ∧ s'.cf = s.cf :=
-  ⟨congrArg (fun x => x.2.1) h, congrArg (fun x => x.2.2) h⟩
+  ⟨congrArg (fun x => x.2.1) h, congrArg (fun x => x.2.2.1) h⟩
+
+theorem Sym.q_of_shape {s s' : Sym} (h : s'.shape = s.shape) : s'.q = s.q :=
+  congrArg (fun x => x.2.2.2) h
 
 theorem symDivide_shape (s : Sym) (x : Row) (m : Int) : (symDivide s x m).2.2.shape = s.shape := by
   obtain ⟨_, _, _, _, e⟩ := symDivide_same s x m; rw [e]; rfl
@@ -4014,8 +3953,8 @@ private theorem popSpanSplits_shape {ctx : Ctx} {src : SVal} {o : Row} {w w' : N
   · exact loop _ h
   · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
 
-theorem readBaseSpan_shape {ctx : Ctx} {s s' : Sym} {src : SVal} {lenRow o v : Row} {w : Nat} {items rest : Items}
-    (h : readBaseSpan ctx s src lenRow o w items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
+theorem readBaseSpan_shape {ctx : Ctx} {s s' : Sym} {src : SVal} {lenRow o v : Row} {w : Nat} {assumed : Bool} {items rest : Items}
+    (h : readBaseSpan ctx s src lenRow o w assumed items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
   unfold readBaseSpan at h
   split at h
   · exact (refuse_ok h).elim
@@ -4023,10 +3962,17 @@ theorem readBaseSpan_shape {ctx : Ctx} {s s' : Sym} {src : SVal} {lenRow o v : R
     | some _ => simp only [hr] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
     | none =>
       simp only [hr] at h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨s0', _, e0, h⟩ := V.bind_ok h
+      have hs0 : s0'.shape = s.shape := by
+        cases assumed with
+        | false =>
+          obtain ⟨_, _, _, e0⟩ := V.bind_ok e0; obtain ⟨_, _, _, e0⟩ := V.bind_ok e0
+          have := V.pure_ok e0; injection this with hs _; subst hs; rfl
+        | true =>
+          have := V.pure_ok e0; injection this with hs _; subst hs; rfl
       obtain ⟨⟨w', s1⟩, _, ep, h⟩ := V.bind_ok h
       dsimp only at h
-      refine Eq.trans ?_ (popSpanSplits_shape ep)
+      refine Eq.trans ?_ ((popSpanSplits_shape ep).trans hs0)
       cases hr1 : s1.readBefore src w.log2 o with
       | some _ => simp only [hr1] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
       | none =>
@@ -4040,22 +3986,22 @@ theorem readBaseSpan_shape {ctx : Ctx} {s s' : Sym} {src : SVal} {lenRow o v : R
         · exact applySpanSplit_shape es
         · have := V.pure_ok es; injection this with hs _; rw [← hs]
 
-theorem readSpan_shape {ctx : Ctx} {s s' : Sym} {r w : Nat} {o v : Row} {items rest : Items}
-    (h : readSpan ctx s r o w items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
+theorem readSpan_shape {ctx : Ctx} {s s' : Sym} {r w : Nat} {o v : Row} {assumed : Bool} {items rest : Items}
+    (h : readSpan ctx s r o w assumed items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
   unfold readSpan at h
   cases ho : ctx.contract.regions[r]? with
   | none => simp [ho] at h; exact (refuse_ok h).elim
   | some _ => simp only [ho] at h; exact readBaseSpan_shape h
 
-theorem readInRunSpan_shape {ctx : Ctx} {s s' : Sym} {k w : Nat} {o v : Row} {items rest : Items}
-    (h : readInRunSpan ctx s k o w items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
+theorem readInRunSpan_shape {ctx : Ctx} {s s' : Sym} {k w : Nat} {o v : Row} {assumed : Bool} {items rest : Items}
+    (h : readInRunSpan ctx s k o w assumed items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
   unfold readInRunSpan at h
   cases ho : ctx.contract.outs[k]? with
   | none => simp [ho] at h; exact (refuse_ok h).elim
   | some _ => simp only [ho] at h; exact readBaseSpan_shape h
 
-theorem readStanding_shape {ctx : Ctx} {v : SVal} {s : Sym} {o : Row} {size : Nat} {r : Row × Sym} {items rest : Items}
-    (h : readStanding ctx s v o size items = .ok (r, rest)) : r.2.shape = s.shape := by
+theorem readStanding_shape {ctx : Ctx} {v : SVal} {s : Sym} {o : Row} {size : Nat} {assumed : Bool} {r : Row × Sym} {items rest : Items}
+    (h : readStanding ctx s v o size assumed items = .ok (r, rest)) : r.2.shape = s.shape := by
   unfold readStanding at h
   cases v with
   | region _ => exact readSpan_shape h
@@ -4078,8 +4024,8 @@ theorem Sym.Grown.trans {a b c : Sym} (h : Sym.Grown a b) (h' : Sym.Grown b c) :
   obtain ⟨_, _, _, _, _, rfl⟩ := h; obtain ⟨_, _, _, _, _, rfl⟩ := h'; exact ⟨_, _, _, _, _, rfl⟩
 theorem Sym.Grown.tab (s : Sym) (t : Tab) : Sym.Grown s { s with tab := t } := ⟨s.nvars, s.spans, s.facts, t, s.known, rfl⟩
 theorem Sym.Grown.known (s : Sym) (k : List Known) : Sym.Grown s { s with known := k } := ⟨s.nvars, s.spans, s.facts, s.tab, k, rfl⟩
-theorem Sym.Grown.keeps {s s' : Sym} (h : Sym.Grown s s') : s'.reg = s.reg ∧ s'.mem = s.mem ∧ s'.zf = s.zf ∧ s'.cf = s.cf := by
-  obtain ⟨_, _, _, _, _, rfl⟩ := h; exact ⟨rfl, rfl, rfl, rfl⟩
+theorem Sym.Grown.keeps {s s' : Sym} (h : Sym.Grown s s') : s'.reg = s.reg ∧ s'.mem = s.mem ∧ s'.zf = s.zf ∧ s'.cf = s.cf ∧ s'.q = s.q := by
+  obtain ⟨_, _, _, _, _, rfl⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 theorem Sym.Grown.shape {s s' : Sym} (h : Sym.Grown s s') : s'.shape = s.shape := by
   obtain ⟨_, _, _, _, _, rfl⟩ := h; rfl
 
@@ -4180,7 +4126,7 @@ theorem Sym.touchThese_reg (ctx : Ctx) (s : Sym) (which : Piece → Bool) (j : O
 
 theorem Sym.touchThese_shape (ctx : Ctx) (s : Sym) (which : Piece → Bool) (j : Option (Nat × Nat)) : (s.touchThese ctx which j).shape = s.shape := by
   have k := (withWordsAll_grown ctx which j s.mem { s with mem := [] }).keeps
-  exact Prod.ext (withWordsAll_shape ctx which j s.mem _) (Prod.ext k.2.2.1 k.2.2.2)
+  exact Prod.ext (withWordsAll_shape ctx which j s.mem _) (Prod.ext k.2.2.1 (Prod.ext k.2.2.2.1 k.2.2.2.2))
 
 theorem Sym.touch_shape (ctx : Ctx) (s : Sym) (w : Nat) : (s.touch ctx w).shape = s.shape := Sym.touchThese_shape ..
 

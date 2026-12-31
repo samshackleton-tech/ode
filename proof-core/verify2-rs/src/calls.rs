@@ -11,15 +11,15 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, pop_next, pop_words, quot_rem, suppose,
+    as_num_with_row, byte_num, check_facts, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, pop_next, pop_words, quot_rem, suppose,
     weval,
 };
 use crate::lists::{indexed, lists_by, promised, Each};
 use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, Area, Piece, Says};
-use crate::outputs::{at_places, check_below};
+use crate::outputs::at_places;
 use crate::parser::{ArgKind, FnArg, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    filled, fn_trace_clean, sexpr_all_clean, sexpr_is_num, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
+    fn_trace_clean, sexpr_all_clean, sexpr_is_num, sexpr_names_ok, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -513,65 +513,6 @@ pub fn needs_of(ctx: &FnCtx<'_>, c: &FnDecl) -> Result<(), String> {
     }
 }
 
-fn bytes_const_part(
-    ctx: &FnCtx<'_>,
-    st: &SymState,
-    rn: &str,
-    n: usize,
-) -> Option<(String, usize)> {
-    let reg_row = st.regs.get(rn)?;
-    for (i, a) in ctx.fn_decl.args.iter().enumerate() {
-        if let ArgKind::BytesConst(n0) = a.kind {
-            if let Some(r0_nm) = ctx.arg_regs.get(i) {
-                if let Some(r0_row) = ctx.entry_regs.get(r0_nm) {
-                    let diff = r_sub(reg_row, r0_row);
-                    if diff.v.is_empty() && !diff.c.is_negative() {
-                        if let Some(c0) = diff.c.to_usize() {
-                            if c0.checked_add(n).is_some_and(|end| end <= n0) {
-                                return Some((a.name.clone(), c0));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Every number that a called function's contract bounds at entry, in an array it is given, is below that bound: where this function may only read the array,
-/// by its own contract; where it may write it, or in its frame, by what is known of these bytes. (`Core.callRegBoundsOk`)
-fn call_reg_bounds_ok(
-    ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &SymState, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    for (x, o, size, bound) in &c.reg_bounds {
-        let given: Vec<(&String, usize)> =
-            c.args.iter().zip(c_arg_regs).filter(|(a, _)| a.name == *x).filter_map(|(a, r)| Some((r, filled(&a.kind)?))).collect();
-        if given.is_empty() {
-            return Err("rbelow names no array of a fixed length that holds something at entry".to_string());
-        }
-        for (rn, n) in given {
-            if !o.checked_add(*size).is_some_and(|end| end <= n) {
-                return Err("rbelow extends past its array".to_string());
-            }
-            if let Some((x0, c0)) = bytes_const_part(ctx, st, rn, n) {
-                if ctx.fn_decl.reg_bounds.iter().any(|(x1, o1, s1, b1)| *x1 == x0 && *o1 == c0 + o && s1 == size && b1 <= bound) {
-                    continue;
-                }
-                return Err("a called function bounds a field in a read-only buffer that is not bounded in this function's contract".to_string());
-            }
-            let Some((area, at)) = array_place(ctx, st, rn, n) else {
-                return Err("a called function bounds a field in memory that is not known to lie below that bound".to_string());
-            };
-            if *size == 0 {
-                return Err("a called function bounds a number of no bytes".to_string());
-            }
-            check_below(ctx, st, area, &(Int::from(at) + *o), *size, bound, stream)?;
-        }
-    }
-    Ok(())
-}
-
 pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
     let is_arm = fn_decl.machine == "arm64";
     let reg_names = if is_arm { ARM_REGS } else { X86_REGS };
@@ -814,21 +755,6 @@ fn words_stand(st: &SymState, area: Area, at: i64, n: usize) -> bool {
         p.has_words() || (p.num().is_some() && number(&p.len) == Some(&Int::from(4))) || p.says.iter().any(|x| matches!(x, Says::Value(SpecVal::InRun(_), _)))
     };
     stretches(&st.facts, area, &st.mem, &r_const_i64(at), &r_const(Int::from(at) + n)).iter().all(|t| t.piece.is_some_and(is_word))
-}
-
-fn entail_below(
-    c: &FnDecl,
-    cenv_num: &HashMap<String, Row>,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    for (anm, bnd) in &c.below {
-        // (of a word it is known that it is below 2^32)
-        if let Some(v) = cenv_num.get(anm).filter(|v| *bnd < Int::from(W32_U64) || !is_word32_row(st, v)) {
-            entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-        }
-    }
-    Ok(())
 }
 
 pub fn callee_arg_regs(is_arm: bool, c: &FnDecl) -> Vec<String> {
@@ -1388,11 +1314,15 @@ fn changed_arg(ctx: &FnCtx<'_>, st: &mut SymState, rn: &str, n: usize, alloc: bo
     frame_arg(st, at, n, alloc)
 }
 
-fn scalar_env(
-    ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, alloc: bool,
+fn scalar_env_for<'a>(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    args_regs: impl Iterator<Item = (&'a FnArg, &'a String)>,
+    runs: &CalleeRuns,
+    alloc: bool,
 ) -> Result<HashMap<String, SpecVal>, String> {
     let mut env = HashMap::new();
-    for (a, rn) in c.args.iter().zip(regs) {
+    for (a, rn) in args_regs {
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
@@ -1402,6 +1332,34 @@ fn scalar_env(
         env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
     }
     Ok(env)
+}
+
+fn scalar_env(
+    ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, alloc: bool,
+) -> Result<HashMap<String, SpecVal>, String> {
+    scalar_env_for(ctx, st, c.args.iter().zip(regs), runs, alloc)
+}
+
+fn call_asks_ok(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    regs: &[String],
+    runs: &CalleeRuns,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if c.asks.is_empty() {
+        return Ok(());
+    }
+    if !c.asks_ok(ctx.defs) {
+        return Err("a called function's contract uses definitions other than this statement's".to_string());
+    }
+    let used = c.args.iter().zip(regs).filter(|(a, _)| {
+        c.asks.iter().any(|e| !sexpr_names_ok(e, &|x| x != a.name))
+    });
+    let mut s1 = st.clone();
+    let env = scalar_env_for(ctx, &mut s1, used, runs, true)?;
+    check_facts(ctx, &c.asks, &env, &mut s1, stream, true)
 }
 
 /// Bind the equation in the entry environment to the register *after* the call.
@@ -1461,8 +1419,6 @@ struct Call<'a> {
     regs: &'a [String],
     keeps: &'a HashSet<String>,
     runs: &'a CalleeRuns,
-    /// What its arguments hold at the call, by their names.
-    nums: &'a HashMap<String, Row>,
     sp: i64,
     /// What it writes depends on nothing that is kept out of the trace: its contract computes all of it from what its own trace may depend
     /// on, or from what this function gives it here and may show.
@@ -1503,7 +1459,6 @@ impl<'a> Call<'a> {
     /// of each of the parts what it holds. Where these are not all of the array, a piece that says nothing of it is written first. (`Core.symCallArray`)
     fn by_value(&self, st: &mut SymState, (area, at, n): (Area, i64, usize), parts: &[Part<'_>], stream: &mut ProofStream<'_>) -> Result<(), String> {
         let env = self.env(st, true)?;
-        entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
         if let Some(value) = of_all(n, parts) {
@@ -1519,7 +1474,6 @@ impl<'a> Call<'a> {
     /// The called function writes nothing for its caller. (`Core.symCallPlain`)
     fn number(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         let env = self.env(st, true)?;
-        entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)
     }
@@ -1594,7 +1548,6 @@ impl<'a> Call<'a> {
             }
             (Ok((own, plan)), _) => {
                 *st = own;
-                entail_below(self.c, self.nums, st, stream)?;
                 let env = if self.c.returns.is_some() { self.env(st, false)? } else { HashMap::new() };
                 self.after_words(st, plan);
                 assume_result(self.ctx, self.c, &env, st, stream)
@@ -1640,18 +1593,8 @@ pub fn do_sym_call(
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
     let quiet = writes_only(c, &cruns, |e| fn_trace_clean(c, e) || call_expr_clean(ctx, &st, c, &c_arg_regs, &cruns.rmap, e));
-    let call = Call { ctx, c, regs: &c_arg_regs, keeps: &c_keeps, runs: &cruns, nums: &cenv_num, sp: sp_c, quiet };
+    let call = Call { ctx, c, regs: &c_arg_regs, keeps: &c_keeps, runs: &cruns, sp: sp_c, quiet };
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
-    call_reg_bounds_ok(ctx, c, &c_arg_regs, &st, stream)?;
-    for (anm, bnd) in &c.atleast {
-        if let Some(v) = cenv_num.get(anm) {
-            entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;
-        }
-    }
-    for (k, terms) in &c.linpre {
-        let row = linpre_row(k, terms, |nm| cenv_num.get(nm))?;
-        entail(&st.facts, &row, stream)?;
-    }
     check_call_aligns(ctx, c, &c_arg_regs, &st)?;
     if !is_tail && callee_nm == ctx.fn_decl.name {
         let Some(ref dnm) = ctx.fn_decl.decreases else {
@@ -1662,6 +1605,7 @@ pub fn do_sym_call(
         };
         entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
     }
+    call_asks_ok(ctx, c, &c_arg_regs, &cruns, &st, stream)?;
 
     // Lean asks these after the call's own rule (`symCall`, then `callQuiet` in `symNextBody`), of the state before the
     // call, and none reads the proof: their answers are found here and given after that rule's
@@ -1685,6 +1629,6 @@ pub fn do_sym_call(
     let mut names = given;
     names.extend(at_places(ctx, &|run| runs.get(run).copied(), &c.places, &mut st, stream)?);
     let names = with_result(c, &st.regs[&callee_ret_reg(ctx.is_arm, c)], names);
-    c.post_facts.iter().try_for_each(|pf| suppose(ctx, pf, &names, &mut st, stream))?;
+    c.post_facts.iter().try_for_each(|pf| suppose(true, ctx, pf, &names, &mut st, stream))?;
     Ok(st)
 }

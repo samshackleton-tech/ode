@@ -93,16 +93,42 @@ def _default_spec_fuel():
 
 def _eval_requires(spec, contract, env):
     N = ode.Numbers()
-    for cond in contract.get("asks", ()) or ():
-        try:
-            v = spec.eval(N, cond, env)
-        except ode.FuelExhausted:
-            raise
-        except Exception:
-            return False
-        if not v:
-            return False
-    return True
+    return all(_asserted(spec, N, cond, env) for cond in (contract.get("asks") or ()))
+
+
+def _extract_buf_bounds(contract):
+    """Extract constant upper bounds `(name, off, sz, bd)` on input buffer elements/views from `asks`."""
+    ebs = contract.get("elem_bytes") or {}
+    views = {".u16": 2, ".u32": 4, ".u64": 8}
+    out = []
+
+    def walk(cond):
+        if not isinstance(cond, tuple) or len(cond) != 4 or cond[0] != "bin":
+            return
+        _, op, a, b = cond
+        if op == "&&":
+            walk(a)
+            walk(b)
+            return
+        if op in ("<", "<=") and isinstance(b, tuple) and len(b) == 2 and b[0] == "num":
+            bd = int(b[1]) + int(op == "<=")
+            if bd <= 0:
+                return
+            if (isinstance(a, tuple) and len(a) == 3 and a[0] == "index"
+                    and a[1][:1] == ("name",) and a[2][:1] == ("num",)):
+                nm, idx = a[1][1], int(a[2][1])
+                eb = ebs.get(nm, 1)
+                if idx >= 0 and eb in (1, 2, 4, 8):
+                    out.append((nm, idx * eb, eb, bd))
+            elif (isinstance(a, tuple) and len(a) == 3 and a[0] == "call" and a[1] in views
+                    and len(a[2]) == 2 and a[2][0][:1] == ("name",) and a[2][1][:1] == ("num",)):
+                nm, off = a[2][0][1], int(a[2][1][1])
+                if off >= 0:
+                    out.append((nm, off, views[a[1]], bd))
+
+    for cond in contract.get("asks") or ():
+        walk(cond)
+    return out
 
 
 _B64_ALPHA = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -356,7 +382,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                     if ln > 0: bs[-1] ^= 1
                 else:
                     bs = [rng.randint(0, 255) for _ in range(ln)]
-                for rb_nm, rb_off, rb_sz, rb_bd in (contract.get("reg_bounds") or ()):
+                for rb_nm, rb_off, rb_sz, rb_bd in _extract_buf_bounds(contract):
                     if rb_nm == name and rb_bd > 0 and rb_off + rb_sz <= ln:
                         cur_v = sum(bs[rb_off + j] << (8 * j) for j in range(rb_sz))
                         if cur_v >= rb_bd:

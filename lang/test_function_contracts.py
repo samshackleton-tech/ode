@@ -81,9 +81,9 @@ REFUSED = {
     "a parameter that has the name of a length": "contract (a: []u8, a_len: u64) -> u64 { ensures result == a.len stack(0) }",
     "a range past the type": "contract (x: u64) -> u8 in 0..300 { ensures result == 299 stack(0) }",
     "an empty range": "contract (x: u64 in 5..5) -> u64 { ensures result == x stack(0) }",
-    "a bound past the array": "contract (a: [8]u8) -> u64 { requires a.u64(1) < 5 ensures result == a[0] stack(0) }",
+    "an ask about an out array": "contract (out a: [2]u32) { requires a[0] < 5 ensures a == [1, 2] stack(0) }",
     "a boundary that is no power of two": "contract (x: u64) -> u64 { requires aligned(x, 12) ensures result == x stack(0) }",
-    "a product of two arguments": "contract (x: u64, y: u64) -> u64 { requires x * y < 9 ensures result == x stack(0) }",
+    "an ask about result": "contract (x: u64) -> u64 { requires result < 9 ensures result == x stack(0) }",
     **{f"a definition called `{name}`": f"spec fn {name}(x: u64) -> u32 {{ 7 }} contract (x: u64) -> u32 {{ ensures result == {name}(x) stack(0) }}"
        for name in sorted(OWN_NAMES - {"result", "aligned", "disjoint"})},    # (These three are no functions, and a contract in canonical form has no such definition.)
     "a parameter with the name of a constant": "const K: u64 = 5 contract (K: u64) -> u64 { ensures result == K stack(0) }",
@@ -213,8 +213,8 @@ class TestFunctionContracts(unittest.TestCase):
         texts = KINDS + repository + written
         want = [lines_of(t) for t in texts]
         kinds = {row.split()[0] for rows in want for row in rows}
-        every = {"arg", "returns", "retbelow", "retfrom", "left", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast",
-                 "align", "disjoint", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"}
+        every = {"arg", "returns", "retbelow", "retfrom", "left", "ask", "postfact", "result", "ensures", "needs",
+                 "align", "disjoint", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "def"}
         self.assertEqual(kinds, every)
         for name, got in self.read(texts).items():
             for text, rows, (rc, out) in zip(texts, want, got):
@@ -251,8 +251,11 @@ class TestFunctionContracts(unittest.TestCase):
             with self.subTest(text): self.assertIn(len(unread), (0,) if rc == 0 else (0, 2))
             ids += not unread
         self.assertGreater(ids, 100)
-        path = self.dir / "none.acc"; path.write_text("contract (key: []u8, limit: u64) -> u64 { requires key[0] < limit ensures result == limit stack(0) }")
-        for text, why in ((path.read_text(), "a condition that is not linear in the numbers given"), ("contract (limit: nat) -> u64 { ensures result == 1 stack(0) }", "a parameter of a type that is not read: `limit`"),
+        path = self.dir / "none.acc"; path.write_text("contract (key: [4]u8, limit: u64) -> u64 { requires key[0] < limit ensures result == limit stack(0) }")
+        r_ok = subprocess.run([ROOT / "accord", "id", path], capture_output=True, text=True)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        for text, why in (("contract (out a: [4]u8) { requires a[0] < 5 ensures a == [0, 0, 0, 0] stack(0) }", "in `requires`, an `out` array holds nothing at entry"),
+                          ("contract (limit: nat) -> u64 { ensures result == 1 stack(0) }", "a parameter of a type that is not read: `limit`"),
                           ("contract () -> u64 { ensures result == 1 needs(AVX) stack(0) }", "unknown processor feature `AVX`")):
             path.write_text(text)
             r = subprocess.run([ROOT / "accord", "id", path], capture_output=True, text=True)

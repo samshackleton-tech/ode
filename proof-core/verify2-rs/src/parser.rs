@@ -95,12 +95,10 @@ pub struct FnDecl {
     pub machine: String,
     pub instrs: Instrs,
     pub args: Vec<FnArg>,
-    pub below: Vec<(String, Int)>,
-    pub reg_bounds: Vec<(String, usize, usize, Int)>,
-    pub atleast: Vec<(String, Int)>,
+    pub asks: Vec<SExpr>,
+    pub defs: HashMap<String, DefDecl>,
     pub aligns: Vec<(String, Int)>,
     pub disjoint: Vec<(String, String, Int)>,
-    pub linpre: Vec<(Int, Vec<(String, Int)>)>,
     pub returns: Option<SExpr>,
     pub ret_range: ResultRange,
     /// (a name, run, off, size): in `post_facts` the name is the number that these bytes of the run make, at return.
@@ -129,9 +127,21 @@ impl FnDecl {
             _ => false,
         })
     }
+
+    /// Are the definitions that `asks` may use those of `defs` (or none)? (`Contract.asksOk`)
+    pub fn asks_ok(&self, defs: &HashMap<String, DefDecl>) -> bool {
+        let empty = HashSet::new();
+        if self.asks.iter().all(|e| crate::accord_read::closed_sexpr(&empty, e)) {
+            return true;
+        }
+        let names: HashSet<String> = self.defs.keys().cloned().collect();
+        self.defs.iter().all(|(k, d)| defs.get(k) == Some(d))
+            && self.asks.iter().all(|e| crate::accord_read::closed_sexpr(&names, e))
+            && self.defs.values().all(|d| crate::accord_read::closed_sexpr(&names, &d.body))
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefDecl {
     pub params: Vec<String>,
     pub body: SExpr,
@@ -182,6 +192,7 @@ pub struct Place {
     pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
     pub arrays: Vec<PlaceArray>,
+    pub places: Vec<(String, Array, usize, usize, bool)>,
     pub is_join: bool,
 }
 
@@ -342,10 +353,6 @@ fn usize_tok<'src>() -> impl Parser<'src, &'src str, usize, ParseErr<'src>> + Cl
     uint_tok::<usize>()
 }
 
-fn bigint_tok<'src>() -> impl Parser<'src, &'src str, Int, ParseErr<'src>> + Clone {
-    word().try_map(|s, span| parse_int(&s).map_err(|e| Rich::custom(span, e)))
-}
-
 fn kw<'src>(lit: &'static str) -> impl Parser<'src, &'src str, (), ParseErr<'src>> + Clone {
     just(lit)
         .then(any().filter(|c: &char| *c != ' ').not().rewind())
@@ -395,15 +402,12 @@ enum StmtRecord {
     Arg(FnArg),
     Ensures(String, SExpr, SExpr, SExpr),
     Needs(String),
-    Below(String, Int),
+    Ask(SExpr),
     RetBelow(u64),
     RetFrom(u64),
     Left(String, String, usize, usize),
-    RBelow(String, usize, usize, Int),
-    AtLeast(String, Int),
     Align(String, Int),
     Disjoint(String, String, Int),
-    LinPre(Int, Vec<(String, Int)>),
     Returns(SExpr),
     ResultName(String),
     Stack(i64),
@@ -427,7 +431,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
     let usp = usize_tok();
     let size = uint_tok::<i64>();
     let bound = uint_tok::<Int>();
-    let bi = bigint_tok();
 
     let fn_rec = kw("fn")
         .ignore_then(s1.clone())
@@ -508,12 +511,10 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(w.clone())
         .map(StmtRecord::Needs);
 
-    let below_rec = kw("below")
+    let ask_rec = kw("ask")
         .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(bound.clone())
-        .map(|(a, b)| StmtRecord::Below(a, b));
+        .ignore_then(sx.clone())
+        .map(StmtRecord::Ask);
 
     let endpoint = s1.clone().ignore_then(w.clone()).try_map(|word, span| {
         let n = word.parse::<u64>().map_err(|_| Rich::custom(span, "invalid result bound"))?;
@@ -527,27 +528,9 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         kw("retfrom").ignore_then(endpoint).map(StmtRecord::RetFrom),
     ));
 
-    let field_bound = s1.clone().ignore_then(w.clone())
-        .then_ignore(s1.clone()).then(usp.clone())
-        .then_ignore(s1.clone()).then(usp.clone())
-        .then_ignore(s1.clone()).then(bound.clone())
-        .try_map(|(((nm, off), sz), limit), span| {
-            if !matches!(sz, 1 | 2 | 4 | 8) || !limit.is_positive() || off.checked_add(sz).is_none() {
-                return Err(Rich::custom(span, "invalid field width, offset, or bound"));
-            }
-            Ok((nm, off, sz, limit))
-        });
     let left_rec = kw("left").ignore_then(s1.clone()).ignore_then(w.clone()).then_ignore(s1.clone()).then(w.clone())
         .then_ignore(s1.clone()).then(usp.clone()).then_ignore(s1.clone()).then(usp.clone())
         .map(|(((x, run), off), sz)| StmtRecord::Left(x, run, off, sz));
-    let rbelow_rec = kw("rbelow").ignore_then(field_bound)
-        .map(|(nm, off, sz, b)| StmtRecord::RBelow(nm, off, sz, b));
-    let atleast_rec = kw("atleast")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(bound.clone())
-        .map(|(a, b)| StmtRecord::AtLeast(a, b));
 
     let align_rec = kw("align")
         .ignore_then(s1.clone())
@@ -574,13 +557,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             }
             Ok(StmtRecord::Disjoint(a, b, ln))
         });
-
-    let linpre_pair = s1.clone().ignore_then(w.clone()).then_ignore(s1.clone()).then(bi.clone());
-    let linpre_rec = kw("linpre")
-        .ignore_then(s1.clone())
-        .ignore_then(bi.clone())
-        .then(linpre_pair.repeated().collect::<Vec<_>>())
-        .map(|(k, terms)| StmtRecord::LinPre(k, terms));
 
     let returns_rec = kw("returns")
         .ignore_then(s1.clone())
@@ -639,14 +615,11 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         arg_rec.boxed(),
         ensures_rec.boxed(),
         needs_rec.boxed(),
-        below_rec.boxed(),
+        ask_rec.boxed(),
         result_bound.boxed(),
         left_rec.boxed(),
-        rbelow_rec.boxed(),
-        atleast_rec.boxed(),
         align_rec.boxed(),
         disjoint_rec.boxed(),
-        linpre_rec.boxed(),
         returns_rec.boxed(),
         result_rec.boxed(),
         stack_rec.boxed(),
@@ -730,7 +703,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::Arg(a) => cur.args.push(a),
                     StmtRecord::Ensures(r, e0, e1, e2) => cur.ensures.push((r, e0, e1, e2)),
                     StmtRecord::Needs(n) => cur.needs.push(n),
-                    StmtRecord::Below(a, b) => cur.below.push((a, b)),
+                    StmtRecord::Ask(e) => cur.asks.push(e),
                     StmtRecord::RetBelow(hi) => {
                         if (cur.returns.is_none() && cur.result.is_none()) || cur.ret_range.hi.is_some() || cur.ret_range.lo != 0 {
                             return Err(format!("invalid result interval: {line}"));
@@ -744,11 +717,8 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                         cur.ret_range.lo = lo;
                     }
                     StmtRecord::Left(x, run, off, sz) => cur.places.push((x, run, off, sz)),
-                    StmtRecord::RBelow(nm, off, sz, bnd) => cur.reg_bounds.push((nm, off, sz, bnd)),
-                    StmtRecord::AtLeast(a, b) => cur.atleast.push((a, b)),
                     StmtRecord::Align(a, b) => cur.aligns.push((a, b)),
                     StmtRecord::Disjoint(a, b, ln) => cur.disjoint.push((a, b, ln)),
-                    StmtRecord::LinPre(k, terms) => cur.linpre.push((k, terms)),
                     StmtRecord::Returns(_) | StmtRecord::ResultName(_) if cur.returns.is_some() || cur.result.is_some() => {
                         return Err(format!("duplicate result: {line}"));
                     }
@@ -785,8 +755,16 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
         }
     }
 
-    for f in &fns {
+    let empty = HashSet::new();
+    for f in &mut fns {
+        let ask_known = |x: &str| f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Out(_)));
+        if !f.asks.iter().all(|e| crate::state::sexpr_is_assert_ok(e, &ask_known)) {
+            return Err(format!("an `ask` of `{}` that is no comparison of what it is given", f.name));
+        }
         check_post_facts(f)?;
+        if !f.asks.iter().all(|e| crate::accord_read::closed_sexpr(&empty, e)) {
+            f.defs = defs.clone();
+        }
     }
 
     Ok(Statement { assumed, fns, defs })
@@ -845,6 +823,7 @@ enum ProofRecord {
     MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
     Array(PlaceArray),
+    At(String, Array, usize, usize, bool),
     Tag(String, usize),
     DefRow(Row),
     Know(usize),
@@ -1036,6 +1015,24 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
             }
         });
 
+    let at_rec = kw("at")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then_ignore(s1.clone())
+        .then(w.clone())
+        .then_ignore(s1.clone())
+        .then(usp.clone())
+        .then_ignore(s1.clone())
+        .then(usp.clone())
+        .then(said("quiet"))
+        .try_map(|((((name, run), off), sz), quiet), span| {
+            if !matches!(sz, 1 | 2 | 4 | 8) || off.checked_add(sz).is_none() {
+                return Err(Rich::custom(span, "invalid `at` width or offset"));
+            }
+            let arr = parse_int(&run).map_or(Array::Run(run), Array::Frame);
+            Ok(ProofRecord::At(name, arr, off, sz, quiet))
+        });
+
     let clear_rec = kw("clear")
         .ignore_then(s1.clone())
         .ignore_then(u64p)
@@ -1080,6 +1077,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         marked_rec.boxed(),
         dec_rec.boxed(),
         array_rec.boxed(),
+        at_rec.boxed(),
         clear_rec.boxed(),
         tag_rec.boxed(),
         def_row_rec.boxed(),
@@ -1185,6 +1183,11 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             // A place or a check gives a name once, and a register or a stack slot one name
             // (`Reader.lean:nameOnce`, `slotOnce`): so a name in a fact means one thing.
             ProofRecord::Name(a, b) => {
+                if let CurProofBlock::Place(pc) = cur_blk {
+                    if sec.places[&pc].places.iter().any(|p| p.0 == a) {
+                        return Err(format!("a place gives the name {a} twice: {line}"));
+                    }
+                }
                 let (what, names, slots) = cur_names_slots(sec, &cur_blk, "name", line)?;
                 if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
                     return Err(format!("a {what} gives the name {a} twice: {line}"));
@@ -1195,6 +1198,11 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 names.push((a, b));
             }
             ProofRecord::Slot(a, o) => {
+                if let CurProofBlock::Place(pc) = cur_blk {
+                    if sec.places[&pc].places.iter().any(|p| p.0 == a) {
+                        return Err(format!("a place gives the name {a} twice: {line}"));
+                    }
+                }
                 let (what, names, slots) = cur_names_slots(sec, &cur_blk, "slot", line)?;
                 if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
                     return Err(format!("a {what} gives the name {a} twice: {line}"));
@@ -1220,6 +1228,16 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
             ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
             ProofRecord::Array(said) => cur_place(sec, &cur_blk, "array", line)?.arrays.push(said),
+            ProofRecord::At(name, arr, off, sz, quiet) => {
+                let p = cur_place(sec, &cur_blk, "at", line)?;
+                if p.names.iter().any(|(n, _)| *n == name)
+                    || p.frame_vars.iter().any(|(n, _)| *n == name)
+                    || p.places.iter().any(|(n, ..)| *n == name)
+                {
+                    return Err(format!("a place gives the name {name} twice: {line}"));
+                }
+                p.places.push((name, arr, off, sz, quiet));
+            }
             ProofRecord::Tag(tag, arg) => {
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Tag(tag, arg));
@@ -1334,7 +1352,7 @@ mod tests {
         assert!(parse_statement_str("fn f\nstack\n").is_err());
         assert!(parse_statement_str("fn f\nretbelow 0\n").is_err());
         assert!(parse_statement_str("fn f\nalign p -8\n").is_err());
-        assert!(parse_statement_str("fn f\nlinpre 1 x\n").is_err());
+        assert!(parse_statement_str("fn f\nask (num 1)\n").is_err());
         assert!(parse_statement_str("fn f\nunknown_kw 1\n").is_err());
     }
 
@@ -1346,9 +1364,11 @@ fn f
 machine arm64
 i 0 4 .mov 64 (.reg .x0) (.imm 0x1)
 arg x number
+arg y number
+arg n number
 arg buf bytes n
 ensures buf (num 0) (name n) (call add1 (name x))
-linpre 10 x -1 y 2
+ask (bin <= (name x) (bin + (num 10) (bin * (num 2) (name y))))
 keeps
 hidden x
 hidden y
@@ -1360,7 +1380,7 @@ returns (bin + (name x) (num 1))
         assert_eq!(st.defs["add1"].params, vec!["x".to_string()]);
         assert_eq!(st.fns.len(), 1);
         assert_eq!(st.fns[0].ensures.len(), 1);
-        assert_eq!(st.fns[0].linpre[0].1.len(), 2);
+        assert_eq!(st.fns[0].asks.len(), 1);
         assert_eq!(st.fns[0].keeps, Some(vec![]));
     }
 

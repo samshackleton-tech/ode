@@ -212,93 +212,6 @@ fn name_of(e: &SExpr) -> Option<&str> {
     parts(e, "name")?.first()?.as_atom()
 }
 
-fn int(k: &BigUint) -> Int {
-    crate::arith::parse_int(&k.to_string()).expect("a decimal number")
-}
-
-type Linear = (Int, HashMap<String, Int>);
-
-/// A number plus multiples of arguments.
-fn linear(nums: &[String], e: &SExpr) -> Option<Linear> {
-    if let Some(k) = number_of(e) {
-        return Some((int(&k), HashMap::new()));
-    }
-    if let Some(x) = name_of(e) {
-        return nums.iter().any(|n| n == x).then(|| (Int::zero(), HashMap::from([(x.to_string(), Int::from(1u64))])));
-    }
-    let (op, a, b) = bin(e)?;
-    let ((j, mut xs), (k, ys)) = (linear(nums, a)?, linear(nums, b)?);
-    let sign = Int::from(if op == "-" { -1i64 } else { 1 });
-    match op {
-        "+" | "-" => {
-            for (x, c) in ys {
-                let sum = xs.remove(&x).unwrap_or_else(Int::zero) + &sign * &c;
-                xs.insert(x, sum);
-            }
-            Some((j + sign * k, xs))
-        }
-        "*" if xs.is_empty() => Some((&j * &k, ys.into_iter().map(|(x, c)| (x, &j * &c)).collect())),
-        "*" if ys.is_empty() => Some((&j * &k, xs.into_iter().map(|(x, c)| (x, &k * &c)).collect())),
-        _ => None,
-    }
-}
-
-/// What the caller sees to, of numbers: a bound of one argument, or that a sum is no less than zero.
-fn require(f: &mut FnDecl, nums: &[String], e: &SExpr) -> Res<()> {
-    let Some((op, a, b)) = bin(e) else { return no("a condition that is no comparison of numbers") };
-    let top = two_to(64);
-    let one = BigUint::from(1u32);
-    if let Some(k) = number_of(a) {
-        if let Some(x) = name_of(b).filter(|x| nums.iter().any(|n| n == x)) {
-            match op {
-                "<=" if k < top => return Ok(f.atleast.push((x.to_string(), int(&k)))),
-                "<" if &k + &one < top => return Ok(f.atleast.push((x.to_string(), int(&(k + one))))),
-                _ => {}
-            }
-        }
-    }
-    if let Some(k) = number_of(b) {
-        if let Some(x) = name_of(a).filter(|x| nums.iter().any(|n| n == x)) {
-            match op {
-                ">=" if k < top => return Ok(f.atleast.push((x.to_string(), int(&k)))),
-                "<" if k < top => return Ok(f.below.push((x.to_string(), int(&k)))),
-                "<=" if &k + &one < top => return Ok(f.below.push((x.to_string(), int(&(k + one))))),
-                _ => {}
-            }
-        } else if let (true, Some(("+", mx, j))) = (op == "<=", bin(a)) {
-            // M * x + J <= K
-            if let (Some(("*", m, x)), Some(j)) = (bin(mx), number_of(j)) {
-                if let (Some(m), Some(x)) = (number_of(m), name_of(x).filter(|x| nums.iter().any(|n| n == x))) {
-                    if !m.is_zero() && j <= k && (&k - &j) / &m + &one < top {
-                        return Ok(f.below.push((x.to_string(), int(&((k - j) / m + one)))));
-                    }
-                }
-            }
-        }
-    }
-    let (Some(a), Some(b)) = (linear(nums, a), linear(nums, b)) else {
-        return no("a condition that is not linear in the numbers given");
-    };
-    let mut no_less = |more: &Linear, less: &Linear, by: i64| {
-        let zero = Int::zero();
-        let of = |r: &Linear, x: &String| r.1.get(x).unwrap_or(&zero).clone();
-        let terms = nums.iter().map(|x| (x.clone(), of(more, x) - of(less, x))).filter(|(_, c)| !c.is_zero()).collect();
-        f.linpre.push((&more.0 - &less.0 - Int::from(by), terms));
-    };
-    match op {
-        "<=" => no_less(&b, &a, 0),
-        "<" => no_less(&b, &a, 1),
-        ">=" => no_less(&a, &b, 0),
-        ">" => no_less(&a, &b, 1),
-        "==" => {
-            no_less(&b, &a, 0);
-            no_less(&a, &b, 0);
-        }
-        _ => return no(format!("a condition with `{op}`")),
-    }
-    Ok(())
-}
-
 /// The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it.
 fn stack_of(number: &dyn Fn(&Ast) -> Res<SExpr>, nums: &[String], e: &Ast) -> Res<(i64, Option<StackScale>)> {
     if let Some(k) = const_of(e) {
@@ -426,9 +339,9 @@ fn fact_of(number: &dyn Fn(&Ast) -> Res<SExpr>, bools: &[String], not: bool, e: 
             ("<=", false) | (">", true) => compare("<=", a, b),
             (">", false) | ("<=", true) => compare(">", a, b),
             (">=", false) | ("<", true) => compare(">=", a, b),
-            _ => no("a promise that is no comparison"),
+            _ => no("an assertion that is no comparison"),
         },
-        _ => no("a promise that is no comparison"),
+        _ => no("an assertion that is no comparison"),
     }
 }
 
@@ -499,33 +412,24 @@ fn named(arrays: &[&Param], e: &Ast, places: &mut Places) -> Res<Ast> {
     })
 }
 
-/// `a.u64(8) < N`, `a[3] <= N`: the place in `a` as (its first byte, how many bytes), and the first number too great.
-fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, Int)>> {
-    let Ast::Bin(op, place, n) = e else { return Ok(None) };
-    if op != "<" && op != "<=" {
-        return Ok(None);
-    }
-    let Some((p, i, unit, size)) = place_in(arrays, place) else { return Ok(None) };
-    let a = &p.name;
-    let (Some(i), Some(n)) = (const_of(i), const_of(n)) else { return no(format!("a bound in `{a}` that is no number")) };
-    let n = if op == "<=" { n + 1u32 } else { n };
-    match (i * unit).to_u64() {
-        Some(at) if !n.is_zero() && at + size <= byte_size(&p.ty) => Ok(Some((a.clone(), at as usize, size as usize, int(&n)))),
-        _ => no(format!("no such bound in `{a}`")),
-    }
-}
-
-/// In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). And nothing is said of what an `out` array held.
+/// In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). In `requires` (`!promised`), `old` does not stand. And nothing is said of what an `out` array held.
 fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
     let all = nodes(e);
     let uses = |a: &str, es: &[&Ast]| es.iter().filter(|n| matches!(n, Ast::Var(x) if x == a)).count();
     let mut old = Vec::new();
+    let mut has_old = false;
     for n in &all {
         if let Ast::Call(f, args) = n {
             if f == "old" {
-                args.iter().for_each(|a| old.extend(nodes(a)));
+                has_old = true;
+                if args.len() == 1 {
+                    old.extend(nodes(&args[0]));
+                }
             }
         }
+    }
+    if !promised && has_old {
+        return no("in `requires`, `old(...)` does not stand");
     }
     for p in ps {
         let n = uses(&p.name, &all);
@@ -621,16 +525,17 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         let n = |k: &BigUint| slist(vec![atom("num"), atom(&k.to_string())]);
         if let Some((lo, hi)) = &p.range {
             if !lo.is_zero() {
-                require(&mut f, &nums, &s_bin(">=", x.clone(), n(lo)))?;
+                f.asks.push(s_bin(">=", x.clone(), n(lo)));
             }
             if *hi < two_to(64) {
-                require(&mut f, &nums, &s_bin("<", x.clone(), n(hi)))?;
+                f.asks.push(s_bin("<", x.clone(), n(hi)));
             }
         }
         for (v, e) in &p.preds {
             let own = Scope::from([(v.clone(), p.ty.clone())]);
             for e in all_conj(std::slice::from_ref(e)) {
-                require(&mut f, &nums, &subst(&HashMap::from([(v.clone(), x.clone())]), &ds.test(&own, &e)?))?;
+                let fact = fact_of(&|e| ds.lower(&own, None, e), &[], false, &e)?;
+                f.asks.push(subst(&HashMap::from([(v.clone(), x.clone())]), &fact));
             }
         }
     }
@@ -677,13 +582,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                     }
                 }
             }
-            _ => match field_bound(&all_but(Mode::Out), &e)? {
-                Some(b) => f.reg_bounds.push(b),
-                None => {
-                    entry_only(&ps, false, &e)?;
-                    require(&mut f, &nums, &ds.test(&scope, &e)?)?;
-                }
-            },
+            _ => {
+                f.asks.push(fact_of(&|e| number(&scope, false, e), &[], false, &e)?);
+            }
         }
     }
     for p in &ps {
@@ -789,8 +690,15 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     }
     let names: HashSet<String> = defs.keys().cloned().collect();
     let values = f.ensures.iter().flat_map(|e| [&e.1, &e.2, &e.3]);
-    let used = values.chain(&f.returns).chain(&f.trace_exprs).chain(&f.post_facts).chain(defs.values().map(|d| &d.body));
+    let used = f.asks.iter().chain(values).chain(&f.returns).chain(&f.trace_exprs).chain(&f.post_facts).chain(defs.values().map(|d| &d.body));
     if !used.into_iter().all(|e| closed_sexpr(&names, e)) {
+        return no("it uses a definition that is not in it");
+    }
+    let empty = HashSet::new();
+    if !f.asks.iter().all(|e| closed_sexpr(&empty, e)) {
+        f.defs = defs.clone();
+    }
+    if !f.asks_ok(&defs) {
         return no("it uses a definition that is not in it");
     }
     Ok((order.into_iter().filter_map(|d| defs.remove_entry(d)).collect(), f))
@@ -810,9 +718,7 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
         out.push(format!("arg {} {kind}", a.name));
     }
     out.extend(f.needs.iter().map(|w| format!("needs {w}")));
-    out.extend(f.below.iter().map(|(x, n)| format!("below {x} {n}")));
-    out.extend(f.atleast.iter().map(|(x, n)| format!("atleast {x} {n}")));
-    out.extend(f.linpre.iter().map(|(k, ts)| format!("linpre {k}{}", ts.iter().map(|(x, a)| format!(" {x} {a}")).collect::<String>())));
+    out.extend(f.asks.iter().map(|e| format!("ask {e}")));
     out.extend(f.decreases.iter().map(|x| format!("fndecreases {x}")));
     out.extend(f.aligns.iter().map(|(x, n)| format!("align {x} {n}")));
     out.extend(f.disjoint.iter().map(|(x, y, n)| format!("disjoint {x} {y} {n}")));
@@ -827,7 +733,6 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
         out.push(format!("retfrom {}", f.ret_range.lo));
     }
     out.extend(f.places.iter().map(|(x, run, a, b)| format!("left {x} {run} {a} {b}")));
-    out.extend(f.reg_bounds.iter().map(|(x, a, b, n)| format!("rbelow {x} {a} {b} {n}")));
     out.extend(f.post_facts.iter().map(|e| format!("postfact {e}")));
     out.extend(f.ensures.iter().map(|(x, lo, hi, v)| format!("ensures {x} {lo} {hi} {v}")));
     out.push(format!("stack {}", f.stack));

@@ -811,7 +811,7 @@ class Verifiers(Folder):
         """The answer has the hash of the contract that it is assumed to keep."""
         text = self.requires("answer")[0]
         for machine, jump in (("x86-64", "i 0 5 .jmp other"), ("arm64", "i 0 4 .b other")):
-            paths = [self.put("statement", f"assume other\nfn f\nmachine {machine}\n{jump}\narg a0 number\nbelow a0 100\nreturns (num 42)\nstack 0\n"),
+            paths = [self.put("statement", f"assume other\nfn f\nmachine {machine}\n{jump}\narg a0 number\nask (bin < (name a0) (num 100))\nreturns (num 42)\nstack 0\n"),
                      self.put("proof", "for f\n"), self.put("text", text)]
             for name, exe in VERIFIERS.items():
                 with self.subTest(name, machine=machine):

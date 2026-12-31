@@ -136,14 +136,19 @@ theorem ReadOf.under {ρ : Nat → Int} {s : Sym} {st : State} {base : SVal} {p 
     simp only [List.getD_eq_getElem?_getD]; rw [List.getElem?_set_ne (by omega)]]
   exact got
 
-theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v : SVal} {size : Nat} {s : Sym} {o : Row} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int}
-    (h : readStanding ctx s v o size items = .ok (r, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ) :
+theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v : SVal} {size : Nat} {s : Sym} {o : Row} {assumed : Bool} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int}
+    (h : readStanding ctx s v o size assumed items = .ok (r, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ)
+    (hass : assumed = true → ∃ bs, semv ctx s0 ρ v = .bytes bs ∧ 0 ≤ ev ρ o ∧ ev ρ o + (size : Int) ≤ (bs.length : Int)) :
     ReadOf ctx s0 ρ s st v o size r := by
   unfold readStanding at h
   obtain ⟨x, s'⟩ := r
   cases v with
   | region r0 =>
-    obtain ⟨ρ', c, b, base, len, hr, g1, g2, e⟩ := readSpan_sound E h H wf bo
+    obtain ⟨ρ', c, b, base, len, hr, g1, g2, e⟩ := readSpan_sound E h H wf bo (fun ha b' l' hr' => by
+      obtain ⟨bs, hbs, ho0, hle⟩ := hass ha
+      simp only [semv, hr'] at hbs
+      have := Val.bytes_inj hbs; subst this
+      simpa [runBytes] using And.intro ho0 hle)
     rw [← ev_agree bo c.agree] at g1 g2 e
     have le : (ev ρ o).toNat + size ≤ (runBytes s0 base len).length := by simp [runBytes]; omega
     refine ⟨runBytes s0 base len, by simp only [semv, hr], g1, le, ρ', c, b, ?_⟩
@@ -155,7 +160,7 @@ theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v 
     have g1 := entail_sound e1 ρ H.facts; have g2 := entail_sound e2 ρ H.facts; have g3 := entail_sound e3 ρ H.facts
     simp only [ev_sub, ev_add, ev_const] at g3
     have bo' := bounded_add bv.1 bo
-    obtain ⟨ρ', c, b, base, rl, hr, _, _, e⟩ := readSpan_sound E h H wf bo'
+    obtain ⟨ρ', c, b, base, rl, hr, _, _, e⟩ := readSpan_sound E h H wf bo' (fun ha => by cases ha)
     rw [← ev_agree bo' c.agree, ev_add] at e
     have le : (ev ρ o).toNat + size ≤ (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat).length := by simp [sliceBytes]; omega
     refine ⟨_, by simp only [semv, hr], g2, le, ρ', c, b, ?_⟩
@@ -164,7 +169,11 @@ theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v 
     injection hc with hc
     rw [show s0.reg base + (ev ρ off + ev ρ o).toNat + j = s0.reg base + (ev ρ off).toNat + ((ev ρ o).toNat + j) by omega]; exact hc
   | inRun k =>
-    obtain ⟨ρ', c, b, nm, base, n, ho, g1, g2, e⟩ := readInRunSpan_sound E h H wf bo
+    obtain ⟨ρ', c, b, nm, base, n, ho, g1, g2, e⟩ := readInRunSpan_sound E h H wf bo (fun ha nm' base' n' ho' => by
+      obtain ⟨bs, hbs, ho0, hle⟩ := hass ha
+      simp only [semv, ho'] at hbs
+      have := Val.bytes_inj hbs; subst this
+      simpa using And.intro ho0 hle)
     rw [← ev_agree bo c.agree] at g1 g2 e
     have le : (ev ρ o).toNat + size ≤ ((List.range n).map fun j => (s0.mem (s0.reg base + j)).val).length := by simp; omega
     refine ⟨_, by simp only [semv, ho], g1, le, ρ', c, b, ?_⟩
@@ -173,7 +182,10 @@ theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v 
     injection hc with hc; rw [Nat.add_assoc]; exact hc
   | mutCall len f args =>
     obtain ⟨bs, hl, small, hs⟩ := SVal.mut_bytes (mv := .mutCall len f args) rfl valid
-    obtain ⟨ρ', c, b, g1, g2, _, e⟩ := readBaseSpan_sound h H wf bv bo (f := fun k => bs.getD k 0) ⟨bs, rfl, valid, hs, hl, small, rfl⟩ (ev_const _ _)
+    obtain ⟨ρ', c, b, g1, g2, _, e⟩ := readBaseSpan_sound h H wf bv bo (bounded_const _ _) (f := fun k => bs.getD k 0) ⟨bs, rfl, valid, hs, hl, small, rfl⟩ (ev_const _ _) (fun ha => by
+      obtain ⟨bs', hbs', ho0, hle⟩ := hass ha
+      have := Val.bytes_inj (hs.symm.trans hbs'); subst this
+      exact ⟨ho0, by rw [← hl]; exact hle⟩)
     rw [← ev_agree bo c.agree] at g1 g2 e
     exact ⟨bs, hs, g1, by omega, ρ', c, b, e⟩
   | _ => exact (refuse_ok h).elim

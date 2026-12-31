@@ -35,7 +35,7 @@ theorem asserts_extra {defs extra : List Def} (hd : defs.all (fun d => closedSEx
 theorem post_extra {defs extra : List Def} {c : Contract} (h : closed defs c = true) (s s' : State)
     (hp : c.post (defs ++ extra) s s') : c.post defs s s' := by
   simp only [closed, expressions, Bool.and_eq_true, List.all_append, List.all_eq_true (p := closedSExpr _)] at h
-  obtain ⟨⟨⟨⟨hr, _⟩, hf⟩, he⟩, hd⟩ := h
+  obtain ⟨⟨⟨⟨⟨_, hr⟩, _⟩, hf⟩, he⟩, hd⟩ := h
   obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9, p10⟩ := hp
   refine ⟨p1, p2, p3, p4, ?_, p6, ?_, p8, p9, ?_⟩
   · intro e eq
@@ -51,7 +51,7 @@ theorem post_extra {defs extra : List Def} {c : Contract} (h : closed defs c = t
 theorem traceAgree_extra {defs : List Def} (extra : List Def) {c : Contract} (h : closed defs c = true) {a b : State}
     (ha : c.traceAgree defs a b) : c.traceAgree (defs ++ extra) a b := by
   simp only [closed, expressions, Bool.and_eq_true, List.all_append, List.all_eq_true (p := closedSExpr _)] at h
-  obtain ⟨⟨⟨⟨_, ht⟩, _⟩, _⟩, hd⟩ := h
+  obtain ⟨⟨⟨⟨⟨_, _⟩, ht⟩, _⟩, _⟩, hd⟩ := h
   obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8⟩ := ha
   refine ⟨p1, p2, p3, p4, p5, p6, p7, fun e m v => ?_⟩
   rw [value_extra hd (ht e m), value_extra hd (ht e m)]
@@ -83,6 +83,19 @@ theorem closed_of_read {arm64 : Bool} {text : ByteArray} {defs : List Def} {c : 
     rw [← h1, ← h2]
     simp_all
 
+theorem asksOk_of_read {arm64 : Bool} {text : ByteArray} {defs : List Def} {c : Contract}
+    (read : readFunction arm64 text = .ok (defs, c)) : c.asksOk defs = true := by
+  unfold readFunction at read
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at read
+  repeat' split at read
+  all_goals first
+    | (simp at read; done)
+    | skip
+  all_goals
+    obtain ⟨h1, h2⟩ := Prod.mk.inj (Except.ok.inj read)
+    rw [← h1, ← h2]
+    simp_all
+
 /-! ## The contracts that are assumed -/
 
 /-- Each of these functions is there, under its name, and keeps the contract that its text says: in what it does, and in
@@ -95,7 +108,7 @@ def Kept (world : List Program) (arm64 : Bool) (assumed : List (String × ByteAr
 theorem contract_ok {table : MachineTable} {here : List Def} {ours : List String} {text : ByteArray} {c : Contract}
     (h : Assumed.contract table here ours text = .ok c) :
     ∃ r there c0, readFunction (table.rows.any fun r => r.name == "svc0") text = .ok (there, c0) ∧
-      Assumed.same r here there = true ∧ c = c0.rename r ∧ c0.stackBitsOk = true ∧ (c0.resultHidden.isSome → c0.result.isSome) := by
+      Assumed.same r here there = true ∧ c = c0.rename r here ∧ c0.stackBitsOk = true ∧ (c0.resultHidden.isSome → c0.result.isSome) := by
   unfold Assumed.contract at h
   cases read : readFunction (table.rows.any fun r => r.name == "svc0") text with
   | error e => simp [read, bind, Except.bind] at h
@@ -144,10 +157,10 @@ theorem known_of_kept {table : MachineTable} {here : List Def} {l : List (String
   obtain ⟨ours, text, mem, at_⟩ := contracts_ok h name c m
   obtain ⟨r, there, c0, read, same, rfl, bits, some_⟩ := contract_ok at_
   obtain ⟨q, find, fits, meets, trace, result⟩ := kept name text mem there c0 read
-  have k := SoundAssumed.closed_of (closed_of_read read)
+  have k := SoundAssumed.closed_of (closed_of_read read) (asksOk_of_read read)
   refine ⟨q, find, fits, (SoundAssumed.stackBitsOk_rename c0).trans bits, SoundAssumed.meets_rename same k meets, SoundAssumed.traceOk_rename same k trace, fun rh hr => ?_⟩
   exact ⟨some_ (by rw [show c0.resultHidden = some rh from hr]; rfl),
-    SoundAssumed.traceOk_rename (c := c0.forResult rh) same ⟨k.defs, k.exprs⟩ (result rh hr)⟩
+    SoundAssumed.traceOk_rename (c := c0.forResult rh) same ⟨k.defs, k.exprs, k.asks⟩ (result rh hr)⟩
 
 /-! ## The answer -/
 

@@ -481,11 +481,12 @@ extern "C" fn entry(out o: Val, x: u64 in 0..2, k: vartime u64) ensures o.hi == 
     def test_syntax_and_role_at_the_source_boundary(self):
         pre = 'record P { end: u64, }\nfn take(p: P, s: []u8) -> u64 '
         body = ' ensures result == 0 { return 0 }\n'
+        for ok_code in (pre + 'requires p.end < s.len' + body, pre + 'requires p.end >= 6' + body):
+            for arch in ('arm64', 'x86_64'):
+                ode_unified.parse_unified(ok_code, 'example.ode', target=arch)
         for code, why in [
             ('fn a() -> u64 ensures result == 1 { return 1\nfn b() -> u64' + body, 'close the block from line 1'),
             ('fn a(x: vartime u64) -> u64 ensures result == 0 { if x == 0 {return 0} else let v=0 return v }', 'the `else` block'),
-            (pre + 'requires p.end < s.len' + body, '`s.len` is not constant'),
-            (pre + 'requires p.end >= 6' + body, 'not an upper-bound clause'),
             (pre + 'ensures result == 0 { var q:P q.start := 0 return 0 }', '`q.start`: `P` has no field `start`'),
             (pre + 'ensures result == 0 { var q:[8]u8\n for i in 1..8 invariant q[1..9] == s[1..9] { q[i] := 0 } return 0 }',
              '`q[1..9] == s[1..9]`: `q` has 8 elements'),

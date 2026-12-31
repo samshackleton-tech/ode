@@ -138,8 +138,8 @@ i 7 12 .jmp helper
 arg a0 out 4
 arg a1 bytes a2
 arg a2 number
-atleast a2 4
-below a2 5
+ask (bin >= (name a2) (num 4))
+ask (bin < (name a2) (num 5))
 disjoint a0 a1 1
 returns (num 0)
 ensures a0 (num 0) (num 4) (call f_zero (name a1))
@@ -489,11 +489,20 @@ stack 8
 
         # Exercise the call itself, not just refusal to parse a raw source
         # precondition or a vector instruction with no feature attached.
-        call = (stmt_txt.replace('requires (bin == (name mode) (num 0))', 'linpre 0 mode -1')
+        import prove
+        call = (stmt_txt.replace('requires (bin == (name mode) (num 0))', 'ask (bin <= (name mode) (num 0))')
                 .replace(' .xloadu', ' needs=avx .xloadu').replace(' .xstoreu', ' needs=avx .xstoreu')
                 .replace('hidden s', 'needs avx\nhidden s'))
+        with tempfile.TemporaryDirectory() as td:
+            sp, pp = os.path.join(td, "c.stmt"), os.path.join(td, "c.pf")
+            with open(sp, "w") as f_s: f_s.write(call.replace('(.imm 1)', '(.imm 0)'))
+            done = []
+            for idx, sym in enumerate(("copy_if_zero", "caller_bad")):
+                later = [f"for {o}" for o in ("copy_if_zero", "caller_bad")[idx + 1:]]
+                done, _, _ = prove._prove_one_function(sym, "", sp, pp, done, later, prove.EFFORTS, prove.ode.Spec(""), prove.REGISTERS)
+            call_pf = "\n".join(done) + "\n"
         for mode in (0, 1):
-            for rc, msg in _run_both(call.replace('(.imm 1)', f'(.imm {mode})'), proof_txt):
+            for rc, msg in _run_both(call.replace('(.imm 1)', f'(.imm {mode})'), call_pf):
                 self.assertEqual(rc, mode, msg)
 
     def test_16_calling_conv_validation_rsp_dup_retreg_keepsvec(self):
@@ -686,7 +695,7 @@ stack 0
         # The large request must stop before forming an enormous power.
         for amount in (56, 57, 9223372036854775807):
             stmt = (f'fn deep\ni 0 1 .ret\nstack {amount}\n' + caller +
-                    'atleast n 9223372036854775808\nstack 0\nstackbits 1 n 0 1\n')
+                    'ask (bin >= (name n) (num 9223372036854775808))\nstack 0\nstackbits 1 n 0 1\n')
             for code, why in _run_both(stmt, proof):
                 self.assertEqual(code == 0, amount == 56, why)
 
@@ -697,7 +706,7 @@ stack 0
             with self.subTest(low=low, high=high):
                 stmt = ('fn small\narg x number\ni 0 1 .ret\nstack 8\nstackbits 8 x 0 1\n'
                         'fn caller\narg n number\narg m number\n'
-                        f'atleast n {low}\nbelow m {high}\n'
+                        f'ask (bin >= (name n) (num {low}))\nask (bin < (name m) (num {high}))\n'
                         'i 0 3 .mov 64 (.reg .rdi) (.reg .rsi)\n'
                         'i 3 8 .call small\ni 8 9 .ret\nstack 8\nstackbits 8 n 3 5\n')
                 for code, why in _run_both(stmt, 'for small\nfor caller\n'):
@@ -937,7 +946,7 @@ stack 0
             "i 6 9 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 9 10 .ret\n"
             "arg a0 number\narg a1 number\n"
-            "below a0 1000\nbelow a1 1000\nstack 0\n"
+            "ask (bin < (name a0) (num 1000))\nask (bin < (name a1) (num 1000))\nstack 0\n"
             "returns (let v (bin + (name a0) (name a1)) (bin + (name v) (name v)))\n"
         )
 
@@ -947,7 +956,7 @@ stack 0
             "i 0 4 .add 64 (.reg .rdi) (.imm 1)\n"
             "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 7 8 .ret\n"
-            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n"
             "returns (let a0 (bin + (name a0) (num 1)) (name a0))\n"
         )
 
@@ -957,7 +966,7 @@ stack 0
             "i 0 4 .add 64 (.reg .rdi) (.imm 5)\n"
             "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 7 8 .ret\n"
-            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n"
             "returns (bin + (let a0 (num 5) (name a0)) (name a0))\n"
         )
 
@@ -966,7 +975,7 @@ stack 0
             "fn f\n"
             "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 3 4 .ret\n"
-            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n"
             "returns (let q (bin / (name a0) (num 8)) "
             "(let r (bin % (name a0) (num 8)) "
             "(bin + (bin * (num 8) (name q)) (name r))))\n"
@@ -980,7 +989,7 @@ stack 0
             "i 3 7 .add 64 (.reg .rdi) (.imm 1)\n"
             "i 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 10 11 .ret\n"
-            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n"
             "returns (let d (call dbl (name a0)) (bin + (name d) (num 1)))\n"
         )
 
@@ -990,7 +999,7 @@ stack 0
             "i 0 4 .movzx8 .rax (.mem .rdi 1)\n"
             "i 4 8 .add 64 (.reg .rax) (.imm 2)\n"
             "i 8 9 .ret\n"
-            "arg buf bytes n\narg n number\natleast n 4\nbelow n 1000\nstack 0\n"
+            "arg buf bytes n\narg n number\nask (bin >= (name n) (num 4))\nask (bin < (name n) (num 1000))\nstack 0\n"
             "returns (let r (name buf) (let s (slice (name r) (num 1) (num 3)) "
             "(bin + (index (name s) (num 0)) (call len (name s)))))\n"
         )
@@ -1004,7 +1013,7 @@ stack 0
             "i 11 12 .ret\n"
             "i 12 17 .mov 32 (.reg .rax) (.imm 7)\n"
             "i 17 18 .ret\n"
-            "arg a0 number\nbelow a0 10\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 10))\nstack 0\n"
             "returns (ifx (let v (bin + (name a0) (num 1)) (bin == (name v) (num 1))) (num 7) (num 9))\n"
         )
 
@@ -1016,12 +1025,12 @@ stack 0
             "i 0 4 .add 64 (.reg .rdi) (.imm 4)\n"
             "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
             "i 7 8 .ret\n"
-            "arg a0 number\nbelow a0 100\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 100))\nstack 0\n"
             "returns (call wrap (name a0))\n"
             "fn caller\n"
             "i 0 5 .call callee\n"
             "i 5 6 .ret\n"
-            "arg a0 number\nbelow a0 100\nstack 16\n"
+            "arg a0 number\nask (bin < (name a0) (num 100))\nstack 16\n"
             "returns (call tail_val (bin + (name a0) (num 1)))\n",
             fns=("callee", "caller"),
         )
@@ -1031,7 +1040,7 @@ stack 0
             "fn f\n"
             "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
             "i 5 6 .ret\n"
-            "arg buf bytes n\narg n number\nbelow n 10\nstack 0\n"
+            "arg buf bytes n\narg n number\nask (bin < (name n) (num 10))\nstack 0\n"
             "returns (let bad (index (name buf) (num 100)) (num 0))\n"
         )
 
@@ -1040,7 +1049,7 @@ stack 0
             "fn f\n"
             "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
             "i 5 6 .ret\n"
-            "arg a0 number\nbelow a0 20\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 20))\nstack 0\n"
             "returns (let bad (bin - (name a0) (num 10)) (num 0))\n"
         )
 
@@ -1050,7 +1059,7 @@ stack 0
                 "fn f\n"
                 "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
                 "i 5 6 .ret\n"
-                "arg a0 number\nbelow a0 20\nstack 0\n"
+                "arg a0 number\nask (bin < (name a0) (num 20))\nstack 0\n"
                 f"returns (let ok {cmp_expr} (num 0))\n"
             )
 
@@ -1059,7 +1068,7 @@ stack 0
             "fn f\n"
             "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
             "i 5 6 .ret\n"
-            "arg a0 number\nbelow a0 20\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 20))\nstack 0\n"
             "returns (let x (num 1) (nil))\n"
         )
 
@@ -1069,7 +1078,7 @@ stack 0
             "machine arm64\n"
             "i 0 4 .addi .x0 .x0 5\n"
             "i 4 8 .ret\n"
-            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n"
             "returns (bin + (let a0 (num 5) (name a0)) (name a0))\n"
         )
         with tempfile.TemporaryDirectory(prefix="v2_let_arm_") as td:
@@ -1195,17 +1204,17 @@ stack 0
         zeros = "fn g\ni 0 3 .mov 64 (.reg .rax) (.imm 0)\ni 3 5 .mov 64 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out {0}\nensures o (num 0) (num {0}) (call zeros{0})\nstack 0\n"
         listed = ("fn g\ni 0 3 .mov 64 (.reg .rax) (.imm 0)\ni 3 5 .mov 32 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out 4\n"
                   "ensures o (num 0) (num 4) (list (num 0) (num 0) (num 0) (num 0))\nstack 0\n")
-        below = "fn g\ni 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\ni 4 5 .ret\narg a bytes 16\nrbelow a 8 8 100\nstack 0\n"
-        slices = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a bytes n\narg n number\natleast n 16\n"
+        below = "fn g\ni 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\ni 4 5 .ret\narg a bytes 16\nask (bin < (call .u64 (name a) (num 8)) (num 100))\nstack 0\n"
+        slices = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a bytes n\narg n number\nask (bin >= (name n) (num 16))\n"
                   "ensures o (num 0) (num 16) (call firsts (name a))\nstack 0\n")
-        both = slices.replace("bytes n\narg n number\natleast n 16\n", "bytes 16\nrbelow a 8 8 100\n")
+        both = slices.replace("bytes n\narg n number\nask (bin >= (name n) (num 16))\n", "bytes 16\nask (bin < (call .u64 (name a) (num 8)) (num 100))\n")
         frame = [".sub 64 (.reg .rsp) (.imm {n})", ".mov 64 (.reg .rdi) (.reg .rsp)"]
         moved = [".add 64 (.reg .rdi) (.imm {n})"]
         overlap = ([".sub 64 (.reg .rsp) (.imm 32)", ".mov 64 (.reg .rax) (.imm 1)"] + [f".mov 64 (.mem .rsp {o}) (.reg .rax)" for o in (0, 8, 16, 24)]
                    + [".mov 64 (.reg .rdi) (.reg .rsp)", ".mov 64 (.reg .rsi) (.reg .rsp)", ".add 64 (.reg .rsi) (.imm {n})"])
         filled = [".sub 64 (.reg .rsp) (.imm 16)", ".mov 64 (.reg .rax) (.imm {n})", ".mov 64 (.mem .rsp 0) (.reg .rax)", ".mov 64 (.mem .rsp 8) (.reg .rax)", ".mov 64 (.reg .rsi) (.reg .rsp)"]
         cases = {
-            "words to read of a slice of so many bytes": (copy, [], "arg o out 16\narg p bytes n\narg n number\natleast n {n}\n", 16, 15),
+            "words to read of a slice of so many bytes": (copy, [], "arg o out 16\narg p bytes n\narg n number\nask (bin >= (name n) (num {n}))\n", 16, 15),
             "words to read, further on": (copy, [".add 64 (.reg .rsi) (.imm {n})"], "arg o out 16\narg a bytes 20\n", 4, 8),
             "words to write, further on": (copy, moved, "arg o out 20\narg a bytes 16\n", 4, 8),
             "words to write, not at a word": (copy, moved, "arg o out 24\narg a bytes 16\n", 2, 10),
@@ -1213,22 +1222,39 @@ stack 0
             "bytes to write, further on": (zeros.format(8), moved, "arg o out 12\n", 4, 8),
             "bytes to write in the frame": (zeros.format(8), frame, "arg o out 16\n", 8, 0),
             "a list of bytes, further on": (listed, moved, "arg o out 8\n", 4, 5),
-            "a slice, further on": (slices, [".add 64 (.reg .rsi) (.imm {n})"], "arg o out 16\narg a bytes n\narg n number\natleast n 24\n", 0, 8),
-            "a number below a bound": (below, [], "arg a bytes 16\nrbelow a 8 8 {n}\n", 100, 101),
-            "a number of so many bytes below a bound": (below, [], "arg a bytes 16\nrbelow a 8 {n} 100\n", 8, 4),
-            "a number below a bound, further on": (below, [".add 64 (.reg .rdi) (.imm {n})"], "arg a bytes 24\nrbelow a 16 8 100\n", 8, 0),
+            "a slice, further on": (slices, [".add 64 (.reg .rsi) (.imm {n})"], "arg o out 16\narg a bytes n\narg n number\nask (bin >= (name n) (num 24))\n", 0, 8),
+            "a number below a bound": (below, [], "arg a bytes 16\nask (bin < (call .u64 (name a) (num 8)) (num {n}))\n", 100, 101),
+            "a number of so many bytes below a bound": (below, [], "arg a bytes 16\nask (bin < (call .u{n} (name a) (num 8)) (num 100))\n", 64, 32),
+            "a number below a bound, further on": (below, [".add 64 (.reg .rdi) (.imm {n})"], "arg a bytes 24\nask (bin < (call .u64 (name a) (num 16)) (num 100))\n", 8, 0),
             "a number in the frame below a bound": (both, filled, "arg o out 16\n", 99, 100),
             "words to read where the called function writes": (copy, overlap, "", 16, 8),
         }
         defs = "def firsts a = (slice (name a) (num 0) (num 16))\n" + "".join(f"def zeros{n} = (each (num 0) i (num 0) (num {n}))\n" for n in (6, 8))
+        import prove
+        def prove_pair(stmt_txt):
+            with tempfile.TemporaryDirectory() as td:
+                sp, pp = os.path.join(td, "s.stmt"), os.path.join(td, "s.pf")
+                with open(sp, "w") as f_s: f_s.write(stmt_txt)
+                done = []
+                for idx, sym in enumerate(("g", "f")):
+                    later = [f"for {o}" for o in ("g", "f")[idx + 1:]]
+                    done, _, _ = prove._prove_one_function(sym, "", sp, pp, done, later, prove.EFFORTS, prove.ode.Spec(""), prove.REGISTERS)
+                return "\n".join(done) + "\n"
+
         for name, (called, before, given, *numbers) in cases.items():
+            good_proof = None
             for n, good in zip(numbers, (True, False)):
                 with self.subTest(name, n=n):
                     grown = next((l.replace(".sub", ".add").format(n=n) for l in before if l.startswith(".sub 64 (.reg .rsp)")), None)
                     code = [l.format(n=n) for l in before] + [".call g"] + [grown] * (grown is not None) + [".ret"]
                     stmt = called + "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate(code)) + given.format(n=n) + "stack 40\n" + defs
-                    stores = called.count(".xstoreu"), called.count("ensures")          # (the words that it copies, or an array's value)
-                    proof = "for g\n" + ("t words\n" if stores[0] else "t value\n" if stores[1] else "") + "for f\n" + "t value\n" * stores[1]
+                    if good:
+                        good_proof = prove_pair(stmt)
+                        proof = good_proof
+                    else:
+                        with self.assertRaises(SystemExit):
+                            prove_pair(stmt)
+                        proof = good_proof
                     (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, proof)
                     self.assertEqual((rc_l == 0, rc_v == 0), (good, good), (out_l, out_v))
                     if not good: self.assertIn("in f", out_l)

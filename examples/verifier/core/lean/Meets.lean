@@ -201,18 +201,26 @@ theorem pre_of {p : Program} {s : State} (T : Plain t) (rip : s.rip = p.base) (s
     (al : s.reg 4 % (if arm then 16 else 8) = 0)
     (rg : ∀ k, k < 4 → words.at t (12 + 4 * k + 1) ≠ 0 → words.at t (12 + 4 * k + 2) % 1099511627776 ≤ s.reg (num arm (param (machine arm) k)) ∧
       s.reg (num arm (param (machine arm) k)) ≤ words.at t (12 + 4 * k + 3) % 1099511627776) : (asContract arm t e).pre p s := by
-  obtain ⟨n1, n2, -, -⟩ := no_runs (arm := arm) (e := e) T
+  obtain ⟨n1, n2, -⟩ := no_runs (arm := arm) (e := e) T
   refine ⟨rip, small, room, fit, fits, (fun r l h => by rw [n1] at h; cases h), (fun x r n h => by rw [n2] at h; cases h), by rw [n2]; exact List.Pairwise.nil,
-    fun x b h r hr => ?_, fun x k h r hr => ?_, al, (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ _ _ h => by cases h), (fun _ _ _ _ h => by cases h)⟩
-  · obtain ⟨k, hk, hf, hg⟩ := of_params h
-    cases hg
-    rw [regOf_called T hk] at hr; cases hr
-    exact Nat.lt_succ_of_le (rg k (Nat.lt_of_lt_of_le hk T.few) (by simpa using hf)).2
-  · obtain ⟨j, hj, hf, hg⟩ := of_params h
-    cases hg
-    rw [regOf_called T hj] at hr; cases hr
-    simp only [Bool.and_eq_true, bne_iff_ne] at hf
-    exact (rg j (Nat.lt_of_lt_of_le hj T.few) hf.1).1
+    al, (fun _ _ h => by cases h), (fun _ _ _ h => by cases h), fun a ha => ?_⟩
+  obtain ⟨k, hk0, hpa⟩ := List.mem_flatMap.mp ha
+  have hk := List.mem_range.mp hk0
+  have hlu := env_called (arm := arm) (e := e) T hk s
+  unfold paramAsks at hpa
+  cases hnz : (words.at t (12 + 4 * k + 1) == 0) with
+  | true => simp [hnz] at hpa
+  | false =>
+    simp only [hnz, Bool.false_eq_true, ↓reduceIte, List.mem_append, List.mem_singleton] at hpa
+    have hrg := rg k (Nat.lt_of_lt_of_le hk T.few) (by simpa using hnz)
+    rcases hpa with hlo | rfl
+    · split at hlo
+      · simp only [List.mem_singleton] at hlo; subst hlo
+        exact ⟨s.reg (num arm (param (machine arm) k)), ↑(words.at t (12 + 4 * k + 2) % 1099511627776),
+          ⟨1, by simp [Ode.evalSpec, hlu]⟩, ⟨1, by simp [Ode.evalSpec]; omega⟩, by simp [Ode.binop]; omega⟩
+      · cases hlo
+    · exact ⟨s.reg (num arm (param (machine arm) k)), ↑(words.at t (12 + 4 * k + 3) % 1099511627776 + 1),
+        ⟨1, by simp [Ode.evalSpec, hlu]⟩, ⟨1, by simp [Ode.evalSpec]; omega⟩, by simp [Ode.binop]; omega⟩
 
 /-! ## The run -/
 
@@ -376,7 +384,7 @@ theorem fits_at {rip : Nat} {i : Instr} (hf : p.fits) (h : p.fetch rip = some i)
 theorem callee_perm (T : Plain E.cal) {sc : State} (low : s0.reg 4 + (stack1 E.cal - 1) ≤ sc.reg 4 + (stack1 E.own - 1)) (up : sc.reg 4 + (if arm then 0 else 8) ≤ s0.reg 4) :
     (∀ a, ((asContract arm E.cal e').perm sc).read a = true → ((asContract arm E.own e).perm s0).read a = true) ∧
       ∀ a, ((asContract arm E.cal e').perm sc).write a = true → ((asContract arm E.own e).perm s0).write a = true := by
-  obtain ⟨n1, n2, n3, -⟩ := no_runs (arm := arm) (e := e') T
+  obtain ⟨n1, n2, n3⟩ := no_runs (arm := arm) (e := e') T
   have mine : ∀ a, sc.reg 4 ≤ a + (stack1 E.cal - 1) → a < sc.reg 4 + (if arm then 0 else 8) → (asContract arm E.own e).inFrame s0 a = true := fun a h1 h2 => in_frame.mpr ⟨by omega, by omega⟩
   constructor
   · intro a h
@@ -492,9 +500,9 @@ theorem rep_entry {base N : Nat} (h0 : at' 0 = 0) (rip : s0.rip = base) (small :
 theorem begins (K : Code E arm p at' callee) (T : Plain E.own) (cl : (asContract arm E.own e).clear world s0) (pre : (asContract arm E.own e).pre p s0) :
     Began arm E.own e world p s0 ∧ Entry E (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) ∧
       Rep arm p.base at' s0 (stack1 E.own - 1) 0 (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) s0 := by
-  obtain ⟨rip, small, room, fit, fits, -, -, -, hb, hl, al, -⟩ := pre
+  obtain ⟨rip, small, room, fit, fits, -, -, -, al, -, -, ha⟩ := pre
   have al : s0.reg 4 % (if arm then 16 else 8) = 0 := al
-  have en := entry_of (E := E) K.mach T small hb hl (stack1 E.own - 1) (s0.reg 4) blank blank_small
+  have en := entry_of (E := E) K.mach T small ha (stack1 E.own - 1) (s0.reg 4) blank blank_small
   exact ⟨⟨T, room, by rw [slot_is] at fit; rw [M64_is] at fit; exact fit, al, fits, apart_of cl⟩, en, rep_entry K.first rip small en.small rfl⟩
 
 /-- **What `Keeps` says is what `accord-verify-lean` means by meeting a contract.** -/

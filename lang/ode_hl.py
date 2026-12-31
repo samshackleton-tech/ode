@@ -218,7 +218,8 @@ class HLLower:
 
     def _unsaid(self, loop):
         """The local arrays that the loop writes and of which it does not say what it has written."""
-        written, said = _written_bufs(loop.body), {c.array for c in loop.writes}
+        written = _written_bufs(loop.body)
+        said = {c.array for c in loop.writes} | {arr for _, arr, *_ in getattr(loop, "places", ())}
         return [b.name for b in self.bufs if b.name in written and b.name not in said]
 
     def _slot_sym(self, var_name):
@@ -1905,7 +1906,7 @@ class HLLower:
             return tok
         return _SPEC_VAR.sub(repl, expr_str)
 
-    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=(), written_bufs=()):
+    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=(), written_bufs=(), places=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
         place_lines = []
         place_facts = []
@@ -2146,7 +2147,8 @@ class HLLower:
 
         # What is known of an array given to the function stays known at a loop. An array that the body
         # writes is known there as an invariant says, or not at all.
-        drops = [p for p in self.param_names if p in written_bufs and p not in {c.array for c in writes}]
+        said_arrays = {c.array for c in writes} | {arr for _, arr, *_ in places}
+        drops = [p for p in self.param_names if p in written_bufs and p not in said_arrays]
         if drops:
             place_lines.append("drop " + " ".join(drops))
 
@@ -2174,6 +2176,9 @@ class HLLower:
         #      path into the `join` is for the prover to find, as it finds the registers a `join`
         #      keeps: it keeps each named slot (`keep_slot`) until the verifier refuses that one.
         slot_header = self._reg_bindings(regs)
+        for sym, arr, off, sz, quiet in places:
+            run_s = frame.get(arr, arr)
+            slot_header.append(f"at {sym} = {run_s} {off} {sz}{' quiet' if quiet else ''}")
         keep_slot_offs = []
         emitted_slot_offs = set()
         for sp_off, v in sorted(self.slot_owner.items()):    # (only scalar `u64`/`u8` slots have an owner)
@@ -2658,6 +2663,7 @@ class HLLower:
                 st.line, wvars, st.maintains, st.writes, st.decreases,
                 outer_vars=self.defined_vars,
                 clobbered_regs=self._loop_body_clobbered_regs(st.body), written_bufs=_written_bufs(st.body),
+                places=st.places,
             )
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
@@ -2737,6 +2743,7 @@ class HLLower:
                 st.line, wvars, st.maintains, st.writes, dec,
                 extra_facts=extra, outer_vars=self.defined_vars,
                 clobbered_regs=self._loop_body_clobbered_regs(st.body), written_bufs=_written_bufs(st.body),
+                places=st.places,
             )
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
@@ -2795,7 +2802,7 @@ class HLLower:
             return
 
         if isinstance(st, JoinStmt):
-            join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts), st.writes, None, outer_vars=self.defined_vars)
+            join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts), st.writes, None, outer_vars=self.defined_vars, places=st.places)
             self.active_place = ("joins", len(self.joins_meta))
             self.joins_meta.append({
                 "line": st.line,

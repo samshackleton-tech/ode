@@ -168,7 +168,7 @@ extern "C" fn copy_bad(out dst: [4]u8, src: [4]u8)
         self.assertNotIn("s < s_entry", msg)
 
     def test_04_contextual_fn_mix_and_requires_diagnostics(self):
-        """`fn mix` and `spec fn mix` parse cleanly; `requires` distinguishes field vs spec call."""
+        """`fn mix` and `spec fn mix` parse cleanly; `requires` accepts record field comparisons and `spec fn` calls while refusing `out` reads."""
         mod = ode2_parse.parse_ode2(
             "spec fn mix(x: u64) -> u64 { x }\n"
             "extern \"C\" fn mix(x: u64) -> u64 ensures result == mix(x) stack(0) { return x }\n",
@@ -177,7 +177,7 @@ extern "C" fn copy_bad(out dst: [4]u8, src: [4]u8)
         self.assertEqual([it.name for it in mod.items], ["mix", "mix"])
 
         src_field = """record Pair { ss: u64, se: u64, }
-extern "C" fn bad_req(d: Pair) -> u64
+extern "C" fn ok_req(d: Pair) -> u64
     requires d.ss <= d.se
     ensures result == 0
     stack(0)
@@ -185,13 +185,9 @@ extern "C" fn bad_req(d: Pair) -> u64
     return 0
 }
 """
-        with self.assertRaises(ode_unified.UnifiedErr) as ctx1:
-            ode_unified.parse_unified(src_field, "<req_field>", target="x86_64")
-        self.assertIn("p.f < CONST", str(ctx1.exception))
-
         src_call = """\
 spec fn f(x: u64) -> u64 { x }
-extern "C" fn bad_call_req(x: u64, y: u64) -> u64
+extern "C" fn ok_call_req(x: u64, y: u64) -> u64
     requires y == f(x)
     ensures result == 0
     stack(0)
@@ -199,9 +195,23 @@ extern "C" fn bad_call_req(x: u64, y: u64) -> u64
     return 0
 }
 """
-        with self.assertRaises(ode_unified.UnifiedErr) as ctx2:
-            ode_unified.parse_unified(src_call, "<req_call>", target="x86_64")
-        self.assertIn("does not preserve equality", str(ctx2.exception))
+        for arch in ("x86_64", "arm64"):
+            ode_unified.parse_unified(src_field, "<req_field>", target=arch)
+            ode_unified.parse_unified(src_call, "<req_call>", target=arch)
+
+        src_out = """\
+extern "C" fn bad_out_req(out dst: [4]u8) -> u64
+    requires dst[0] < 5
+    ensures dst == [0, 0, 0, 0], result == 0
+    stack(0)
+{
+    for i in 0..4 invariant dst[0..i] == [0 for j in 0..i] { dst[i] := 0 }
+    return 0
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as ctx_out:
+            ode_unified.parse_unified(src_out, "<req_out>", target="x86_64")
+        self.assertIn("holds nothing at entry", str(ctx_out.exception))
 
     def test_05_harness_classifiers_and_lpt_schedule(self):
         """Both Crucible 23 `other` messages classify cleanly and slow x25519 jobs launch first."""

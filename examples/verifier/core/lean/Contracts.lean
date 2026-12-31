@@ -13,6 +13,15 @@ open Ode (State Program Contract Def SExpr Val Value)
 /-- What the parameters are called in a contract. -/
 def called (k : Nat) : String := "a" ++ toString k
 
+/-- Range assertions for one parameter in `asContract`. -/
+def paramAsks (t : List Nat) (k : Nat) : List SExpr :=
+  if words.at t (12 + 4 * k + 1) == 0 then []
+  else
+    let x := SExpr.name (called k)
+    let lo := words.at t (12 + 4 * k + 2) % 1099511627776
+    let hi := words.at t (12 + 4 * k + 3) % 1099511627776 + 1
+    (if lo > 0 then [.bin ">=" x (.num lo)] else []) ++ [.bin "<" x (.num hi)]
+
 /-- The contract that is recorded in the table t; `e` is what the result is said to be. -/
 def asContract (arm : Bool) (t : List Nat) (e : SExpr) : Contract :=
   let ks := List.range (words.at t 6)
@@ -20,8 +29,7 @@ def asContract (arm : Bool) (t : List Nat) (e : SExpr) : Contract :=
     returns := some e
     retRange := if words.at t 9 = 0 then {} else ⟨words.at t 10, some (words.at t 11 + 1)⟩
     stack := stack1 t - 1
-    bounds := (ks.filter fun k => words.at t (12 + 4 * k + 1) != 0).map fun k => (called k, words.at t (12 + 4 * k + 3) % 1099511627776 + 1)
-    atLeast := (ks.filter fun k => words.at t (12 + 4 * k + 1) != 0 && words.at t (12 + 4 * k + 2) % 1099511627776 != 0).map fun k => (called k, words.at t (12 + 4 * k + 2) % 1099511627776)
+    asks := ks.flatMap (paramAsks t)
     hidden := (ks.filter fun k => words.at t (12 + 4 * k) == 0).map called
     arm64 := arm }
 
@@ -79,22 +87,33 @@ theorem to_params {α : Type} {f : Nat → Bool} (g : Nat → α) {k : Nat} (h :
   List.mem_map.mpr ⟨k, List.mem_filter.mpr ⟨List.mem_range.mpr h, hf⟩, rfl⟩
 
 /-- A contract of numbers alone: there is no memory in it. -/
-theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).inouts = [] ∧ (asContract arm t e).bytesConsts = [] := by
+theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).inouts = [] := by
   have few := T.few
   have a : words.at t 6 = 0 ∨ words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
   have ar : (asContract arm t e).args = (List.range (words.at t 6)).map fun k => (called k, .number) := rfl
-  unfold Contract.regions Contract.outs Contract.inouts Contract.bytesConsts
+  unfold Contract.regions Contract.outs Contract.inouts
   rw [ar]
   have rg : (asContract arm t e).argRegs = if arm then Ode.argRegsArm else Ode.argRegsX86 := rfl
   rw [rg]
-  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- The value of a parameter's name. -/
+theorem env_called (T : Plain t) {k : Nat} (h : k < words.at t 6) (s : State) :
+    ((asContract arm t e).env s).lookup (called k) = some (.int (s.reg (num arm (param (machine arm) k)))) := by
+  have few := T.few
+  rw [param_num (by omega)]
+  have a : words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
+  have b : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  show (Ode.envIn _ s ((List.range (words.at t 6)).map fun k => (called k, .number)) (if arm then Ode.argRegsArm else Ode.argRegsX86)).lookup (called k) = _
+  generalize asContract arm t e = c
+  cases arm <;> rcases a with a | a | a | a <;> rw [a] at h ⊢ <;> rcases b with rfl | rfl | rfl | rfl <;> first | omega | rfl
 
 /-! ## At the entry -/
 
 /-- What `accord-verify-lean` asks of a caller is what `Keeps` asks of the state at the entry. -/
 theorem entry_of {E : Fn} (hm : E.mach = machine arm) (T : Plain E.own) (reg : ∀ r, s.reg r < W64)
-    (hb : ∀ x b, (x, b) ∈ (asContract arm E.own e).bounds → ∀ r, (asContract arm E.own e).regOf x = some r → s.reg r < b)
-    (hl : ∀ x k, (x, k) ∈ (asContract arm E.own e).atLeast → ∀ r, (asContract arm E.own e).regOf x = some r → k ≤ s.reg r) (N top : Nat) (old : M) (small : (∀ r, old.g r < W64) ∧ ∀ i, old.sl i < W64) :
+    (ha : ∀ a ∈ (asContract arm E.own e).asks, Ode.Asserts [] ((asContract arm E.own e).env s) a)
+    (N top : Nat) (old : M) (small : (∀ r, old.g r < W64) ∧ ∀ i, old.sl i < W64) :
     Entry E (view arm N top 32 none old s) := by
   refine ⟨rfl, ⟨fun r => ?_, fun i => ?_⟩, fun k hk hr => ?_⟩
   · show (if num arm r = 4 then _ else _) < W64; split
@@ -110,12 +129,39 @@ theorem entry_of {E : Fn} (hm : E.mach = machine arm) (T : Plain E.own) (reg : �
     have g : (view arm N top 32 none old s).g (param E.mach k) = s.reg (num arm (param (machine arm) k)) := by
       rw [hm]; exact ite_eq_right (param_free hk)
     rw [g]
-    have hf : (words.at E.own (12 + 4 * k + 1) != 0) = true := by simp [hr]
+    have hlu := env_called (arm := arm) (e := e) T hn s
+    have hmem : ∀ a ∈ paramAsks E.own k, a ∈ (asContract arm E.own e).asks := fun a ma =>
+      List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hn, ma⟩
+    have hf : (words.at E.own (12 + 4 * k + 1) == 0) = false := beq_false_of_ne hr
     constructor
     · by_cases z : words.at E.own (12 + 4 * k + 2) % 1099511627776 = 0
       · omega
-      · exact hl _ _ (to_params (fun k => (called k, words.at E.own (12 + 4 * k + 2) % 1099511627776)) hn (by simp [hr, z])) _ (regOf_called T hn)
-    · exact Nat.le_of_lt_succ (hb _ _ (to_params (fun k => (called k, words.at E.own (12 + 4 * k + 3) % 1099511627776 + 1)) hn hf) _ (regOf_called T hn))
+      · let lo := words.at E.own (12 + 4 * k + 2) % 1099511627776
+        have hlo : SExpr.bin ">=" (.name (called k)) (.num lo) ∈ paramAsks E.own k := by
+          simp [paramAsks, hf, lo, Nat.pos_of_ne_zero z]
+        obtain ⟨vx, vy, ⟨fx, hfx⟩, ⟨fy, hfy⟩, hcmp⟩ := ha _ (hmem _ hlo)
+        cases fx with
+        | zero => simp [Ode.evalSpec] at hfx
+        | succ fx =>
+          simp only [Ode.evalSpec, hlu, Option.some.injEq, Val.int.injEq] at hfx
+          cases fy with
+          | zero => simp [Ode.evalSpec] at hfy
+          | succ fy =>
+            simp only [Ode.evalSpec, Int.natCast_nonneg, ↓reduceIte, Option.some.injEq, Val.int.injEq] at hfy
+            subst hfx hfy; simp [Ode.binop] at hcmp; omega
+    · let hi := words.at E.own (12 + 4 * k + 3) % 1099511627776 + 1
+      have hhi : SExpr.bin "<" (.name (called k)) (.num hi) ∈ paramAsks E.own k := by
+        simp [paramAsks, hf, hi]
+      obtain ⟨vx, vy, ⟨fx, hfx⟩, ⟨fy, hfy⟩, hcmp⟩ := ha _ (hmem _ hhi)
+      cases fx with
+      | zero => simp [Ode.evalSpec] at hfx
+      | succ fx =>
+        simp only [Ode.evalSpec, hlu, Option.some.injEq, Val.int.injEq] at hfx
+        cases fy with
+        | zero => simp [Ode.evalSpec] at hfy
+        | succ fy =>
+          simp only [Ode.evalSpec, Int.natCast_nonneg, ↓reduceIte, Option.some.injEq, Val.int.injEq] at hfy
+          subst hfx hfy; simp [Ode.binop] at hcmp; omega
 
 end
 

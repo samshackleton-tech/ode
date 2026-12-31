@@ -417,10 +417,7 @@ class Conditions:
             try: return bool(spec.eval(ode.Numbers(), e, env))
             except NO_VALUE: return False
         for what, *of in map(str.split, printed.splitlines()):
-            if what == "below": asked &= env[of[0]] < int(of[1])
-            elif what == "atleast": asked &= env[of[0]] >= int(of[1])
-            elif what == "linpre": asked &= int(of[0]) + sum(env[x] * int(k) for x, k in zip(of[1::2], of[2::2])) >= 0
-            elif what == "rbelow": asked &= int.from_bytes(bytes(env[of[0]][int(of[1]):int(of[1]) + int(of[2])]), "little") < int(of[3])
+            if what == "ask": asked &= kept(term(" ".join(of)))
             elif what == "left": env[of[0]] = int.from_bytes(bytes(env[of[1]][int(of[2]):int(of[2]) + int(of[3])]), "little")
             elif what == "postfact": said &= kept(term(" ".join(of)))
         return asked, said

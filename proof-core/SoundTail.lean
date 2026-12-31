@@ -100,9 +100,9 @@ theorem Enter.tail {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} 
 theorem tailPreOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String} {c : Contract} (E : Setting ctx p s0) (T : TailOk ctx s name c)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {items rest items_dj rest_dj : Items} (h : tailPreOk ctx s c items = .ok ((), rest))
     (hdj : callDisjointOk ctx s c items_dj = .ok ((), rest_dj)) (q : Program) : CallExtra ctx s0 st c 0 (afterTail q st) := by
-  unfold tailPreOk at h
-  obtain ⟨_, _, e0, h⟩ := V.bind_ok h
-  obtain ⟨_, _, e1, e2⟩ := V.bind_ok h
+  unfold tailPreOk tailPreHead at h
+  obtain ⟨_, _, hhead, e2⟩ := V.bind_ok h
+  obtain ⟨_, _, e0, e1⟩ := V.bind_ok hhead
   exact (Enter.tail E T H q).extra E H wf T.sp0 e0 e1 e2 hdj
 
 theorem clear_tail {world : List Program} {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}

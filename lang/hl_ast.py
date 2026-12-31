@@ -248,6 +248,7 @@ class WhileStmt:
     decreases: str    # raw spec string or None
     body: list
     line: int
+    places: list = field(default_factory=list)
 
 @dataclass
 class ForStmt:
@@ -261,6 +262,7 @@ class ForStmt:
     body: list
     line: int
     on_stack: object = False
+    places: list = field(default_factory=list)
 
 @dataclass
 class StackDeclStmt:
@@ -286,6 +288,7 @@ class JoinStmt:
     facts: list
     writes: list
     line: int
+    places: list = field(default_factory=list)
 
 @dataclass
 class CheckStmt:
@@ -468,6 +471,7 @@ def _alpha_rename_blocks(stmts, param_names):
                     ren_spec(st.decreases, env),
                     ren_block(st.body, env),
                     st.line,
+                    places=[(sym, env.get(arr, arr), off, sz, q) for sym, arr, off, sz, q in st.places],
                 ))
             elif isinstance(st, ForStmt):
                 lo2 = ren_expr(st.lo, env)
@@ -483,12 +487,17 @@ def _alpha_rename_blocks(stmts, param_names):
                     ren_block(st.body, fenv),
                     st.line,
                     on_stack=st.on_stack,
+                    places=[(sym, fenv.get(arr, arr), off, sz, q) for sym, arr, off, sz, q in st.places],
                 ))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(ren_expr(st.expr, env) if st.expr is not None else None, st.line))
             elif isinstance(st, JoinStmt):
-                out.append(JoinStmt([ren_spec(f, env) for f in st.facts],
-                                    [c.mapped(lambda s: ren_spec(s, env), env) for c in st.writes], st.line))
+                out.append(JoinStmt(
+                    [ren_spec(f, env) for f in st.facts],
+                    [c.mapped(lambda s: ren_spec(s, env), env) for c in st.writes],
+                    st.line,
+                    places=[(sym, env.get(arr, arr), off, sz, q) for sym, arr, off, sz, q in st.places],
+                ))
             elif isinstance(st, CheckStmt):
                 out.append(CheckStmt([ren_spec(f, env) for f in st.facts], st.line))
             elif isinstance(st, ExprStmt):
@@ -820,18 +829,18 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
                 else:
                     out.append(IfStmt(c, walk(st.then_body, cur), walk(st.else_body, cur), st.line))
             elif isinstance(st, WhileStmt):
-                out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
+                out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line, places=st.places))
             elif isinstance(st, ForStmt):
                 body_env = dict(cur)
                 body_env.pop(st.var, None)
-                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.maintains, st.writes, st.decreases, walk(st.body, body_env), st.line, on_stack=st.on_stack))
+                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.maintains, st.writes, st.decreases, walk(st.body, body_env), st.line, on_stack=st.on_stack, places=st.places))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, JoinStmt):
                 out.append(JoinStmt([_sub_cs(f, cur) for f in st.facts],
-                                    [c.mapped(lambda s: _sub_cs(s, cur)) for c in st.writes], st.line))
+                                    [c.mapped(lambda s: _sub_cs(s, cur)) for c in st.writes], st.line, places=st.places))
             elif isinstance(st, CheckStmt):
                 out.append(CheckStmt([_sub_cs(f, cur) for f in st.facts], st.line))
             elif isinstance(st, BufStmt):

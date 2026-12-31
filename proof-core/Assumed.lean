@@ -30,8 +30,11 @@ def SExpr.rename (r : String → String) : SExpr → SExpr
   | .slice a lo hi => .slice (a.rename r) (lo.rename r) (hi.rename r)
   | .withx a puts => .withx (a.rename r) (puts.rename r)
 
-def Contract.rename (r : String → String) (c : Contract) : Contract :=
+def Contract.rename (r : String → String) (c : Contract) (here : List Def := []) : Contract :=
+  let asks := c.asks.map (·.rename r)
   { c with
+    asks := asks
+    defs := if asks.all (closedSExpr []) then [] else here
     returns := c.returns.map (·.rename r)
     postFacts := c.postFacts.map (·.rename r)
     ensures := c.ensures.map fun e => { e with lo := e.lo.rename r, hi := e.hi.rename r, value := e.value.rename r }
@@ -71,7 +74,7 @@ def contract (table : MachineTable) (here : List Def) (ours : List String) (text
   if !same r here there then throw "refused: a definition of a contract that is assumed says something else here"
   if !c.stackBitsOk then throw "refused: the stack of a function that is assumed to keep a contract"
   if c.resultHidden.isSome && c.result.isNone then throw "refused: the result of a function that is assumed to keep a contract"
-  return c.rename r
+  return c.rename r here
 
 /-- The functions that are assumed to keep a contract, in the order of their `assume` lines and of the texts. -/
 def contracts (table : MachineTable) (here : List Def) :

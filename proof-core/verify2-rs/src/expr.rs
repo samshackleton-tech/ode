@@ -58,21 +58,6 @@ pub fn entail_eq(facts: &FactList, a: &Row, b: &Row, stream: &mut ProofStream<'_
     entail(facts, &r_sub(b, a), stream)
 }
 
-pub fn linpre_row<'a>(
-    k: &Int,
-    terms: &[(String, Int)],
-    get: impl Fn(&str) -> Option<&'a Row>,
-) -> Result<Row, String> {
-    let mut row = r_const(k.clone());
-    for (anm, coeff) in terms {
-        let Some(v) = get(anm) else {
-            return Err(format!("linear entry condition names `{anm}`, which is no number here"));
-        };
-        row = r_add(&row, &r_scale(coeff, v));
-    }
-    Ok(row)
-}
-
 pub fn r_same_row(facts: &FactList, a: &Row, b: &Row) -> bool {
     if a == b {
         return true;
@@ -493,15 +478,22 @@ fn word_bounds(st: &mut SymState, r: &Row) {
     }
 }
 
+fn add_plain(facts: &mut FactList, r: Row) {
+    if !facts.plain(&r) {
+        facts.push(r);
+    }
+}
+
 /// The `w` bytes (1, 2, 4 or 8) from `o` on, as a number, the lowest first, of a source that does not change, `len_row` bytes long. What was read before is
-/// known, and so is that it lies in the source; else that is shown, and they are a new unknown, and the sum of its parts, where the proof says so.
-/// (`Core.readBaseSpan`)
+/// known, and so is that it lies in the source; else that is shown (or taken as known where `assumed` holds), and they are a new unknown, and the sum of its
+/// parts, where the proof says so. (`Core.readBaseSpan`)
 pub fn read_base_span(
     st: &mut SymState,
     src: &SpecVal,
     len_row: &Row,
     o: &Row,
     w: usize,
+    assumed: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
     if !valid_width(w) {
@@ -512,8 +504,14 @@ pub fn read_base_span(
         word_bounds(st, &r);
         return Ok(r);
     }
-    entail(&st.facts, o, stream)?;
-    entail(&st.facts, &r_sub(len_row, &r_add(o, &r_const_u64(w as u64))), stream)?;
+    let g = r_sub(len_row, &r_add(o, &r_const_u64(w as u64)));
+    if assumed {
+        add_plain(&mut st.facts, o.clone());
+        add_plain(&mut st.facts, g);
+    } else {
+        entail(&st.facts, o, stream)?;
+        entail(&st.facts, &g, stream)?;
+    }
     let part = pop_span_splits(st, src, o, w, stream)?;
     if let Some(r) = read_before(st, src, o, w) {
         return Ok(r);
@@ -531,10 +529,11 @@ pub fn read_buf_span(
     buf: &str,
     o: &Row,
     w: usize,
+    assumed: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
     let len = ctx.buf_len.get(buf).ok_or("no such run of bytes")?;
-    read_base_span(st, &SpecVal::Buf(buf.to_string()), len, o, w, stream)
+    read_base_span(st, &SpecVal::Buf(buf.to_string()), len, o, w, assumed, stream)
 }
 
 pub fn read_in_run_span(
@@ -543,12 +542,13 @@ pub fn read_in_run_span(
     k: usize,
     o: &Row,
     w: usize,
+    assumed: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
     let Some(&(_, _, n)) = ctx.outs_list.get(k) else {
         return Err("no such mutable run of bytes".to_string());
     };
-    read_base_span(st, &SpecVal::InRun(k), &r_const_u64(n as u64), o, w, stream)
+    read_base_span(st, &SpecVal::InRun(k), &r_const_u64(n as u64), o, w, assumed, stream)
 }
 
 pub(crate) fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
@@ -679,17 +679,17 @@ pub(crate) fn compare_rows(
 }
 
 /// `size` bytes (1, 2, 4 or 8) from `o` on of an array that stands as it is, as a number, the lowest first. (`Core.readStanding`)
-fn read_standing(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+fn read_standing(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, assumed: bool, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     match v {
-        SpecVal::Buf(a) => read_buf_span(ctx, st, a, o, size, stream),
+        SpecVal::Buf(a) => read_buf_span(ctx, st, a, o, size, assumed, stream),
         SpecVal::Slice(a, off, len) => {
             entail(&st.facts, off, stream)?;
             entail(&st.facts, o, stream)?;
             entail(&st.facts, &r_sub(len, &r_add(o, &r_const_u64(size as u64))), stream)?;
-            read_buf_span(ctx, st, a, &r_add(off, o), size, stream)
+            read_buf_span(ctx, st, a, &r_add(off, o), size, false, stream)
         }
-        SpecVal::InRun(w) => read_in_run_span(ctx, st, *w, o, size, stream),
-        SpecVal::MutCall(n, _, _) => read_base_span(st, v, &r_const_u64(*n as u64), o, size, stream),
+        SpecVal::InRun(w) => read_in_run_span(ctx, st, *w, o, size, assumed, stream),
+        SpecVal::MutCall(n, _, _) => read_base_span(st, v, &r_const_u64(*n as u64), o, size, assumed, stream),
         _ => Err("a byte of what is no run of bytes".to_string()),
     }
 }
@@ -1221,7 +1221,7 @@ fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream:
 }
 
 /// Thing `at` of a value: of a list written out, or a byte of an array. (`Core.indexV`)
-fn index_v(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, at: &Row, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+fn index_v(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, at: &Row, assumed: bool, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
     match v {
         SpecVal::Items(l) => {
             let thing = st.facts.const_of(at).and_then(|k| l.get(k.to_usize()?)).cloned();
@@ -1229,7 +1229,7 @@ fn index_v(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, at: &Row, stream: &m
         }
         v => match v.list(ctx).filter(|l| l.elem == 1) {
             Some(list) => thing(ctx, st, &list, at, stream),
-            None => Ok((SpecVal::Row(read_array(ctx, st, v, at, 1, stream)?), None)),
+            None => Ok((SpecVal::Row(read_array_mode(ctx, st, v, at, 1, assumed, stream)?), None)),
         },
     }
 }
@@ -1345,7 +1345,7 @@ pub fn given_word(ctx: &FnCtx<'_>, st: &SymState, v: &SpecVal, o: &Row, size: us
 /// `size` bytes from `o` on of an array that is not a changed one, as a number, the lowest first, where they can be read at once. Those of a word that the
 /// function was given are a part of the unknown that stands for a word of the table: so the code reads it too. Those of a list made thing by thing are worked
 /// out from its text. (`Core.readAtOnce`)
-fn read_at_once(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Option<Result<Row, String>> {
+fn read_at_once(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, assumed: bool, stream: &mut ProofStream<'_>) -> Option<Result<Row, String>> {
     if let Some(list) = v.list(ctx) {
         return Some(read_made(ctx, st, &list, o, size, stream));
     }
@@ -1354,7 +1354,7 @@ fn read_at_once(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: 
         let word = val_of_term(st, id);
         return Some(Ok(part_of(st, &word, r, &Int::from(4), size)));
     }
-    valid_width(size).then(|| read_standing(ctx, st, v, o, size, stream))
+    valid_width(size).then(|| read_standing(ctx, st, v, o, size, assumed, stream))
 }
 
 /// Is it plain that a changed place is not among these bytes?
@@ -1364,9 +1364,9 @@ fn plainly_apart(st: &SymState, p: &Row, o: &Row, size: usize) -> bool {
 
 /// The byte at the place `o` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made at
 /// this place, the proof says how the two compare, and that is known from then on. (`Core.readByte`)
-fn read_byte(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+fn read_byte(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, assumed: bool, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let SpecVal::Put(base, p, new) = v else {
-        return read_at_once(ctx, st, v, o, 1, stream).unwrap_or_else(|| Err("a byte of what is no run of bytes".to_string()));
+        return read_at_once(ctx, st, v, o, 1, assumed, stream).unwrap_or_else(|| Err("a byte of what is no run of bytes".to_string()));
     };
     if st.facts.plain(&r_sub(p, o)) && st.facts.plain(&r_sub(o, p)) {
         return Ok(new.clone());
@@ -1382,27 +1382,31 @@ fn read_byte(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, stream: &
             CmpOrd::Gt => st.facts.push(r_sub(o, &r_add(p, &r_const_i64(1)))),
         }
     }
-    read_byte(ctx, st, base, o, stream)
+    read_byte(ctx, st, base, o, assumed, stream)
 }
 
 /// `size` bytes from `o` on of an array, as a number, the lowest first: at once where no changed place is among them, else one by one. (`Core.readArray`)
-pub fn read_array(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+fn read_array_mode(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, assumed: bool, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     match v {
-        SpecVal::Put(base, p, _) if plainly_apart(st, p, o, size) => return read_array(ctx, st, base, o, size, stream),
+        SpecVal::Put(base, p, _) if plainly_apart(st, p, o, size) => return read_array_mode(ctx, st, base, o, size, assumed, stream),
         SpecVal::Put(..) => {}
         _ => {
-            if let Some(read) = read_at_once(ctx, st, v, o, size, stream) {
+            if let Some(read) = read_at_once(ctx, st, v, o, size, assumed, stream) {
                 return read;
             }
         }
     }
     let (mut whole, mut unit) = (r_const_i64(0), Int::one());
     for k in 0..size {
-        let b = read_byte(ctx, st, v, &r_add(o, &r_const_u64(k as u64)), stream)?;
+        let b = read_byte(ctx, st, v, &r_add(o, &r_const_u64(k as u64)), assumed, stream)?;
         whole = r_add(&whole, &r_scale(&unit, &b));
         unit *= 256u32;
     }
     Ok(whole)
+}
+
+pub fn read_array(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    read_array_mode(ctx, st, v, o, size, false, stream)
 }
 
 fn known_below(st: &SymState, r: &Row, lim: &Int) -> bool {
@@ -1503,7 +1507,7 @@ fn read_width(ctx: &FnCtx<'_>, f: &str) -> Option<usize> {
 }
 
 /// One read of so many bytes of an array. Of a list made thing by thing, a whole thing is that thing. (`Core.viewV`)
-fn view(ctx: &FnCtx<'_>, w: usize, args: &[SpecVal], st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+fn view(ctx: &FnCtx<'_>, w: usize, args: &[SpecVal], st: &mut SymState, assumed: bool, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
     let [v, SpecVal::Row(o)] = args else { return Err("a number read from what is no array of bytes: not here yet".to_string()) };
     if !is_byte_array(v) {
         return Err("a number read from what is no array of bytes: not here yet".to_string());
@@ -1511,7 +1515,7 @@ fn view(ctx: &FnCtx<'_>, w: usize, args: &[SpecVal], st: &mut SymState, stream: 
     let (q, rest) = split_terms(o, &Int::from(w));
     match v.list(ctx).filter(|l| l.elem == w && number(&rest).is_some_and(Zero::is_zero)) {
         Some(list) => thing(ctx, st, &list, &q, stream),
-        None => Ok((SpecVal::Row(read_array(ctx, st, v, o, w, stream)?), None)),
+        None => Ok((SpecVal::Row(read_array_mode(ctx, st, v, o, w, assumed, stream)?), None)),
     }
 }
 
@@ -1612,7 +1616,9 @@ pub(crate) fn eval_sexpr_mode(
                 "+" => SpecVal::Row(whole(st, r_add(&lv, &rv))),
                 "-" => {
                     let res = r_sub(&lv, &rv);
-                    if let Some(ref mut strm) = stream {
+                    if hold_ok {
+                        add_plain(&mut st.facts, res.clone());
+                    } else if let Some(ref mut strm) = stream {
                         entail(&st.facts, &res, strm)?;
                     }
                     SpecVal::Row(res)
@@ -1714,7 +1720,7 @@ pub(crate) fn eval_sexpr_mode(
                 return Err(format!("cannot take `len` of {:?}", items.get(2)));
             }
             if let Some(w) = read_width(ctx, fn_nm) {
-                return view(ctx, w, &args, st, stream.ok_or("a read of an array needs a proof stream")?);
+                return view(ctx, w, &args, st, hold_ok, stream.ok_or("a read of an array needs a proof stream")?);
             }
             if is_wown(fn_nm) {
                 return Ok((own_call(fn_nm, &args, st, stream)?, None));
@@ -1746,7 +1752,7 @@ pub(crate) fn eval_sexpr_mode(
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
             let list = argument_v(ctx, st, bv, bv_hi, stream.as_deref_mut())?;
-            index_v(ctx, st, &list, &idx, stream.ok_or("reading an array needs a proof stream")?)
+            index_v(ctx, st, &list, &idx, hold_ok, stream.ok_or("reading an array needs a proof stream")?)
         }
         "slice" => {
             if items.len() != 4 {
@@ -2162,9 +2168,102 @@ enum Assertion {
     Equation(SpecVal, SpecVal),
 }
 
+fn env_nonneg_b(st: &SymState, env: &HashMap<String, SpecVal>) -> bool {
+    env.values().all(|v| match v {
+        SpecVal::Row(r) => known_nonneg(st, r),
+        SpecVal::Items(_) => false,
+        _ => true,
+    })
+}
+
+fn is_flat_bytes(v: &SpecVal) -> bool {
+    match v {
+        SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::MutCall(..) => true,
+        SpecVal::Put(base, _, _) => is_flat_bytes(base),
+        _ => false,
+    }
+}
+
+fn always_int(env: &HashMap<String, SpecVal>, e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    match items {
+        [tag, n] if tag.as_atom() == Some("num") => {
+            n.as_atom().and_then(|s| parse_int(s).ok()).is_some_and(|k| !k.is_negative())
+        }
+        [tag, x] if tag.as_atom() == Some("name") => {
+            x.as_atom().and_then(|nm| env.get(nm)).is_some_and(|v| matches!(v, SpecVal::Row(_)))
+        }
+        _ => false,
+    }
+}
+
+fn scalar_val(env: &HashMap<String, SpecVal>, e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    match items.first().and_then(SExpr::as_atom) {
+        Some("num") => items.len() == 2,
+        Some("bin") => items.len() == 4,
+        Some("name") if items.len() == 2 => {
+            items[1].as_atom().and_then(|nm| env.get(nm)).is_some_and(|v| matches!(v, SpecVal::Row(_) | SpecVal::Bool(_)))
+        }
+        Some("index") if items.len() == 3 => {
+            matches!(items[1].as_list(), Some([tag, x]) if tag.as_atom() == Some("name")
+                && x.as_atom().and_then(|nm| env.get(nm)).is_some_and(is_flat_bytes))
+        }
+        Some("call") if items.len() >= 2 => match items[1].as_atom() {
+            Some("len") => true,
+            Some(f) => items.len() == 4 && view_width(f).is_some(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// A comparison that bounds a product of two non-negative numbers below 2^64 says the same of their 64-bit product. (`Core.smallProd`)
+fn small_prod(e: &SExpr) -> SExpr {
+    fn as_mul<'a>(s: &'a SExpr) -> Option<(&'a SExpr, &'a SExpr)> {
+        match s.as_list() {
+            Some([bt, mt, x, y]) if bt.as_atom() == Some("bin") && mt.as_atom() == Some("*") => Some((x, y)),
+            _ => None,
+        }
+    }
+    fn as_num(s: &SExpr) -> Option<Int> {
+        match s.as_list() {
+            Some([nt, v]) if nt.as_atom() == Some("num") => v.as_atom().and_then(|t| parse_int(t).ok()),
+            _ => None,
+        }
+    }
+    let Some([bin_t, op_t, a, b]) = e.as_list() else { return e.clone() };
+    if bin_t.as_atom() != Some("bin") {
+        return e.clone();
+    }
+    let Some(op) = op_t.as_atom() else { return e.clone() };
+    let m64 = pow2(64);
+    let wrap_mul = |x: &SExpr, y: &SExpr| {
+        SExpr::List(vec![
+            SExpr::Atom("bin".to_string()),
+            SExpr::Atom("*%".to_string()),
+            x.clone(),
+            y.clone(),
+        ])
+    };
+    if let (Some((x, y)), Some(n)) = (as_mul(a), as_num(b)) {
+        if (op == "<" && n <= m64) || (op == "<=" && n < m64) {
+            return SExpr::List(vec![bin_t.clone(), op_t.clone(), wrap_mul(x, y), b.clone()]);
+        }
+    }
+    if let (Some(n), Some((x, y))) = (as_num(a), as_mul(b)) {
+        if (op == ">" && n <= m64) || (op == ">=" && n < m64) {
+            return SExpr::List(vec![bin_t.clone(), op_t.clone(), a.clone(), wrap_mul(x, y)]);
+        }
+    }
+    e.clone()
+}
+
 // A place must mean the same thing on arrival and in its general state.
 // Classify the values, not the syntax: e.g. len(s) produces a row.
 fn assertion(
+    assumed: bool,
+    promised: bool,
     ctx: &FnCtx<'_>,
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
@@ -2176,8 +2275,11 @@ fn assertion(
         return Err(format!("unsupported fact {fact:?}"));
     }
     let op = op.as_atom().ok_or("malformed fact op")?;
-    let (x, x_hi) = eval_sexpr_mode(ctx, a, env, st, Some(stream), false)?;
-    let (y, y_hi) = eval_sexpr_mode(ctx, b, env, st, Some(stream), false)?;
+    let hold = assumed
+        && env_nonneg_b(st, env)
+        && (op != "==" || if promised { scalar_val(env, a) || scalar_val(env, b) } else { always_int(env, a) || always_int(env, b) });
+    let (x, x_hi) = eval_sexpr_mode(ctx, a, env, st, Some(stream), hold)?;
+    let (y, y_hi) = eval_sexpr_mode(ctx, b, env, st, Some(stream), hold)?;
     if op == "==" {
         return match (&x, &y) {
             (SpecVal::Row(l), SpecVal::Row(r)) => Ok(Assertion::Rows(vec![r_sub(l, r), r_sub(r, l)])),
@@ -2186,8 +2288,8 @@ fn assertion(
         };
     }
     // an order is one of two numbers: of the use of a definition the proof says how its value is known
-    let l = as_num_with(ctx, x, x_hi, st, Some(stream), 64, false)?;
-    let r = as_num_with(ctx, y, y_hi, st, Some(stream), 64, false)?;
+    let l = as_num_with(ctx, x, x_hi, st, Some(stream), 64, hold)?;
+    let r = as_num_with(ctx, y, y_hi, st, Some(stream), 64, hold)?;
     Ok(Assertion::Rows(vec![match op {
         "<=" => r_sub(&r, &l),
         "<" => r_sub(&r_sub(&r, &l), &r_const_i64(1)),
@@ -2195,6 +2297,15 @@ fn assertion(
         ">" => r_sub(&r_sub(&l, &r), &r_const_i64(1)),
         _ => return Err(format!("unsupported fact op `{op}`")),
     }]))
+}
+
+fn entail_row(st: &SymState, g: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    let r = r_sub(&r_const(g.c.clone()), g);
+    let w32 = Int::from(W32_U64);
+    if g.c >= &w32 - Int::one() && (is_word32_row(st, &r) || known_below(st, &r, &w32)) {
+        return Ok(());
+    }
+    entail(&st.facts, g, stream)
 }
 
 fn check_fact_atom(
@@ -2205,8 +2316,8 @@ fn check_fact_atom(
     stream: &mut ProofStream<'_>,
     promised: bool,
 ) -> Result<(), String> {
-    match assertion(ctx, fact, env, st, stream)? {
-        Assertion::Rows(rows) => rows.iter().try_for_each(|r| entail(&st.facts, r, stream)),
+    match assertion(false, false, ctx, fact, env, st, stream)? {
+        Assertion::Rows(rows) => rows.iter().try_for_each(|r| entail_row(st, r, stream)),
         Assertion::Equation(x, y) => {
             expand_eq(ctx, &x, &y, st, stream)?;
             match (&x, &y) {
@@ -2247,7 +2358,7 @@ fn row_of(
 ) -> Result<Row, String> {
     let mut all = Vec::new();
     comparisons(fact, &mut all);
-    match assertion(ctx, all.get(k / 2).ok_or("the assertion has no such comparison")?, env, st, stream)? {
+    match assertion(false, false, ctx, all.get(k / 2).ok_or("the assertion has no such comparison")?, env, st, stream)? {
         Assertion::Rows(rows) if k % 2 < rows.len() => Ok(rows[k % 2].clone()),
         _ => Err("the comparison has no such row".to_string()),
     }
@@ -2300,7 +2411,7 @@ fn in_cases(ctx: &FnCtx<'_>, row: Option<&RowOf<'_>>, goal: &Goal<'_>, fuel: usi
             let choice = st.choices.get(k).cloned().ok_or("no such choice is known")?;
             for side in &choice.sides {
                 let mut st = st.clone();
-                suppose(ctx, side, &choice.env, &mut st, stream)?;
+                suppose(choice.promised, ctx, side, &choice.env, &mut st, stream)?;
                 in_cases(ctx, row, goal, fuel - 1, &mut st, stream)?;
             }
             return Ok(());
@@ -2368,6 +2479,7 @@ pub fn check_facts(
 
 /// Take an assertion as known. A choice, `a || b`, is kept as it is said. The proof takes it apart where it uses it (`in_cases`). (`Core.suppose`)
 pub fn suppose(
+    promised: bool,
     ctx: &FnCtx<'_>,
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
@@ -2376,15 +2488,16 @@ pub fn suppose(
 ) -> Result<(), String> {
     match joined(fact) {
         Some(("&&", a, b)) => {
-            suppose(ctx, a, env, st, stream)?;
-            suppose(ctx, b, env, st, stream)
+            suppose(promised, ctx, a, env, st, stream)?;
+            suppose(promised, ctx, b, env, st, stream)
         }
         Some((_, a, b)) => {
-            st.choices.push(Rc::new(Choice { env: env.clone(), sides: [a.clone(), b.clone()] }));
+            st.choices.push(Rc::new(Choice { promised, env: env.clone(), sides: [a.clone(), b.clone()] }));
             Ok(())
         }
         None => {
-            match assertion(ctx, fact, env, st, stream)? {
+            let e = if env_nonneg_b(st, env) { small_prod(fact) } else { fact.clone() };
+            match assertion(true, promised, ctx, &e, env, st, stream)? {
                 Assertion::Rows(rows) => st.facts.extend_rows(rows),
                 Assertion::Equation(x, y) => st.eqs.insert(0, (x, y)),
             }
@@ -3727,8 +3840,8 @@ fn mut_eq(
         touched.push(p.clone());
     }
     for p in touched {
-        let v1 = read_byte(ctx, st, mv1, &p, stream)?;
-        let v2 = read_byte(ctx, st, mv2, &p, stream)?;
+        let v1 = read_byte(ctx, st, mv1, &p, false, stream)?;
+        let v2 = read_byte(ctx, st, mv2, &p, false, stream)?;
         entail(&st.facts, &r_sub(&v1, &v2), stream)?;
         entail(&st.facts, &r_sub(&v2, &v1), stream)?;
     }

@@ -715,6 +715,11 @@ def checkOutsVsReads (facts : List Row) (reads : List (Int × Row)) : List (Int 
     checkOutVsReads facts oo on reads
     checkOutsVsReads facts reads rest
 
+def askBound : SExpr → Option (String × Nat)
+  | .bin "<" (.name x) (.num n) => if 0 ≤ n then some (x, n.toNat) else none
+  | .bin "<=" (.name x) (.num n) => if 0 ≤ n then some (x, n.toNat + 1) else none
+  | _ => none
+
 def checkBoundsFor (facts : List Row) (x : String) (rv : Row) : List (String × Nat) → EV Unit
   | [] => pure ()
   | (bx, bd) :: rest => do
@@ -820,7 +825,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
     | some rv => do
       entail s.facts rv
       entail s.facts (rowSub (rowConst (M64 - 1 : Int)) rv)
-      checkBoundsFor s.facts x rv c.bounds
+      checkBoundsFor s.facts x rv (c.asks.filterMap askBound)
       let rx := rowToSExpr rv
       checkCallArgs s c more regs ((x, rx) :: sub) outs reads allB
     | none => evErr s!"exec-verify: callee number arg `{x}` register unknown"
@@ -861,9 +866,10 @@ def checkCallAligns (s : ESym) (c : Contract) : Bool :=
       | none => false
 
 def callClausesOk (c : Contract) : Bool :=
-  c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty &&
   c.stackBits.isNone && c.inouts.isEmpty && allDistinctStr (c.args.map Prod.fst) &&
-  (c.bounds.all fun (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false) &&
+  (c.asks.all fun e => match askBound e with
+    | some (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false
+    | none => false) &&
   (match c.result with | none => true | some rn => !c.args.any (fun (x, _) => x == rn))
 
 def stepCall (defs : List Def) (features : List (String × List String)) (spec : ExecSpec) (s : ESym) (i : Instr)

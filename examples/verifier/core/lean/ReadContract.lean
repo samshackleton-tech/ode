@@ -112,7 +112,7 @@ theorem atom_lower (D : Plainly ds ks) {a : Atom} (h : ∀ k ∈ a.uses, k ∈ k
     have hca : ∀ x, Ode.AccordRead.adaptArr want t x = .ok x := fun x => by cases want <;> simp [Ode.AccordRead.adaptArr, na]
     have none' : Ode.AccordRead.lowerArgs ds sc [] [] = .ok [] := by unfold Ode.AccordRead.lowerArgs; rfl
     unfold lower
-    simp [Atom.expr, Atom.term, ne, look, hca, none', bind, Except.bind, pure, Except.pure]; rfl
+    simp [Atom.expr, Atom.term, ne, look, hca, none', bind, Except.bind]; rfl
 
 theorem bin_lower {p : Bool} {a b : OExpr} {x y : SExpr} (ha : Lowers ds sc a x) (hb : Lowers ds sc b y) : Lowers ds sc (.bin (sign p) a b) (.bin (sign p) x y) := by
   intro want
@@ -139,7 +139,7 @@ theorem def_lower (D : Plainly ds ks) {d : DefS} (h : ∀ k ∈ d.sum.uses, k �
   have na : (OType.prim (if d.nat then "nat" else "u64")).value.isArr = false := by cases d.nat <;> rfl
   have e := sum_lower (sc := []) D h none
   unfold lowerSpecFn DefS.parsed
-  simp only [List.zip_nil_left, List.map_nil, na, Bool.false_eq_true, ite_false, e, bind, Except.bind, pure, Except.pure]; rfl
+  simp only [List.map_nil, na, Bool.false_eq_true, ite_false, e, bind, Except.bind]; rfl
 
 /-! ## What a sum is worth -/
 
@@ -201,7 +201,7 @@ end
 /-! ## The contract -/
 
 open Ode (ResultRange Kind M64)
-open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly nameResult tests within Places placeIn named namedAll)
+open Ode.FnRead (Param OContract contractOf bitsOf resultBits conj promise stackOf entryOnly nameResult tests within Places placeIn named namedAll)
 open Ode.AccordRead (nodes)
 
 def asParam (q : ParamS) : Param := { name := q.name, ty := .prim "u64", vartime := q.vartime, range := q.range }
@@ -240,40 +240,48 @@ theorem loop {α σ : Type} {l : List α} {f : α → σ → Except String (ForI
 theorem idle {α σ : Type} {l : List α} {f : α → σ → Except String (ForInStep σ)} (h : ∀ a ∈ l, ∀ s, f a s = .ok (.yield s)) (s : σ) : forIn l s f = .ok s := by
   rw [loop (g := fun s _ => s) h]; congr 1; induction l with | nil => rfl | cons a l ih => exact ih fun b hb => h b (List.mem_cons_of_mem _ hb)
 
-theorem require_lo {k : Contract} {nums : List String} {x : String} {n : Nat} (h : x ∈ nums) (hn : n < 2 ^ 64) : require k nums (.bin ">=" (.name x) (.num n)) = .ok { k with atLeast := k.atLeast ++ [(x, n)] } := by
-  have : (n : Int) < (Ode.M64 : Int) := by unfold Ode.M64; omega
-  simp [require, h, this, pure, Except.pure]
-theorem require_hi {k : Contract} {nums : List String} {x : String} {n : Nat} (h : x ∈ nums) (hn : n < 2 ^ 64) : require k nums (.bin "<" (.name x) (.num n)) = .ok { k with bounds := k.bounds ++ [(x, n)] } := by
-  have : (n : Int) < (Ode.M64 : Int) := by unfold Ode.M64; omega
-  simp [require, h, this, pure, Except.pure]
-
 /-- What a range adds to the contract. -/
 def bound (s : Contract) (p : Param) : Contract := match p.range with
-  | some (lo, hi) => { s with atLeast := if lo > 0 then s.atLeast ++ [(p.name, lo)] else s.atLeast, bounds := if hi < 2 ^ 64 then s.bounds ++ [(p.name, hi)] else s.bounds }
+  | some (lo, hi) =>
+    let x := SExpr.name p.name
+    let s := if lo > 0 then { s with asks := s.asks ++ [.bin ">=" x (.num lo)] } else s
+    if hi < 2 ^ 64 then { s with asks := s.asks ++ [.bin "<" x (.num hi)] } else s
   | none => s
-def lows (qs : List ParamS) : List (String × Nat) := qs.flatMap fun q => match q.range with | some (lo, _) => if lo > 0 then [(q.name, lo)] else [] | none => []
-def highs (qs : List ParamS) : List (String × Nat) := qs.flatMap fun q => match q.range with | some (_, hi) => [(q.name, hi)] | none => []
+def asksOf (qs : List ParamS) : List SExpr := qs.flatMap fun q => match q.range with
+  | some (lo, hi) => (if lo > 0 then [.bin ">=" (.name q.name) (.num lo)] else []) ++ [.bin "<" (.name q.name) (.num hi)]
+  | none => []
+theorem asksOf_closed (qs : List ParamS) : (asksOf qs).all (Ode.closedSExpr []) = true := by
+  unfold asksOf; rw [List.all_eq_true]
+  intro e he; obtain ⟨⟨⟨vt, rg⟩, nm⟩, _, he⟩ := List.mem_flatMap.mp he
+  cases rg with
+  | none => cases he
+  | some lh =>
+    obtain ⟨lo, hi⟩ := lh
+    by_cases h0 : lo > 0
+    · simp only [h0, ↓reduceIte, List.singleton_append, List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl <;> rfl
+    · simp only [h0, ↓reduceIte, List.nil_append, List.mem_singleton] at he
+      subst he; rfl
 theorem bounds_are {qs : List ParamS} (small : ∀ q ∈ qs, ∀ lo hi, q.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) (k : Contract) :
-    (qs.map asParam).foldl bound k = { k with atLeast := k.atLeast ++ lows qs, bounds := k.bounds ++ highs qs } := by
+    (qs.map asParam).foldl bound k = { k with asks := k.asks ++ asksOf qs } := by
   induction qs generalizing k with
-  | nil => simp [lows, highs]
+  | nil => simp [asksOf]
   | cons q qs ih =>
     rw [List.map_cons, List.foldl_cons, ih fun q hq => small q (List.mem_cons_of_mem _ hq)]
     have small := small q List.mem_cons_self
     obtain ⟨⟨vt, rg⟩, nm⟩ := q
     cases rg with
-    | none => simp [bound, asParam, lows, highs]
+    | none => simp [bound, asParam, asksOf]
     | some lh =>
       obtain ⟨lo, hi⟩ := lh
       have s1 := small lo hi rfl
-      by_cases h0 : lo > 0 <;> simp [bound, asParam, lows, highs, h0, show hi < 2 ^ 64 by omega]
-theorem entry_is {qs : List ParamS} {a b c d f g h} (p : Bool) (e : OExpr) : entryOnly ⟨qs.map asParam, a, b, c, d, f, g, h⟩ p e = true := by
+      by_cases h0 : lo > 0 <;> simp [bound, asParam, asksOf, h0, show hi < 2 ^ 64 by omega, List.append_assoc]
+theorem entry_is {qs : List ParamS} {a b c d f g h} (e : OExpr) : entryOnly ⟨qs.map asParam, a, b, c, d, f, g, h⟩ true e = true := by
   unfold entryOnly; simp [asParam]
 theorem none_all {α β : Type} (l : List α) : l.filterMap (fun _ => (none : Option β)) = [] := by simp
 theorem stack_num (number : OExpr → Except String SExpr) (nums : List String) {N : Nat} (few : N < 2 ^ 63) :
     stackOf number nums (.num N) = .ok (N, none) := by
   unfold stackOf; simp [constOf, Option.filter, show N < 9223372036854775808 from few]; rfl
-theorem no_field (a b : OExpr) (ps : List Param) : fieldBound ps (.bin "==" a b) = .ok none := by unfold fieldBound; rfl
 theorem any_no {α : Type} (l : List α) : l.any (fun _ => false) = false := by simp
 
 theorem placeIn_none (e : OExpr) : placeIn [] e = none := by unfold placeIn; split <;> simp
@@ -293,7 +301,7 @@ theorem named_none : ∀ (e : OExpr) (k : Places), named [] e k = .ok (e, k)
     unfold named; rw [placeIn_none]
     by_cases h : f = "old"
     · subst h; rfl
-    · simp [h, namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+    · simp [namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
 
 theorem namedAll_none : ∀ (es : List OExpr) (k : Places), namedAll [] es k = .ok (es, k)
   | [], _ => by unfold namedAll; rfl
@@ -310,7 +318,7 @@ def rangeOf : Option (Nat × Nat) → ResultRange
 
 /-- What `contractOf` makes of a contract without definitions of its own. -/
 def contractMade (arm : Bool) (qs : List ParamS) (r : ParamS) (N : Nat) (x : SExpr) : Contract :=
-  { args := qs.map fun q => (q.name, .number), returns := some x, retRange := rangeOf r.range, stack := N, bounds := highs qs, atLeast := lows qs,
+  { args := qs.map fun q => (q.name, .number), returns := some x, retRange := rangeOf r.range, stack := N, asks := asksOf qs,
     hidden := (qs.filter fun q => !q.vartime).map (·.name), arm64 := arm }
 
 theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : ParamS) (v : OExpr) (N : Nat)
@@ -321,7 +329,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
    (small' : ∀ lo hi, r.range = some (lo, hi) → hi ≤ 4294967296) (x : SExpr) (noIf : tests x = false)
    (hv : ∀ sc : Scope, (∀ q ∈ qs, sc.lookup q.name = some (.int 64)) → lower (defTypes fns) sc none v = .ok x)
    (clean : r.vartime = true → (contractMade arm qs r N x).traceClean x = true)
-   (few : N < 2 ^ 63) (hN : ∀ sc, lower (defTypes fns) sc none (.num N) = .ok (.num N))
+   (few : N < 2 ^ 63) (_hN : ∀ sc, lower (defTypes fns) sc none (.num N) = .ok (.num N))
    (defs : List Def) (hd : fns.mapM (lowerSpecFn (defTypes fns)) = .ok defs) :
    contractOf arm fns { params := qs.map asParam, ret := some (asParam r), ensures := [.bin "==" (.ident "result") v], stack := some (.num N) } =
      .ok (defs, contractMade arm qs r N x) := by
@@ -343,12 +351,11 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
   rw [loop (l := qs.map asParam) (g := fun s _ => s)]
   rotate_left
   · intro p h s; obtain ⟨q, -, rfl⟩ := List.mem_map.mp h; rw [ok]; rfl
-  simp only [List.flatMap_cons, List.flatMap_nil, e1, List.append_nil, List.mapM_cons, List.mapM_nil, promise, List.any_nil, List.nil_append, List.filterMap_nil, List.any_map, List.flatMap_map, Function.comp_def, mode, args, flat, preds,
-    bind, Except.bind, pure, Except.pure, List.filterMap_cons, id, Bool.and_false, Bool.or_false, Bool.false_eq_true, ite_false, not_true, List.forIn_nil, List.filterMap_map, List.filterMap_nil, map_some, a1, List.map_map, nd, hfit]
+  simp only [List.flatMap_cons, List.flatMap_nil, e1, List.append_nil, List.mapM_cons, List.mapM_nil, promise, List.any_nil, List.filterMap_nil, List.any_map, List.flatMap_map, Function.comp_def, args, preds,
+    bind, Except.bind, pure, Except.pure, List.filterMap_cons, id, Bool.false_eq_true, ite_false, not_true, List.forIn_nil, List.filterMap_map, List.filterMap_nil, map_some, a1, List.map_map, nd, hfit]
   rw [loop (l := qs.map asParam) (g := bound)]
   rotate_left
   · intro p h s; obtain ⟨q, hq, rfl⟩ := List.mem_map.mp h
-    have mem : q.name ∈ qs.map (·.name) := List.mem_map.mpr ⟨q, hq, rfl⟩
     have small := small q hq
     obtain ⟨⟨vt, rg⟩, nm⟩ := q
     cases rg with
@@ -356,7 +363,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
     | some lh =>
       obtain ⟨lo, hi⟩ := lh
       have s1 := small lo hi rfl
-      by_cases h0 : lo > 0 <;> by_cases h1 : hi < 2 ^ 64 <;> simp [bound, asParam, Param.isArray, h0, h1, require_lo (n := lo) mem (by omega), require_hi (n := hi) mem (by omega)] <;> rfl
+      by_cases h0 : lo > 0 <;> by_cases h1 : hi < 2 ^ 64 <;> simp [bound, asParam, Param.isArray, h0, h1, List.forIn_nil] <;> rfl
   simp only [bounds_are small]
   rw [idle]
   rotate_left
@@ -365,7 +372,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
     obtain ⟨q, -, e⟩ := List.mem_map.mp hx
     rw [idle]
     intro p hp s; rw [← e, flat]; rfl
-  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, any_no, Bool.false_and, none_all, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, no_field, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, ite_true, run_named]
+  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, run_named]
   rw [no_name _ _ (fun e => by cases e <;> rfl)]
   simp only [Bool.not_false, Bool.and_self, ite_true]
   rw [hv]
@@ -375,7 +382,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
       rw [show f = fun a => [(a.name, Ty.int 64)] from funext h, flat_one]; exact look_all hq
     refine this _ ?_
     intro a; obtain ⟨⟨vt, rg⟩, nm⟩ := a; rfl
-  simp only [ok, bind, Except.bind, pure, Except.pure, Bool.not_true, Bool.false_eq_true, ite_false, List.isEmpty_nil, Option.isNone_some, Bool.false_and, List.map_map, List.filter_map, Function.comp_def, name, mode, List.filter_nil, List.map_nil, List.nil_append]
+  simp only [bind, Except.bind, pure, Except.pure, Bool.not_true, Bool.false_eq_true, ite_false, List.isEmpty_nil, Option.isNone_some, Bool.false_and, List.map_map, List.filter_map, Function.comp_def, name, mode, List.filter_nil, List.map_nil, List.nil_append]
   have hh : qs.filter (fun x => !((qs.filter fun x => (asParam x).vartime && "" != "out").map (·.name) ++ (qs.filter fun x => !qs.any fun y => y.name == x.name).map (·.name)).contains x.name) = qs.filter fun q => !q.vartime := by
     refine List.filter_congr fun q hq => ?_
     have none' : (qs.filter fun x => !qs.any fun y => y.name == x.name) = [] := by
@@ -389,10 +396,10 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
       rw [← same_name nd h1 hq e]; simpa [asParam] using h2
     · intro h; exact ⟨q, List.mem_filter.mpr ⟨hq, by simpa [asParam] using h⟩, rfl⟩
   rw [hh]
-  have unnamed : ∀ vt k, nameResult vt k x = ([], k) := fun _ _ => by unfold nameResult; rw [noIf]; rfl
+  have noName : ∀ vt k, nameResult vt k x = ([], k) := fun _ _ => by unfold nameResult; rw [noIf]; rfl
   obtain ⟨⟨vt, rg⟩, nm⟩ := r
   cases rg with
-  | none => simp [asParam, resultBits, bitsOf, rangeOf, unnamed, contractMade]; exact clean
-  | some lh => obtain ⟨lo, hi⟩ := lh; have := small' lo hi rfl; simp [asParam, resultBits, bitsOf, rangeOf, unnamed, contractMade, show hi < 18446744073709551616 by omega]; exact clean
+  | none => simp [asParam, resultBits, bitsOf, rangeOf, noName, contractMade, asksOf_closed]; exact clean
+  | some lh => obtain ⟨lo, hi⟩ := lh; have := small' lo hi rfl; simp [asParam, resultBits, bitsOf, rangeOf, noName, contractMade, asksOf_closed, show hi < 18446744073709551616 by omega]; exact clean
 
 end OdeVerify

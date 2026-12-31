@@ -8,7 +8,7 @@ use num_traits::{Signed, ToPrimitive};
 use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::lists::Each;
 use crate::memory::{number, Area, Piece, Says};
-use crate::parser::{ArgKind, DefDecl, FnDecl, ProofSection, SExpr};
+use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab, WordSum};
 
@@ -128,6 +128,7 @@ pub enum Made {
 /// What is known to be one of two. A name in it stands for what it stood for where this became known: neither a later store nor a loop changes that.
 #[derive(Debug)]
 pub struct Choice {
+    pub promised: bool,
     pub env: HashMap<String, SpecVal>,
     pub sides: [SExpr; 2],
 }
@@ -317,20 +318,9 @@ impl<'a> FnCtx<'a> {
         given
             .map(|(w, (name, _, n))| {
                 let value = Says::Value(SpecVal::InRun(w), zero.clone());
-                let mut p = Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name));
-                let bounds = self.fn_decl.reg_bounds.iter().filter(|(x, o, size, _)| x == name && o + size <= *n);
-                p.bounds = bounds.map(|(_, o, size, bound)| (Int::from(*o), *size, bound.clone())).collect();
-                p
+                Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name))
             })
             .collect()
-    }
-}
-
-/// How long an argument is that is an array of a fixed length, known by its bytes, and holds something at entry. (`Contract.filled`)
-pub fn filled(kind: &ArgKind) -> Option<usize> {
-    match kind {
-        ArgKind::BytesConst(n) | ArgKind::Inout(n) => Some(*n),
-        _ => None,
     }
 }
 
@@ -424,7 +414,7 @@ pub fn fn_trace_clean(c: &FnDecl, e: &SExpr) -> bool {
     )
 }
 
-fn sexpr_names_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
+pub fn sexpr_names_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
     sexpr_all_clean(e, &[], false, &|_, _| false, name_ok)
 }
 

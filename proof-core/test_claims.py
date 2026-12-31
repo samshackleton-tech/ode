@@ -52,7 +52,64 @@ class Function:
     """What a statement says of a function: its code, its arguments, and what it requires."""
     def __init__(self, name):
         self.name, self.arm, self.code, self.args, self.lines = name, False, {}, [], []
-        self.range, self.hidden, self.stack = {}, set(), 0
+        self.range, self.linpre, self.rbelow, self.hidden, self.stack = {}, [], [], set(), 0
+
+    def _add_lin(self, row):
+        c = row.get("", 0)
+        vs = [(x, k) for x, k in row.items() if x != "" and k != 0]
+        if len(vs) == 1:
+            x, k = vs[0]
+            lo, hi = self.range.get(x, (0, 1 << 64))
+            self.range[x] = (max(lo, -(c // k)), hi) if k > 0 else (lo, min(hi, c // -k + 1))
+        self.linpre.append([str(c), *[t for x, k in vs for t in (x, str(k))]])
+
+    def _add_ask(self, e):
+        def lin(t):
+            if t[:1] == ["num"] and len(t) == 2: return {"": int(t[1], 0)}
+            if t[:1] == ["name"] and len(t) == 2: return {t[1]: 1}
+            if t[:1] == ["call"] and t[1:2] == ["len"] and len(t) == 3 and t[2][:1] == ["name"]:
+                nm = t[2][1]
+                for a_nm, kind, ln_tok in self.args:
+                    if a_nm == nm and kind == "bytes":
+                        return {"": int(ln_tok, 0)} if ln_tok.isdigit() else {ln_tok: 1}
+            if t[:1] == ["bin"] and len(t) == 4:
+                op = t[1]
+                if op in ("+", "-"):
+                    la, lb = lin(t[2]), lin(t[3])
+                    if la is None or lb is None: return None
+                    if op == "-":
+                        self._add_lin({k: la.get(k, 0) - lb.get(k, 0) for k in la.keys() | lb.keys()})
+                    sgn = 1 if op == "+" else -1
+                    return {k: la.get(k, 0) + sgn * lb.get(k, 0) for k in la.keys() | lb.keys()}
+                if op == "*":
+                    if t[2][:1] == ["num"] and (lb := lin(t[3])) is not None:
+                        m = int(t[2][1], 0)
+                        return {k: m * v for k, v in lb.items()}
+                    if t[3][:1] == ["num"] and (la := lin(t[2])) is not None:
+                        m = int(t[3][1], 0)
+                        return {k: m * v for k, v in la.items()}
+            return None
+
+        if e[:1] != ["bin"] or len(e) != 4: return
+        _, op, lhs, rhs = e
+        if op == "&&":
+            self._add_ask(lhs); self._add_ask(rhs); return
+        if op in ("<", "<=") and rhs[:1] == ["num"]:
+            most = int(rhs[1], 0) + (op == "<=")
+            if lhs[:1] == ["index"] and len(lhs) == 3 and lhs[1][:1] == ["name"] and lhs[2][:1] == ["num"]:
+                self.rbelow.append((lhs[1][1], str(lhs[2][1]), "1", str(most))); return
+            if lhs[:1] == ["call"] and len(lhs) == 4 and lhs[1] in (".u16", ".u32", ".u64") and lhs[2][:1] == ["name"] and lhs[3][:1] == ["num"]:
+                sz = {".u16": "2", ".u32": "4", ".u64": "8"}[lhs[1]]
+                self.rbelow.append((lhs[2][1], str(lhs[3][1]), sz, str(most))); return
+        la, lb = lin(lhs), lin(rhs)
+        if la is None or lb is None: return
+        diff = {k: la.get(k, 0) - lb.get(k, 0) for k in la.keys() | lb.keys()}
+        neg = {k: -v for k, v in diff.items()}
+        if op == ">=": self._add_lin(diff)
+        elif op == ">": self._add_lin({**diff, "": diff.get("", 0) - 1})
+        elif op == "<=": self._add_lin(neg)
+        elif op == "<": self._add_lin({**neg, "": neg.get("", 0) - 1})
+        elif op == "==": self._add_lin(diff); self._add_lin(neg)
 
     def say(self, line):
         head, *rest = line.split()
@@ -61,18 +118,16 @@ class Function:
             at, after, *text = line.split(" ")[1:]
             self.code[int(at, 0)] = int(after, 0), " ".join(text[text[0].startswith("needs="):])
         elif head == "arg": self.args.append((rest[0], rest[1], rest[2] if rest[2:] else None))
-        elif head in ("below", "atleast"):
-            lo, hi = self.range.get(rest[0], (0, 1 << 64))
-            self.range[rest[0]] = (max(lo, int(rest[1], 0)), hi) if head == "atleast" else (lo, min(hi, int(rest[1], 0)))
-        elif head == "linpre" and len(rest) == 3 and int(rest[2], 0):                   # c + k * x >= 0
-            c, x, k = int(rest[0], 0), rest[1], int(rest[2], 0)
-            lo, hi = self.range.get(x, (0, 1 << 64))
-            self.range[x] = (max(lo, -(c // k)), hi) if k > 0 else (lo, min(hi, c // -k + 1))
+        elif head == "ask":
+            for form in statement.parse_forms(line.split(" ", 1)[1]):
+                self._add_ask(form)
         elif head == "hidden": self.hidden.add(rest[0])
         elif head == "stack": self.stack = int(rest[0], 0)
         self.lines.append([head, *rest])
 
     def of(self, head):
+        if head == "linpre": return self.linpre
+        if head == "rbelow": return self.rbelow
         return [rest for h, *rest in self.lines if h == head]
 
 

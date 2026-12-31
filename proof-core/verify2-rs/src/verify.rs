@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_signed, r_sub, r_tighten, r_var, FactList, Int, Row, M64_U64, W32_U64,
@@ -16,7 +16,7 @@ use crate::calls::{
     do_sym_call, row_const_diff, validate_calling_conv, with_result,
 };
 use crate::expr::{
-    by_cases, check_fact, check_facts, entail, eval_sexpr, expand_eq, find_out_run, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    by_cases, check_fact, check_facts, entail, eval_sexpr, expand_eq, find_out_run, is_word32_row, refute_dead, suppose, sym_reveal_reg, w_env,
     weval, with_row, KNOWN,
 };
 use crate::memory::{settle, store_number, store_words, Area};
@@ -27,7 +27,7 @@ use crate::parser::{
     ProofStream, SExpr, Statement,
 };
 use crate::state::{
-    filled, FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
+    FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
     eval_table_expr, eval_vec128, eval_vec512, is_aligned, note_word, reg_name_from_bind, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
@@ -962,27 +962,15 @@ fn verify_fn_pass(
     if !ctx.inout_clauses_ok() {
         return Err("what a contract says of an array that is changed in place is not said of parts of it by numbers".to_string());
     }
-    // each `rbelow` is of an array of a fixed length that holds something at entry, and within it (Lean's `Contract.regBoundsOk`)
-    if !fn_decl.reg_bounds.iter().all(|(x, off, sz, _)| fn_decl.args.iter().any(|a| a.name == *x && filled(&a.kind).is_some_and(|n| off + sz <= n))) {
-        return Err("rbelow names no array of a fixed length that holds something at entry, or lies beyond it".to_string());
+    if !fn_decl.asks_ok(defs) {
+        return Err("`ask` uses definitions other than this statement's".to_string());
     }
     state.mem = ctx.entry_mem();
 
-    for (aname, bound) in &fn_decl.below {
-        if let Some(v) = ctx.entry_arg(aname) {
-            state.facts.push(r_sub(&r_const(bound - Int::one()), v));
-        }
-    }
-    for (aname, bound) in &fn_decl.atleast {
-        if let Some(v) = ctx.entry_arg(aname) {
-            state.facts.push(r_sub(v, &r_const(bound.clone())));
-        }
-    }
-    for (k, terms) in &fn_decl.linpre {
-        state.facts.push(linpre_row(k, terms, |nm| ctx.entry_arg(nm))?);
-    }
-
     let mut stream = ProofStream::new(&proof.items);
+    for ask in &fn_decl.asks {
+        suppose(true, &ctx, ask, &ctx.env, &mut state, &mut stream)?;
+    }
     let base_st = state.clone();
     let empty_jstack = HashSet::new();
     let mut jdone = HashMap::new();
@@ -1456,12 +1444,14 @@ i 8 12 .ret
     }
 
     #[test]
-    fn refuses_malformed_places_and_rbelow_clauses() {
-        // 1. A place or a bound at u64::MAX is refused, and no sum of it goes over.
+    fn refuses_malformed_places_and_ask_clauses() {
+        // 1. A place or an `at` clause at u64::MAX is refused, and no sum of it goes over.
         let overflow_out = "fn f\nmachine x86-64\narg out out 8\nplace x out 18446744073709551615 1\nstack 0\ni 0 1 .ret\n";
         assert!(parse_statement_str(overflow_out).is_err());
-        let overflow_reg = "fn f\nmachine x86-64\narg p bytes_const 8\nrbelow p 18446744073709551615 1 2\nstack 0\ni 0 1 .ret\n";
-        assert!(parse_statement_str(overflow_reg).is_err());
+        let overflow_at = "for f\nplace 0\nat x out 18446744073709551615 1\n";
+        assert!(parse_proof_str(overflow_at).is_err());
+        let ask_on_out = "fn f\nmachine x86-64\narg out out 8\nask (bin < (index (name out) (num 0)) (num 2))\nstack 0\ni 0 1 .ret\n";
+        assert!(parse_statement_str(ask_on_out).is_err());
 
         // 2. A place in no array that is written, past its end, of no width, or with the name of a parameter, is refused.
         for extra in ["left x otu 0 1", "left x out 8 1", "left x out 5 4", "left x out 0 3", "left x out 0 0", "left out out 0 1"] {
@@ -1480,7 +1470,7 @@ i 8 12 .ret
              i 0 4 .add 64 (.reg .rdi) (.imm 5)\n\
              i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n\
              i 7 8 .ret\n\
-             arg a0 number\nbelow a0 1000\nstack 0\n\
+             arg a0 number\nask (bin < (name a0) (num 1000))\nstack 0\n\
              returns (bin + (let a0 (num 5) (name a0)) (name a0))\n",
         )
         .expect("ok_stmt");
@@ -1491,7 +1481,7 @@ i 8 12 .ret
             "fn f\n\
              i 0 5 .mov 32 (.reg .rax) (.imm 0)\n\
              i 5 6 .ret\n\
-             arg a0 number\nbelow a0 20\nstack 0\n\
+             arg a0 number\nask (bin < (name a0) (num 20))\nstack 0\n\
              returns (let bad (bin - (name a0) (num 10)) (num 0))\n",
         )
         .expect("bad_sub");
@@ -1502,7 +1492,7 @@ i 8 12 .ret
             "fn f\n\
              i 0 5 .mov 32 (.reg .rax) (.imm 0)\n\
              i 5 6 .ret\n\
-             arg a0 number\nbelow a0 20\nstack 0\n\
+             arg a0 number\nask (bin < (name a0) (num 20))\nstack 0\n\
              returns (let ok (bin == (num 0) (num 0)) (num 0))\n",
         )
         .expect("bad_bool");

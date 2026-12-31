@@ -95,8 +95,7 @@ def _contract_line(line, defs, params):
     tag = fields[0]
     if tag == 'arg':
         slots = (1, 3)  # name and optional slice length
-    elif tag in ('below', 'rbelow', 'atleast', 'align',
-                 'ensures', 'fndecreases'):
+    elif tag in ('align', 'ensures', 'fndecreases'):
         slots = (1,)
     elif tag in ('disjoint', 'left'):
         slots = (1, 2)
@@ -104,8 +103,6 @@ def _contract_line(line, defs, params):
         slots = (2,)
     elif tag in ('hidden', 'resultdep'):
         slots = range(1, len(fields))
-    elif tag == 'linpre':
-        slots = range(2, len(fields), 2)
     else:
         slots = ()
     for i in slots:
@@ -188,12 +185,12 @@ def build_fn_key(inputs, symbol, places_text, table_path):
 def annotations(lines):
     """The claims a producer must retain. Choices about which registers,
     frame slots and marks to carry forward belong to the derivation."""
-    fields = ("place ", "join ", "check ", "name ", "slot ", "fact ", "decreases ", "wrote ", "mut ")
+    fields = ("place ", "join ", "check ", "name ", "slot ", "at ", "fact ", "decreases ", "array ", "wrote ", "mut ")
     out = []
     for line in lines:
         s = line.lstrip(' ')
         if s.startswith(fields):
-            if s.startswith("mut ") and line.endswith(" quiet"):
+            if s.startswith(("mut ", "array ", "at ")) and line.endswith(" quiet"):
                 line = line[:-len(" quiet")]
             out.append(line)
     return out

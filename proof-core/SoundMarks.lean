@@ -231,7 +231,7 @@ theorem quietAt_marks {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node
     (h : MemOk ctx s0 ρ T ps mem) (Mm : MemMarksOk ctx s0 ρ ps m) {a : Area} {lo hi : Row} (hq : quietAt facts a lo hi ps = true) (x : Int) (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) :
     a.inside ctx s0 x ∧ m (a.addr ctx s0 x) = false := by
   obtain ⟨q, hn, quiet⟩ := quietAt_sound hq hf x h1 h2
-  exact ⟨(newest_mem hn).2.1 ▸ (h.so a x q hn).inside (Or.inr (Or.inr quiet)), Mm a x q hn quiet⟩
+  exact ⟨(newest_mem hn).2.1 ▸ (h.so a x q hn).inside (Or.inr quiet), Mm a x q hn quiet⟩
 
 theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int}
     {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem)
@@ -867,7 +867,7 @@ theorem return_quiet {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 
 /-! ## A place -/
 
-theorem arriveCommon_q {ctx : Ctx} {kind vecMsg : String} {pl : Place} {first s : Sym} {items : Items} {r : Sym × Items}
+theorem arriveCommon_q {ctx : Ctx} {kind vecMsg : String} {pl : Place} {first s : Sym} {items : Items} {r : (List (String × SVal) × Sym) × Items}
     (h : arriveCommon ctx kind vecMsg pl first s items = .ok r) :
     first.q.regq.all s.q.regq.contains = true := by
   unfold arriveCommon at h

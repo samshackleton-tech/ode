@@ -284,7 +284,7 @@ theorem clean_is {t : List Nat} (T : Plain t) {r : Nat} (h : r ∈ (asContract a
 theorem same_begin (T : Plain E.cal) (hm : E.mach = machine arm) {s0' s' sc sc' : State} {m' : M} {N next : Nat} (R : Rep arm p.base at' s0 N pc m s) (R' : Rep arm p.base at' s0' N pc m' s')
     (I : Entered arm next q s sc) (I' : Entered arm next q s' sc') (g : shown E.mach E.cal m = shown E.mach E.cal m') (sp : s.reg 4 = s'.reg 4) (tr : s.trace = s'.trace) :
     (asContract arm E.cal e').traceAgree defs' sc sc' := by
-  obtain ⟨n1, n2, n3, -⟩ := no_runs (arm := arm) (e := e') T
+  obtain ⟨n1, n2, n3⟩ := no_runs (arm := arm) (e := e') T
   have i4 : sc.reg 4 = sc'.reg 4 := by rw [I.sp, I'.sp, sp]
   refine ⟨I.rip.trans I'.rip.symm, by rw [I.trace, I'.trace, tr, R.rip, R'.rip, sp], i4, ?_, fun r h => ?_, (fun r l h => by rw [n1] at h; cases h),
     (fun x r n h => by rw [n3] at h; cases h), (fun _ h => by cases h)⟩

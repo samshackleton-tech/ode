@@ -127,7 +127,7 @@ class Reader:
     """The definitions and the contract of one text. `rows`, wherever it is passed on, is what is known there."""
 
     def __init__(self, consts, defs):
-        self.consts, self.defs, self.here, self.count, self.reads, self.changed = {}, defs, None, 0, {}, ()
+        self.consts, self._const_ast, self.defs, self.here, self.count, self.reads, self.dyn_reads, self.changed = {}, consts, defs, None, 0, {}, {}, ()
         self.calls = {f: {x.callee.name for e in (d.body, d.decreases) if e is not None for x in inside(e) if isinstance(x, P.CallExpr) and isinstance(x.callee, P.IdentExpr)} & defs.keys() for f, d in defs.items()}
         for name, c in consts.items(): self.consts[name] = self.fits(self.value(c.expr, {}, []), c.ty, [], f"`{name}`")
 
@@ -167,6 +167,7 @@ class Reader:
     def read(self, name, array, first, i, width, between, rows):
         """An element of an array, or a view of its bytes. Where it is always the same, `contract` has to know which bytes: from the byte `first` on."""
         if isinstance(width, int) and not i.keys() - {""}: self.reads[name] = array, first, width // 8
+        elif isinstance(width, int): self.dyn_reads[name] = array, i, (1 if "." in name else width // 8), width // 8
         return self.named(name, between, rows)
 
     def fresh(self, what):
@@ -418,25 +419,202 @@ class Reader:
             return
         self.fits(self.value(e, env, rows), ty, rows, "the result")
 
+    def _dnf(self, e, neg=False):
+        if isinstance(e, P.Block) and not e.stmts: e = e.tail_expr
+        if isinstance(e, P.UnaryExpr) and e.op == "!": return self._dnf(e.expr, not neg)
+        if isinstance(e, P.BoolLit): return [[]] if e.value != neg else []
+        if isinstance(e, P.BinExpr) and e.op in ("&&", "||"):
+            if (e.op == "&&") != neg:
+                return [p + q for p in self._dnf(e.lhs, neg) for q in self._dnf(e.rhs, neg)][:32]
+            return (self._dnf(e.lhs, neg) + self._dnf(e.rhs, neg))[:32]
+        if isinstance(e, P.IfExpr):
+            th = self._dnf(e.then_blk, neg)
+            el = self._dnf(e.else_blk, neg) if e.else_blk is not None else ([] if not neg else [[]])
+            return ([p + q for p in self._dnf(e.cond, False) for q in th] + [p + q for p in self._dnf(e.cond, True) for q in el])[:32]
+        if isinstance(e, P.BinExpr) and e.op in COMPARE[:6]:
+            flip = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+            return [[P.BinExpr(flip[e.op] if neg else e.op, e.lhs, e.rhs, e.line)]]
+        return [[P.BinExpr("==", e, P.BoolLit(not neg, e.line), e.line)]]
+
+    def _eval_concrete(self, e, cenv, budget):
+        if budget[0] <= 0: raise LookupError
+        budget[0] -= 1
+        if isinstance(e, P.Block):
+            sub = dict(cenv)
+            for s in e.stmts:
+                if not isinstance(s, P.LetStmt): return self._eval_concrete(s.expr, sub, budget)
+                sub[s.name] = self._eval_concrete(s.expr, sub, budget)
+            return self._eval_concrete(e.tail_expr, sub, budget)
+        if isinstance(e, P.IntLit): return e.value
+        if isinstance(e, P.BoolLit): return e.value
+        if isinstance(e, P.IdentExpr):
+            if e.name in cenv: return cenv[e.name]
+            return self._eval_concrete(self._const_ast[e.name].expr, {}, budget)
+        if isinstance(e, P.RefExpr): return self._eval_concrete(e.expr, cenv, budget)
+        if isinstance(e, P.UnaryExpr):
+            v = self._eval_concrete(e.expr, cenv, budget)
+            if e.op == "!": return not v
+            if e.op == "~":
+                _, t, _ = self.value(e.expr, self._cur_env, [])
+                return ((1 << bits(t)) - 1) - v
+            raise LookupError
+        if isinstance(e, P.IfExpr):
+            return self._eval_concrete(e.then_blk if self._eval_concrete(e.cond, cenv, budget) else e.else_blk, cenv, budget)
+        if isinstance(e, P.FieldExpr) and e.field == "len": return len(self._eval_concrete(e.base, cenv, budget))
+        if isinstance(e, P.IndexExpr):
+            arr, idx = self._eval_concrete(e.base, cenv, budget), self._eval_concrete(e.idx, cenv, budget)
+            if not (0 <= idx < len(arr)): raise LookupError
+            return arr[idx]
+        if isinstance(e, P.SliceExpr):
+            arr = self._eval_concrete(e.base, cenv, budget)
+            lo = 0 if e.lo is None else self._eval_concrete(e.lo, cenv, budget)
+            hi = len(arr) if e.hi is None else self._eval_concrete(e.hi, cenv, budget)
+            if not (0 <= lo <= hi <= len(arr)): raise LookupError
+            return arr[lo:hi]
+        if isinstance(e, P.ListExpr): return [self._eval_concrete(x, cenv, budget) for x in e.elems]
+        if isinstance(e, P.CompExpr):
+            lo, hi = self._eval_concrete(e.lo, cenv, budget), self._eval_concrete(e.hi, cenv, budget)
+            if hi - lo > 1024: raise LookupError
+            return [self._eval_concrete(e.body, {**cenv, e.var: k}, budget) for k in range(lo, max(lo, hi))]
+        if isinstance(e, P.WithExpr):
+            arr = list(self._eval_concrete(e.base, cenv, budget))
+            for i, x in e.puts:
+                k, v = self._eval_concrete(i, cenv, budget), self._eval_concrete(x, cenv, budget)
+                if not (0 <= k < len(arr)): raise LookupError
+                arr[k] = v
+            return arr
+        if isinstance(e, P.CallExpr):
+            if isinstance(e.callee, P.FieldExpr) and e.callee.field in INTS:
+                arr, off, w = self._eval_concrete(e.callee.base, cenv, budget), self._eval_concrete(e.args[0], cenv, budget), INTS[e.callee.field] // 8
+                if not (0 <= off and off + w <= len(arr)): raise LookupError
+                return int.from_bytes(bytes(arr[off:off + w]), "little")
+            f = e.callee.name
+            vs = [self._eval_concrete(a, cenv, budget) for a in e.args]
+            if f in self.defs:
+                d = self.defs[f]
+                return self._eval_concrete(d.body, {p.name: v for p, v in zip(d.params, vs)}, budget)
+            if f in INTS: return vs[0] & ((1 << INTS[f]) - 1)
+            if f == "bits": return vs[0].bit_length()
+            if f == "words":
+                b = bytes(vs[0])
+                if len(b) % 4: raise LookupError
+                return [int.from_bytes(b[k:k + 4], "little") for k in range(0, len(b), 4)]
+            if f in ("bytes_of", "le_bytes"):
+                n, xs = (4, vs[0]) if f == "bytes_of" else (vs[0], vs[1])
+                if any(x < 0 or x >= (1 << (8 * n)) for x in xs): raise LookupError
+                return [b for x in xs for b in x.to_bytes(n, "little")]
+            raise LookupError
+        if isinstance(e, P.BinExpr):
+            if e.op == "&&": return self._assert_concrete(e.lhs, cenv, budget) and self._assert_concrete(e.rhs, cenv, budget)
+            if e.op == "||": return self._assert_concrete(e.lhs, cenv, budget) or self._assert_concrete(e.rhs, cenv, budget)
+            a, b = self._eval_concrete(e.lhs, cenv, budget), self._eval_concrete(e.rhs, cenv, budget)
+            if e.op in ("==", "!="): return (a == b) if e.op == "==" else (a != b)
+            if e.op in ("<", "<=", ">", ">="): return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[e.op]
+            if e.op == "+": return a + b
+            if e.op == "-":
+                if a < b: raise LookupError
+                return a - b
+            if e.op == "*": return a * b
+            if e.op in ("/", "%"):
+                if b <= 0: raise LookupError
+                return a // b if e.op == "/" else a % b
+            if e.op in ("&", "|", "^"): return {"&": a & b, "|": a | b, "^": a ^ b}[e.op]
+            if e.op in ("<<", ">>"): return a << b if e.op == "<<" else a >> b
+            _, s, _ = self.value(e.lhs, self._cur_env, [])
+            _, t, _ = self.value(e.rhs, self._cur_env, [])
+            m = (1 << (64 if s == 64 else 32)) - 1 if e.op == ">>>" else (1 << bits(wider(s, t))) - 1
+            if e.op == "+%": return (a + b) & m
+            if e.op == "-%": return (a - b) & m
+            if e.op == "*%": return (a * b) & m
+            if e.op == ">>>":
+                bw = 64 if s == 64 else 32
+                k = b % bw
+                return ((a & m) >> k) | (((a & m) << (bw - k)) & m) if k else (a & m)
+        raise LookupError
+
+    def _assert_concrete(self, e, cenv, budget):
+        if isinstance(e, P.Block) and not e.stmts: e = e.tail_expr
+        if isinstance(e, P.UnaryExpr) and e.op == "!":
+            try: return not self._eval_concrete(e.expr, cenv, list(budget))
+            except LookupError: return False
+        if isinstance(e, P.BinExpr) and e.op in ("&&", "||"):
+            return (all if e.op == "&&" else any)(self._assert_concrete(x, cenv, list(budget)) for x in (e.lhs, e.rhs))
+        if isinstance(e, P.IfExpr):
+            return (self._assert_concrete(e.cond, cenv, list(budget)) and self._assert_concrete(e.then_blk, cenv, list(budget))) or (
+                self._assert_concrete(P.UnaryExpr("!", e.cond, e.line), cenv, list(budget))
+                and (e.else_blk is not None and self._assert_concrete(e.else_blk, cenv, list(budget)))
+            )
+        try: return bool(self._eval_concrete(e, cenv, budget))
+        except LookupError: return False
+
+    def _holds_all(self, reqs, c, env, call, held):
+        cenv = {}
+        for p in c.params:
+            v = env[p.name]
+            if v[0] == "bool": cenv[p.name] = bool(call.get(p.name, 0))
+            elif v[0] == "number": cenv[p.name] = call.get(p.name, 0)
+            else:
+                eb = bits(v[1]) // 8
+                n_el = sum(k * (call.get(x, 0) if x else 1) for x, k in v[4].items())
+                if n_el < 0 or n_el * eb > 4096: return False
+                raw = bytes(held.get((p.name, k), 0) for k in range(n_el * eb))
+                cenv[p.name] = [int.from_bytes(raw[k:k + eb], "little") for k in range(0, n_el * eb, eb)]
+        for nm in env:
+            if nm not in cenv and env[nm][0] == "array":
+                n_el = call.get(f"{nm}.len", 0)
+                if n_el < 0 or n_el > 4096: return False
+                cenv[nm] = [held.get((nm, k), 0) for k in range(n_el)]
+        return all(self._assert_concrete(r, cenv, [2000]) for r in reqs)
+
     def contract(self, c, streams):
         """A call that meets the `requires`: its numbers and lengths, and the bytes that they read. The arrays then have room, each at a place of its own and
         as aligned as may be asked, since all of them together have at most 2^62 bytes. `streams`: what a program reads and writes."""
-        self.here, self.reads, rows, asked = None, {}, [], []
+        self.here, self.reads, self.dyn_reads, rows, asked = None, {}, {}, [], []
         env = {p.name: self.any(p.ty, p.name, rows) for p in c.params}
         env.update({name: self.any(P.TypeRef(P.SliceType(P.TypeRef(P.IntType("u8")))), name, rows) for name in streams})
+        self._cur_env = env
         room = number(1 << 62)
         for v in env.values():
             if v[0] == "array": room = plus(room, v[4], -(bits(v[1]) // 8))
         rows.append(room)
         given = {x for v in env.values() if len(v) > 2 for x in v[-1] if x}
+        out_names = {p.name for p in c.params if isinstance(p.ty.base, P.RefType) and p.ty.base.mode == "out"}
+        reqs = []
         for r in (x for clause in c.contracts if clause.kind == "requires" for x in clause.items):
-            if isinstance(r, P.CallExpr) and r.callee.name == "aligned": continue
-            if isinstance(r, P.CallExpr) and r.callee.name == "disjoint" and len({format_expr(a) for a in r.args[:-1]}) == len(r.args) - 1: continue
-            x, y = self.compared(r, env, rows) if isinstance(r, P.BinExpr) and r.op in COMPARE[:6] else (TRUTH, TRUTH)
-            if (x[0], y[0]) != ("number", "number") or (x[2].keys() | y[2].keys()) - {""} - given - self.reads.keys(): self.bad(f"`requires {format_expr(r)}` is no comparison of two sums")
-            rows += self.split(r, env, rows)[0]; asked.append((plus(x[2], y[2], -1), r.op))
-        call = solution(rows)
-        held = None if call is None or not all(compare(row, op, call) for row, op in asked) else self.bytes_read(call)
+            if isinstance(r, P.CallExpr) and isinstance(r.callee, P.IdentExpr) and r.callee.name == "aligned": continue
+            if isinstance(r, P.CallExpr) and isinstance(r.callee, P.IdentExpr) and r.callee.name == "disjoint" and len({format_expr(a) for a in r.args[:-1]}) == len(r.args) - 1: continue
+            if P.names_in(r) & out_names: self.bad("in `requires`, an `out` array holds nothing at entry")
+            rows += self.split(r, env, rows)[0]
+            reqs.append(r)
+        paths = [[]]
+        for r in reqs: paths = [p + q for p in paths for q in self._dnf(r)][:32]
+        found_call = held = None
+        for path in paths:
+            self.reads, self.dyn_reads, b_rows, asked, nonlinear = {}, {}, list(rows), [], False
+            for r in path:
+                x, y = self.compared(r, env, b_rows) if isinstance(r, P.BinExpr) and r.op in COMPARE[:6] else (TRUTH, TRUTH)
+                if (x[0], y[0]) != ("number", "number"):
+                    nonlinear = True
+                    continue
+                if (x[2].keys() | y[2].keys()) - {""} - given - self.reads.keys(): nonlinear = True
+                b_rows += self.split(r, env, b_rows)[0]; asked.append((plus(x[2], y[2], -1), r.op))
+            call = solution(b_rows)
+            if call is None: continue
+            if not nonlinear:
+                h = None if call is None or not all(compare(row, op, call) for row, op in asked) else self.bytes_read(call)
+                if h is not None: found_call, held = call, h; break
+            else:
+                trials = [call]
+                scalar_vars = sorted(x for x in given if not x.endswith(".len"))
+                for v in scalar_vars[:4]:
+                    base_v = call.get(v, 0)
+                    for delta in (1, 2, 3, 4):
+                        trials.append({**call, v: base_v + delta})
+                for tr in trials:
+                    h = self.bytes_read(tr, dyn=True)
+                    if h is not None and self._holds_all(reqs, c, env, tr, h):
+                        found_call, held = tr, h; break
+                if held is not None: break
         if held is None: self.bad("no call is seen to meet its `requires`")
         if c.ret is not None: env["result"] = self.any(c.ret, "result", rows)
         changed = {p.name for p in c.params if isinstance(p.ty.base, P.RefType) and p.ty.base.mode == "mut"}
@@ -451,7 +629,7 @@ class Reader:
                     if (low or 0) > 0 or (0 if high is None else high) < 0: self.bad(f"`{format_expr(x.lhs)}` never has as many elements as `{format_expr(x.rhs)}`")
                 else: self.of("bool", x, env, rows)
         self.shown(c)
-        return {x: call.get(x, 0) for x in given}, held
+        return {x: found_call.get(x, 0) for x in given}, held
 
     def shown(self, c):
         """A caller's trace may depend on a `vartime` result, so what it is said to equal depends on nothing that is kept out of the trace."""
@@ -466,10 +644,15 @@ class Reader:
             for x in parts(e): look(x)
         look(value)
 
-    def bytes_read(self, call):
+    def bytes_read(self, call, dyn=False):
         """The bytes that this call has where the `requires` read them, {(array, which byte): its value}. None if two reads of one byte differ."""
         held = {}
-        for name, (array, first, n) in self.reads.items():
+        items = list(self.reads.items()) + (
+            [(nm, (arr, sum(c * (call.get(x, 0) if x else 1) for x, c in idx.items()) * st, n)) for nm, (arr, idx, st, n) in self.dyn_reads.items()]
+            if dyn else []
+        )
+        for name, (array, first, n) in items:
+            if first < 0: return None
             for k, b in enumerate(call.get(name, 0).to_bytes(n, "little")):
                 if held.setdefault((array, first + k), b) != b: return None
         return held

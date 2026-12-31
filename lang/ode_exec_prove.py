@@ -689,8 +689,13 @@ def parse_callee_contracts_from_acc(target, contracts, order):
                     kind_args.append((nm, "inout", int(ws[3])))
                 else:
                     raise ValueError(f"unsupported callee arg `{ln}` in `{alias}`")
-            elif tag == "below":
-                bounds.append((ws[1], int(ws[2])))
+            elif tag == "ask":
+                sexps = statement.parse_forms(ln.split(None, 1)[1])
+                if (sexps and len(sexps[0]) == 4 and sexps[0][0] == "bin" and sexps[0][1] in ("<", "<=")
+                        and sexps[0][2][:1] == ["name"] and sexps[0][3][:1] == ["num"]):
+                    n_v = int(sexps[0][3][1])
+                    if n_v >= 0:
+                        bounds.append((sexps[0][2][1], n_v + int(sexps[0][1] == "<=")))
             elif tag == "disjoint":
                 disjoint.append((ws[1], ws[2], int(ws[3])))
             elif tag == "stack":

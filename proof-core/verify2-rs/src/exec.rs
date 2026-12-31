@@ -1276,6 +1276,26 @@ fn cond_cases(s: &ESym, flag: &str, want: bool) -> Option<(Vec<Vec<Row>>, Vec<Ve
     Some(if want { base } else { (base.1, base.0) })
 }
 
+fn ask_bound(e: &SExpr) -> Option<(String, Int)> {
+    let [bin_t, op_t, lhs, rhs] = e.as_list()? else { return None };
+    if bin_t.as_atom() != Some("bin") {
+        return None;
+    }
+    let op = op_t.as_atom()?;
+    let [nm_t, x_t] = lhs.as_list()? else { return None };
+    let [num_t, n_t] = rhs.as_list()? else { return None };
+    if nm_t.as_atom() != Some("name") || num_t.as_atom() != Some("num") {
+        return None;
+    }
+    let x = x_t.as_atom()?.to_string();
+    let n = parse_int(n_t.as_atom()?).ok().filter(|n| !n.is_negative())?;
+    match op {
+        "<" => Some((x, n)),
+        "<=" => Some((x, n + Int::one())),
+        _ => None,
+    }
+}
+
 fn callee_reg_of(c: &FnDecl, arg_regs: &[usize], name: &str) -> Option<usize> {
     for (a, &r) in c.args.iter().zip(arg_regs.iter()) {
         if a.name == name {
@@ -1317,20 +1337,20 @@ fn step_call(
         let mut seen = HashSet::new();
         c.args.iter().all(|a| seen.insert(a.name.as_str()))
     };
-    let bounds_on_nums = c.below.iter().all(|(x, _)| {
-        c.args
-            .iter()
-            .any(|a| a.name == *x && matches!(a.kind, ArgKind::Number))
+    let ask_bounds: Option<Vec<(String, Int)>> = c.asks.iter().map(ask_bound).collect();
+    let bounds_on_nums = ask_bounds.as_ref().is_some_and(|bs| {
+        bs.iter().all(|(x, _)| {
+            c.args
+                .iter()
+                .any(|a| a.name == *x && matches!(a.kind, ArgKind::Number))
+        })
     });
     let res_disj = match &c.result {
         None => true,
         Some(rn) => !c.args.iter().any(|a| a.name == *rn),
     };
     let has_inouts = c.args.iter().any(|a| matches!(a.kind, ArgKind::Inout(_)));
-    if !(c.reg_bounds.is_empty()
-        && c.linpre.is_empty()
-        && c.atleast.is_empty()
-        && c.scale.is_none()
+    if !(c.scale.is_none()
         && !has_inouts
         && distinct_args
         && bounds_on_nums
@@ -1338,6 +1358,7 @@ fn step_call(
     {
         return Err("exec-verify: callee uses contract clause not yet supported in `_start` call".to_string());
     }
+    let ask_bounds = ask_bounds.unwrap();
     let arg_reg_names = callee_arg_regs(c_arm, c);
     let arg_regs: Vec<usize> = arg_reg_names
         .iter()
@@ -1473,7 +1494,7 @@ fn step_call(
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee number arg `{}` register unknown", arg.name))?;
                 ev_entail(&s.facts, rv, stream)?;
                 ev_entail(&s.facts, &r_sub(&r_const(m64_m1.clone()), rv), stream)?;
-                for (bx, bd) in &c.below {
+                for (bx, bd) in &ask_bounds {
                     if *bx == arg.name {
                         ev_entail(&s.facts, &r_sub(&r_const(bd - Int::one()), rv), stream)?;
                     }

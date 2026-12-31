@@ -524,18 +524,20 @@ def place_in(e, arrays, consts):
     return a.name, k * unit, size
 
 
-def named(e, arrays, consts, places):
-    """A promise with a name for each element, at a number, of an array that is written: `d[3]` is the number that is left there. What `old(...)` has in it is of
+def named(e, arrays, consts, places, where="a promise", prefix=None):
+    """An assertion with a name for each element, at a number, of an array that is written: `d[3]` is the number that is left there. What `old(...)` has in it is of
     the entry, and stays; and where a name is bound, it is that array no more. The names are added to `places`."""
     def go(e, arrays):
         if isinstance(e, OldExpr):
             return e
+        if isinstance(e, FieldExpr) and e.field == "len" and isinstance(e.base, IdentExpr):
+            return e
         if (at := place_in(e, arrays, consts)) is not None:
-            x = ".".join(map(str, at))
+            x = f"{prefix}{at[0]}_{at[1]}_{at[2]}" if prefix else ".".join(map(str, at))
             if (x, *at) not in places: places.append((x, *at))
             return IdentExpr(x, line=e.line)
         if isinstance(e, IdentExpr) and e.name in arrays:
-            raise AccErr(f"in a promise, `{e.name}`, which is written, is named by its elements at numbers (`{e.name}[3]`), and what it held is `old({e.name})`; of an `out` array that is not known")
+            raise AccErr(f"in {where}, `{e.name}`, which is written, is named by its elements at numbers (`{e.name}[3]`), and what it held is `old({e.name})`; of an `out` array that is not known")
         return rebuilt(e, go, arrays, lambda arrays, x, _: {a: n for a, n in arrays.items() if a != x})
     return go(e, arrays)
 
@@ -566,11 +568,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     ref_params = []
     out_caps = set()
     mut_caps = set()
-    at_entry, at_return = {}, {}           # the arrays of which something may be said there: the bytes of an element, and of all
+    at_return = {}                         # the arrays of which something may be said at return: the bytes of an element, and of all
     cap_byte_lens = {}
     cap_elem_bytes = {}
     places = []
-    reg_bounds = []
 
     for p in cd.params:
         b = p.ty.base
@@ -603,8 +604,6 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 args.append((p.name, f"{n * eb} bytes"))
                 cap_byte_lens[p.name] = n * eb
                 cap_elem_bytes[p.name] = eb
-                if b.mode != "out":
-                    at_entry[p.name] = eb, n * eb
                 if b.mode != "ref":
                     at_return[p.name] = eb, n * eb
                 if b.mode != "out" and _is_trace_type(p.ty):
@@ -641,16 +640,6 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     if cd.ret is not None and isinstance(cd.ret.base, PrimType) and cd.ret.base.name == "bool":
         bool_names.add("result")
 
-    def _extract_acc_buf_bound(e):
-        """`a[3] < N`: the array, the first byte, how many, and the first number too great."""
-        if not (isinstance(e, BinExpr) and e.op in ("<", "<=")) or (at := place_in(e.lhs, at_entry, consts)) is None:
-            return None
-        if (n := eval_const_int(e.rhs, consts)) is None:
-            raise AccErr(f"`requires` buffer bound on `{at[0]}` requires constant offset and bound")
-        if (n := n + (e.op == "<=")) <= 0:
-            raise AccErr(f"`requires` buffer bound on `{at[0]}` must have a positive exclusive upper bound")
-        return (*at, n)
-
     for cl in cd.contracts:
         if cl.kind == "requires":
             for e in split_conj_clauses(cl.items):
@@ -669,12 +658,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                rb = _extract_acc_buf_bound(e)
-                if rb is not None:
-                    if rb not in reg_bounds:
-                        reg_bounds.append(rb)
-                    continue
-                asks.append(plain.fact(e, env))
+                if bad := sorted(names_in(e) & out_caps):
+                    raise AccErr(f"in `requires`, `{bad[0]}` is an `out` array and holds nothing at entry")
+                req_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
+                asks.append(plain.fact(req_ast, env))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
                 part = promised_part(e)
@@ -753,7 +740,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     return dict(
         args=args, ref_modes=dict(ref_params), elem_bytes=cap_elem_bytes, asks=asks, leaves=leaves,
         returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
-        places=places, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
+        places=places, post_facts=post_facts, stack=stack,
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
         calling=calling, result_def=result_def,

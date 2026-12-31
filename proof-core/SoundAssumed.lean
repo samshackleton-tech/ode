@@ -284,30 +284,30 @@ theorem asserts_rename (h : Assumed.same r here there = true)
 
 /-! ## What a contract says beside expressions -/
 
-theorem regionsIn_rename (c : Contract) : ∀ args regs, regionsIn (c.rename r) args regs = regionsIn c args regs
+theorem regionsIn_rename (c : Contract) : ∀ args regs, regionsIn (c.rename r here) args regs = regionsIn c args regs
   | [], _ => rfl
   | (_, k) :: args, [] => by cases k <;> rfl
   | (n, k) :: args, s :: regs => by
     have ih := regionsIn_rename c args regs
     cases k with
-    | bytes len => simp only [regionsIn, show (c.rename r).regOf len = c.regOf len from rfl, ih]
+    | bytes len => simp only [regionsIn, show (c.rename r here).regOf len = c.regOf len from rfl, ih]
     | _ => simp only [regionsIn, ih]
 
-theorem regions_rename (c : Contract) : (c.rename r).regions = c.regions := regionsIn_rename c _ _
+theorem regions_rename (c : Contract) : (c.rename r here).regions = c.regions := regionsIn_rename c _ _
 
-theorem envIn_rename (c : Contract) (s : State) : ∀ args regs, envIn (c.rename r) s args regs = envIn c s args regs
+theorem envIn_rename (c : Contract) (s : State) : ∀ args regs, envIn (c.rename r here) s args regs = envIn c s args regs
   | [], _ => rfl
   | (_, k) :: args, [] => by cases k <;> rfl
   | (n, k) :: args, q :: regs => by
     have ih := envIn_rename c s args regs
     cases k with
-    | bytes len => simp only [envIn, show (c.rename r).regOf len = c.regOf len from rfl, ih]
+    | bytes len => simp only [envIn, show (c.rename r here).regOf len = c.regOf len from rfl, ih]
     | _ => simp only [envIn, ih]
 
-theorem env_rename (c : Contract) (s : State) : (c.rename r).env s = c.env s := envIn_rename c s _ _
+theorem env_rename (c : Contract) (s : State) : (c.rename r here).env s = c.env s := envIn_rename c s _ _
 
 theorem bufSpanIn_rename (c : Contract) (reg : Nat → Nat) (x : String) :
-    ∀ args regs, bufSpanIn (c.rename r) reg x args regs = bufSpanIn c reg x args regs
+    ∀ args regs, bufSpanIn (c.rename r here) reg x args regs = bufSpanIn c reg x args regs
   | [], _ => rfl
   | (_, _) :: _, [] => rfl
   | (n, k) :: args, q :: regs => by
@@ -317,10 +317,10 @@ theorem bufSpanIn_rename (c : Contract) (reg : Nat → Nat) (x : String) :
     · cases k <;> rfl
     · rfl
 
-theorem bufSpan_rename (c : Contract) (s : State) (x : String) : (c.rename r).bufSpan s x = c.bufSpan s x :=
+theorem bufSpan_rename (c : Contract) (s : State) (x : String) : (c.rename r here).bufSpan s x = c.bufSpan s x :=
   bufSpanIn_rename c _ x _ _
 
-theorem cleanIn_rename (c : Contract) : ∀ args regs, cleanIn (c.rename r) args regs = cleanIn c args regs
+theorem cleanIn_rename (c : Contract) : ∀ args regs, cleanIn (c.rename r here) args regs = cleanIn c args regs
   | [], _ => rfl
   | (_, _) :: _, [] => rfl
   | (n, k) :: args, q :: regs => by
@@ -328,64 +328,87 @@ theorem cleanIn_rename (c : Contract) : ∀ args regs, cleanIn (c.rename r) args
     simp only [cleanIn, ih]
     cases k <;> rfl
 
-theorem cleanAtEntry_rename (c : Contract) : (c.rename r).cleanAtEntry = c.cleanAtEntry := by
+theorem cleanAtEntry_rename (c : Contract) : (c.rename r here).cleanAtEntry = c.cleanAtEntry := by
   unfold Contract.cleanAtEntry
   exact congrArg _ (cleanIn_rename c _ _)
 
-theorem gives_rename (c : Contract) : (c.rename r).givesNumber = c.givesNumber := by
+theorem gives_rename (c : Contract) : (c.rename r here).givesNumber = c.givesNumber := by
   simp only [Contract.givesNumber, Contract.rename, Option.isSome_map]
 
-theorem keeps_rename (c : Contract) : (c.rename r).keeps = c.keeps := by
+theorem keeps_rename (c : Contract) : (c.rename r here).keeps = c.keeps := by
   unfold Contract.keeps
   rw [gives_rename]
   rfl
 
-theorem postEnv_rename (c : Contract) (s s' : State) : (c.rename r).postEnv s s' = c.postEnv s s' := by
+theorem postEnv_rename (c : Contract) (s s' : State) : (c.rename r here).postEnv s s' = c.postEnv s s' := by
   unfold Contract.postEnv Contract.withResult
   rw [gives_rename, env_rename]
   rfl
 
-theorem envAfter_rename (c : Contract) (s s' : State) : (c.rename r).envAfter s s' = c.envAfter s s' := by
+theorem envAfter_rename (c : Contract) (s s' : State) : (c.rename r here).envAfter s s' = c.envAfter s s' := by
   unfold Contract.envAfter
   rw [env_rename]
   rfl
 
-theorem pre_rename (c : Contract) (p : Program) (s : State) : (c.rename r).pre p s ↔ c.pre p s := by
-  unfold Contract.pre
-  simp only [regions_rename, bufSpan_rename]
-  exact Iff.rfl
-
-theorem perm_rename (c : Contract) (s : State) : (c.rename r).perm s = c.perm s := by
+theorem perm_rename (c : Contract) (s : State) : (c.rename r here).perm s = c.perm s := by
   unfold Contract.perm
   rw [regions_rename]
   rfl
 
-theorem stackBitsOk_rename (c : Contract) : (c.rename r).stackBitsOk = c.stackBitsOk := by
+theorem stackBitsOk_rename (c : Contract) : (c.rename r here).stackBitsOk = c.stackBitsOk := by
   unfold Contract.stackBitsOk
   rw [cleanAtEntry_rename]
   rfl
 
 theorem clear_rename (c : Contract) (world : List Program) (s : State) :
-    (c.rename r).clear world s ↔ c.clear world s := Iff.rfl
+    (c.rename r here).clear world s ↔ c.clear world s := Iff.rfl
 
-/-! ## What it promises -/
+theorem rename_asksOk (c : Contract) : (c.rename r here).asksOk here = true := by
+  unfold Contract.asksOk Contract.rename
+  dsimp only
+  by_cases hcl : (c.asks.map (·.rename r)).all (closedSExpr []) = true <;> simp [hcl]
+
+/-! ## What it asks and promises -/
 
 /-- The definitions and the contract use only those definitions and the language's own. -/
 structure Closed (there : List Def) (c : Contract) : Prop where
   defs : there.all (fun d => closedSExpr (there.map Def.name) d.body) = true
   exprs : ∀ e ∈ expressions c, closedSExpr (there.map Def.name) e = true
+  asks : c.asksOk there = true
 
-theorem closed_of {c : Contract} (h : closed there c = true) : Closed there c := by
+theorem closed_of {c : Contract} (h : closed there c = true) (ha : c.asksOk there = true) : Closed there c := by
   simp only [closed, Bool.and_eq_true] at h
-  exact ⟨h.2, List.all_eq_true.mp h.1⟩
+  exact ⟨h.2, List.all_eq_true.mp h.1, ha⟩
+
+theorem pre_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c) (p : Program) (s : State) :
+    (c.rename r here).pre p s ↔ c.pre p s := by
+  unfold Contract.pre
+  simp only [regions_rename, bufSpan_rename, env_rename]
+  have e_asks : (∀ e ∈ (c.rename r here).asks, Asserts (c.rename r here).defs (c.env s) e) ↔
+      ∀ e ∈ c.asks, Asserts c.defs (c.env s) e := by
+    have ha_here := rename_asksOk (r := r) (here := here) c
+    show (∀ e ∈ c.asks.map (·.rename r), Asserts (c.rename r here).defs (c.env s) e) ↔ _
+    constructor
+    · intro hl e m
+      have h1 : Asserts here (c.env s) (e.rename r) :=
+        (asksOk_asserts_iff ha_here (List.mem_map_of_mem m)).mp (hl _ (List.mem_map_of_mem m))
+      have h2 : Asserts there (c.env s) e :=
+        (asserts_rename h k.defs (c.env s) e (k.exprs e (by simp [expressions, m]))).mp h1
+      exact (asksOk_asserts_iff k.asks m).mpr h2
+    · intro hr e' m'
+      obtain ⟨e, m, rfl⟩ := List.mem_map.mp m'
+      have h2 : Asserts there (c.env s) e := (asksOk_asserts_iff k.asks m).mp (hr e m)
+      have h1 : Asserts here (c.env s) (e.rename r) :=
+        (asserts_rename h k.defs (c.env s) e (k.exprs e (by simp [expressions, m]))).mpr h2
+      exact (asksOk_asserts_iff ha_here m').mpr h1
+  rw [e_asks]
+  exact Iff.rfl
 
 theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c) (s s' : State) :
-    (c.rename r).post here s s' ↔ c.post there s s' := by
-  have hv := fun {e : SExpr} (m : e ∈ expressions c) => value_rename h k.defs (k.exprs e m)
-  simp only [expressions, List.mem_append, List.mem_flatMap, List.mem_map] at hv
+    (c.rename r here).post here s s' ↔ c.post there s s' := by
   unfold Contract.post
   rw [keeps_rename]
-  have e1 : (∀ e, (c.rename r).returns = some e → Value here ((c.rename r).env s) e (.int (s'.reg (c.rename r).retReg))) ↔
+  have e1 : (∀ e, (c.rename r here).returns = some e → Value here ((c.rename r here).env s) e (.int (s'.reg (c.rename r here).retReg))) ↔
       ∀ e, c.returns = some e → Value there (c.env s) e (.int (s'.reg c.retReg)) := by
     rw [env_rename]
     show (∀ e, c.returns.map (·.rename r) = some e → Value here (c.env s) e (.int (s'.reg c.retReg))) ↔ _
@@ -393,17 +416,17 @@ theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : C
     | none => simp
     | some e =>
       simp only [Option.map_some, Option.some.injEq, forall_eq']
-      exact hv (.inl (.inl (.inl (by simp [eq])))) _ _
-  have e2 : (∀ e ∈ (c.rename r).ensures, e.holds (c.rename r) here s s') ↔ ∀ e ∈ c.ensures, e.holds c there s s' := by
-    show (∀ e ∈ c.ensures.map _, Ensure.holds e (c.rename r) here s s') ↔ _
+      exact value_rename h k.defs (k.exprs e (by simp [expressions, eq])) _ _
+  have e2 : (∀ e ∈ (c.rename r here).ensures, e.holds (c.rename r here) here s s') ↔ ∀ e ∈ c.ensures, e.holds c there s s' := by
+    show (∀ e ∈ c.ensures.map _, Ensure.holds e (c.rename r here) here s s') ↔ _
     simp only [List.forall_mem_map]
     refine forall₂_congr fun e m => ?_
-    have h1 := hv (e := e.lo) (.inr ⟨e, m, by simp⟩)
-    have h2 := hv (e := e.hi) (.inr ⟨e, m, by simp⟩)
-    have h3 := hv (e := e.value) (.inr ⟨e, m, by simp⟩)
+    have h1 := value_rename h k.defs (k.exprs e.lo (List.mem_append_right _ (List.mem_flatMap.mpr ⟨e, m, by simp⟩)))
+    have h2 := value_rename h k.defs (k.exprs e.hi (List.mem_append_right _ (List.mem_flatMap.mpr ⟨e, m, by simp⟩)))
+    have h3 := value_rename h k.defs (k.exprs e.value (List.mem_append_right _ (List.mem_flatMap.mpr ⟨e, m, by simp⟩)))
     simp only [Ensure.holds, envAfter_rename, h1, h2, h3]
     exact Iff.rfl
-  have e4 : (∀ e ∈ (c.rename r).postFacts, Asserts here ((c.rename r).postEnv s s') e) ↔
+  have e4 : (∀ e ∈ (c.rename r here).postFacts, Asserts here ((c.rename r here).postEnv s s') e) ↔
       ∀ e ∈ c.postFacts, Asserts there (c.postEnv s s') e := by
     rw [postEnv_rename]
     show (∀ e ∈ c.postFacts.map _, _) ↔ _
@@ -413,10 +436,10 @@ theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : C
   exact Iff.rfl
 
 theorem traceAgree_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c) (a b : State) :
-    (c.rename r).traceAgree here a b ↔ c.traceAgree there a b := by
+    (c.rename r here).traceAgree here a b ↔ c.traceAgree there a b := by
   unfold Contract.traceAgree
   rw [cleanAtEntry_rename, regions_rename, env_rename, env_rename]
-  have e1 : (∀ e ∈ (c.rename r).traceExprs, ∀ v, Value here (c.env a) e v ↔ Value here (c.env b) e v) ↔
+  have e1 : (∀ e ∈ (c.rename r here).traceExprs, ∀ v, Value here (c.env a) e v ↔ Value here (c.env b) e v) ↔
       ∀ e ∈ c.traceExprs, ∀ v, Value there (c.env a) e v ↔ Value there (c.env b) e v := by
     show (∀ e ∈ c.traceExprs.map _, _) ↔ _
     simp only [List.forall_mem_map]
@@ -431,19 +454,19 @@ theorem traceAgree_rename (h : Assumed.same r here there = true) {c : Contract} 
 variable {world : List Program} {p : Program}
 
 theorem meets_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c)
-    (m : Meets world c there p) : Meets world (c.rename r) here p := by
+    (m : Meets world c there p) : Meets world (c.rename r here) here p := by
   intro s clear pre
-  have := m s ((clear_rename c world s).mp clear) ((pre_rename c p s).mp pre)
+  have := m s ((clear_rename c world s).mp clear) ((pre_rename h k p s).mp pre)
   rw [perm_rename]
-  have eq : (c.rename r).post here s = c.post there s := funext fun s' => propext (post_rename h k s s')
+  have eq : (c.rename r here).post here s = c.post there s := funext fun s' => propext (post_rename h k s s')
   rw [eq]
   exact this
 
 theorem traceOk_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c)
-    (t : TraceOk world c there p) : TraceOk world (c.rename r) here p :=
+    (t : TraceOk world c there p) : TraceOk world (c.rename r here) here p :=
   fun a b ka pa kb pb ta =>
-    t a b ((clear_rename c world a).mp ka) ((pre_rename c p a).mp pa) ((clear_rename c world b).mp kb)
-      ((pre_rename c p b).mp pb) ((traceAgree_rename h k a b).mp ta)
+    t a b ((clear_rename c world a).mp ka) ((pre_rename h k p a).mp pa) ((clear_rename c world b).mp kb)
+      ((pre_rename h k p b).mp pb) ((traceAgree_rename h k a b).mp ta)
 
 end SoundAssumed
 

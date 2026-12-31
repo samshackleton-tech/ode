@@ -12,7 +12,7 @@ from ode2_parse import (
     IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt,
     MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr,
     BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr,
-    RefExpr, OldExpr, rebuilt, renamed,
+    RefExpr, OldExpr, rebuilt, renamed, names_in,
 )
 from ode2_proto import eval_const_int
 
@@ -1366,14 +1366,13 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             _check_old_usage(inv, mut_caps, None, src)
             _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
             _check_given_arrays(inv, {nm: (value_type(ty, tm.consts), None) for nm, ty in env.items()}, spec_types, src)
-            # What a `mut` array holds now is said by `b == ...` or `b[lo..hi] == ...`, and by its name nowhere else.
-            at, rest = inv.lhs if isinstance(inv, BinExpr) and inv.op == "==" else None, [inv]
-            if isinstance(at, IdentExpr):
-                rest = [inv.rhs]
-            elif isinstance(at, SliceExpr) and isinstance(at.base, IdentExpr):
-                rest = [at.lo, at.hi, inv.rhs]
+            # In a whole-array or slice invariant (`b == ...` or `b[lo..hi] == ...`), what `b` held at entry is `old(b)`.
+            at = inv.lhs if isinstance(inv, BinExpr) and inv.op == "==" else None
             arrays = {nm: True for nm in mut_caps if _base_struct_name(env_types[nm]) is None and env.get(nm) is env_types[nm]}
-            _check_mut_requires_old(rest, arrays, "in an `invariant`", src)
+            if isinstance(at, IdentExpr) and (at.name in mut_caps or at.name in out_caps or (at.name in env and isinstance(env[at.name].base, ArrayType))):
+                _check_mut_requires_old([inv.rhs], arrays, "in an `invariant`", src)
+            elif isinstance(at, SliceExpr) and isinstance(at.base, IdentExpr):
+                _check_mut_requires_old([at.lo, at.hi, inv.rhs], arrays, "in an `invariant`", src)
 
     def walk_block(blk, l_env, l_bounds, l_clean, l_mw):
         cur_env = dict(l_env)
@@ -1774,10 +1773,16 @@ def check_module(file_ast):
                 if cl.kind == "requires":
                     for e in cl.items:
                         _check_old_usage(e, mut_caps, "`old(...)` has no place in a `requires`: a name stands for what is there at entry", src)
+                        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "aligned":
+                            continue
                         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3:
                             g = eval_const_int(e.args[-1], consts, src)
                             if g is None or g < 1 or (g & (g - 1)) != 0:
                                 raise Ode2TypeErr(f"{src}: line {e.line}: `requires disjoint(..., G)` requires a power-of-two granule `G >= 1`")
+                            continue
+                        if bad := sorted(names_in(e) & out_caps):
+                            raise Ode2TypeErr(f"{src}: line {e.line}: `requires` cannot refer to `out` parameter `{bad[0]}` (it holds nothing at entry)")
+                        _check_given_arrays(e, {nm: (value_type(ty, consts), None) for nm, ty in env_types.items()}, _types_of(spec_fns, consts), src)
                 elif cl.kind == "ensures":
                     for e in cl.items:
                         part = promised_part(e)

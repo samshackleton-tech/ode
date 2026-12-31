@@ -32,8 +32,7 @@ the definitions that these use. Then the proof. All of these lines are as below.
     arg NAME out N            (the address of N bytes to write, which the function does not read)
     arg NAME bytes N          (the address of N bytes to read)
     arg NAME inout N          (the address of N bytes to read and to write)
-    below NAME N              the caller sees to it that the number NAME is below N
-    atleast NAME N            the caller sees to it that the number NAME is no less than N
+    ask EXPRESSION            what the caller sees to, beside alignment and separation
     needs WHAT                what the processor must have
     returns EXPRESSION        the number returned
     result NAME               or: the number returned is called NAME in the `ensures` lines
@@ -90,8 +89,7 @@ def linesOf (c : Contract) : List String :=
     | .number => ["number"] | .bytes len => ["bytes", len] | .bytesConst k => ["bytes", n k]
     | .out k => ["out", n k] | .inout k => ["inout", n k])) ++
   c.needs.map (fun w => line ["needs", w]) ++
-  c.bounds.map (fun (x, k) => line ["below", x, n k]) ++ c.atLeast.map (fun (x, k) => line ["atleast", x, n k]) ++
-  c.preLines.map (fun (k, ts) => line (["linpre", toString k] ++ ts.flatMap fun (x, a) => [x, toString a])) ++
+  c.asks.map (fun e => line ["ask", shown e]) ++
   c.decreases.toList.map (fun x => line ["fndecreases", x]) ++
   c.aligns.map (fun (x, k) => line ["align", x, n k]) ++ c.disjoint.map (fun (x, y, k) => line ["disjoint", x, y, n k]) ++
   c.hidden.map (fun x => line ["hidden", x]) ++ c.traceExprs.map (fun e => line ["traceexpr", shown e]) ++
@@ -99,7 +97,6 @@ def linesOf (c : Contract) : List String :=
   c.returns.toList.map (fun e => line ["returns", shown e]) ++
   c.retRange.hi.toList.map (fun k => line ["retbelow", n k]) ++ (if c.retRange.lo == 0 then [] else [line ["retfrom", n c.retRange.lo]]) ++
   c.places.map (fun (x, run, a, b) => line ["left", x, run, n a, n b]) ++
-  c.regBounds.map (fun (x, a, b, k) => line ["rbelow", x, n a, n b, n k]) ++
   c.postFacts.map (fun e => line ["postfact", shown e]) ++
   c.ensures.map (fun e => line ["ensures", e.run, shown e.lo, shown e.hi, shown e.value]) ++
   [line ["stack", n c.stack]] ++

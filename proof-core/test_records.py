@@ -257,16 +257,16 @@ class Records:
     def test_statement_names_its_entry_assumptions(self):
         code = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
         st = code+'arg x number\nstack 0\n'
-        self.replay(st+'linpre 0 x 1\n', '', True)
-        self.replay(st+'linpre 0 absent 1\n', '', False)
-        # Source requires clauses travel as bounds and linear rows.
+        self.replay(st+'ask (bin >= (name x) (num 0))\n', '', True)
+        self.replay(st+'ask (bin >= (name absent) (num 0))\n', '', False)
+        # Source requires clauses travel as `ask` records, not `requires`.
         self.replay(st+'requires (bin >= (name x) (num 0))\n', '', False)
 
     def test_argument_and_register_names(self):
         arm = self.arch == 'arm64'
         st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'stack 0\n'
         v, reg = ('v31', 'x0') if arm else ('zmm31', 'rax')
-        self.replay(st+'arg s bytes 4\nlinpre 0 s 1\n', '', True)
+        self.replay(st+'arg s bytes 4\nask (bin == (call len (name s)) (num 4))\n', '', True)
         mov = 'i 0 4 .movi .x0 4\ni 4 8 .ret\n' if arm else 'i 0 7 .mov 64 (.reg .rax) (.imm 4)\ni 7 8 .ret\n'
         self.replay(mov+'result y\nstack 0\n', '', True)
         self.replay(mov+f'result y\nretreg {reg}\nstack 0\n', '', False)
@@ -366,7 +366,7 @@ class Records:
         else:
             code = 'i 0 3 .mov 8 (.mem .rdi 0x0) (.imm 0x0)\ni 3 4 .ret\n'
             ret = 3
-        head = ('fn '+self.x.name+'\n'+code+'arg a0 out 1\narg a1 number\nbelow a1 1\nhidden a1\n'
+        head = ('fn '+self.x.name+'\n'+code+'arg a0 out 1\narg a1 number\nask (bin < (name a1) (num 1))\nhidden a1\n'
                 'ensures a0 (num 0) (num 1) ')
         for expr in ['(list (bin + (name a1) (name a1)))\nstack 0\n',
                      '(call zeros (name a1))\nstack 0\ndef zeros k = (each (bin + (name k) (name k)) i (num 0) (num 1))\n']:
@@ -464,9 +464,9 @@ class Records:
     def test_scalar_and_decimal_record_fields(self):
         ret = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
         st = ret+'arg x number\nstack 0\n'
-        self.replay(st+'linpre -0xF x 1\n', 'join 1\nslot value -0x10\n', True)
+        self.replay(st+'ask (bin >= (name x) (num 15))\n', 'join 1\nslot value -0x10\n', True)
         for token in ('0_1', '+1', '-0', '0x1'):
-            for field in ('atleast x ', 'below x '):
+            for field in ('retfrom ', 'retbelow '):
                 with self.subTest(token=token, field=field):
                     self.replay(st+field+token+'\n', '', False)
             self.replay(st, 'join '+token+'\n', False)

@@ -202,50 +202,6 @@ def subst (m : List (String × SExpr)) : SExpr → SExpr
   | .slice a lo hi => .slice (subst m a) (subst m lo) (subst m hi)
   | .withx a puts => .withx (subst m a) (subst m puts)
 
-/-- A number plus multiples of arguments. -/
-def linear (nums : List String) : SExpr → Option (Int × List (String × Int))
-  | .num n => some (n, [])
-  | .name x => if nums.contains x then some (0, [(x, 1)]) else none
-  | .bin op a b =>
-    match linear nums a, linear nums b with
-    | some (j, xs), some (k, ys) =>
-      if op == "+" then some (j + k, xs ++ ys)
-      else if op == "-" then some (j - k, xs ++ ys.map fun (x, c) => (x, -c))
-      else if op == "*" && xs.isEmpty then some (j * k, ys.map fun (x, c) => (x, j * c))
-      else if op == "*" && ys.isEmpty then some (j * k, xs.map fun (x, c) => (x, k * c))
-      else none
-    | _, _ => none
-  | _ => none
-
-/-- What the caller sees to, of numbers: a bound of one argument, or that a sum is no less than zero. -/
-def require (c : Contract) (nums : List String) (e : SExpr) : Except String Contract := do
-  let isNum (x : String) := nums.contains x
-  match e with
-  | .bin ">=" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 then return { c with atLeast := c.atLeast ++ [(x, k.toNat)] }
-  | .bin "<=" (.num k) (.name x) => if isNum x && 0 ≤ k && k < M64 then return { c with atLeast := c.atLeast ++ [(x, k.toNat)] }
-  | .bin "<" (.num k) (.name x) => if isNum x && 0 ≤ k && k < M64 - 1 then return { c with atLeast := c.atLeast ++ [(x, k.toNat + 1)] }
-  | .bin "<" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 then return { c with bounds := c.bounds ++ [(x, k.toNat)] }
-  | .bin "<=" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 - 1 then return { c with bounds := c.bounds ++ [(x, k.toNat + 1)] }
-  | .bin "<=" (.bin "+" (.bin "*" (.num m) (.name x)) (.num j)) (.num k) =>
-    if isNum x && 0 < m && 0 ≤ j && j ≤ k && (k - j) / m < M64 - 1 then
-      return { c with bounds := c.bounds ++ [(x, ((k - j) / m).toNat + 1)] }
-  | _ => pure ()
-  let .bin op a b := e | throw "contract: a condition that is no comparison of numbers"
-  let (some a, some b) := (linear nums a, linear nums b) | throw "contract: a condition that is not linear in the numbers given"
-  let atLeastZero (less more : Int × List (String × Int)) (by_ : Int) : Int × List (String × Int) :=
-    (more.1 - less.1 - by_, nums.filterMap fun x =>
-      let total (ts : List (String × Int)) := ((ts.filter (·.1 == x)).map (·.2)).sum
-      let k := total more.2 - total less.2
-      if k == 0 then none else some (x, k))
-  let lines ← match op with
-    | "<=" => pure [atLeastZero a b 0]
-    | "<" => pure [atLeastZero a b 1]
-    | ">=" => pure [atLeastZero b a 0]
-    | ">" => pure [atLeastZero b a 1]
-    | "==" => pure [atLeastZero a b 0, atLeastZero b a 0]
-    | _ => throw s!"contract: a condition with `{op}`"
-  return { c with preLines := c.preLines ++ lines }
-
 /-- The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it; each number below 2^63. -/
 def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : OExpr) : Except String (Nat × Option StackBits) := do
   let constOf (e : OExpr) := (AccordRead.constOf e).filter (· < 2 ^ 63)
@@ -310,7 +266,7 @@ def whole (p : Param) (parts : List (Option (Nat × Nat))) : Bool :=
 def factOf (number : OExpr → Except String SExpr) (bools : List String) : Bool → OExpr → Except String SExpr
   | neg, .bool b => .ok (if b != neg then .bin "==" (.num 0) (.num 0) else .bin "<" (.num 0) (.num 0))
   | neg, .un "!" e => factOf number bools (!neg) e
-  | neg, .ident x => if bools.contains x then .ok (.bin "==" (.name x) (.num (if neg then 0 else 1))) else .error "contract: a promise that is no comparison"
+  | neg, .ident x => if bools.contains x then .ok (.bin "==" (.name x) (.num (if neg then 0 else 1))) else .error "contract: an assertion that is no comparison"
   | neg, .ifx c a b => do
     .ok (.bin "||" (both (← factOf number bools false c) (← factOf number bools neg a)) (both (← factOf number bools true c) (← factOf number bools neg b)))
   | neg, .bin op a b => do
@@ -326,8 +282,8 @@ def factOf (number : OExpr → Except String SExpr) (bools : List String) : Bool
       | "<=", false | ">", true => compare "<="
       | ">", false | "<=", true => compare ">"
       | ">=", false | "<", true => compare ">="
-      | _, _ => throw "contract: a promise that is no comparison"
-  | _, _ => .error "contract: a promise that is no comparison"
+      | _, _ => throw "contract: an assertion that is no comparison"
+  | _, _ => .error "contract: an assertion that is no comparison"
 where
   both (x y : SExpr) : SExpr :=
     let sure := SExpr.bin "==" (.num 0) (.num 0)
@@ -375,25 +331,16 @@ def namedAll (arrays : List Param) : List OExpr → StateT Places (Except String
   | e :: es => return (← named arrays e) :: (← namedAll arrays es)
 end
 
-/-- `a.u64(8) < N`, `a[3] <= N`: the place in `a` as (its first byte, how many bytes), and the first number too great. -/
-def fieldBound (arrays : List Param) (e : OExpr) : Except String (Option (String × Nat × Nat × Nat)) := do
-  let .bin op place n := e | return none
-  if op != "<" && op != "<=" then return none
-  let some (p, i, unit, size) := placeIn arrays place | return none
-  let (some i, some n) := (constOf i, constOf n) | throw s!"contract: a bound in `{p.name}` that is no number"
-  let n := if op == "<=" then n + 1 else n
-  if n == 0 || i * unit + size > p.size then throw s!"contract: no such bound in `{p.name}`"
-  return some (p.name, i * unit, size, n)
-
 def ENTRY : String := "contract: in a promise, an array that is written is named by its elements at numbers (`d[3]`), and what it held is `old(d)`; of an `out` array that is not known"
 
 /-! ## The contract -/
 
-/-- In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). And nothing is said of what an `out` array held. -/
+/-- In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). In `requires` (`!promised`), `old` does not stand. And nothing is said of what an `out` array held. -/
 def entryOnly (c : OContract) (promised : Bool) (e : OExpr) : Bool :=
   let all := nodes e
   let uses (a : String) (es : List OExpr) := (es.filter fun | .ident x => x == a | _ => false).length
   let old := all.flatMap fun | .call "old" [x] => nodes x | _ => []
+  (promised || !all.any fun | .call "old" _ => true | _ => false) &&
   c.params.all fun p => (p.mode != "out" || uses p.name all == 0) && (p.mode != "mut" || !promised || uses p.name all == uses p.name old)
 
 /-- An expression and all that is in it, from left to right. -/
@@ -451,11 +398,12 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     if !p.isArray then
       let x := SExpr.name p.name
       if let some (lo, hi) := p.range then
-        if lo > 0 then k ← require k nums (.bin ">=" x (.num lo))
-        if hi < 2 ^ 64 then k ← require k nums (.bin "<" x (.num hi))
+        if lo > 0 then k := { k with asks := k.asks ++ [.bin ">=" x (.num lo)] }
+        if hi < 2 ^ 64 then k := { k with asks := k.asks ++ [.bin "<" x (.num hi)] }
       for (v, e) in p.preds do
         for e in conj e do
-          k ← require k nums (subst [(v, x)] (← lowerTest ds [(v, p.ty.value)] e))
+          let fact ← factOf (lower ds [(v, p.ty.value)] none) [] false e
+          k := { k with asks := k.asks ++ [subst [(v, x)] fact] }
   for (p, i) in c.params.zipIdx do
     for q in c.params.drop (i + 1) do
       if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
@@ -475,9 +423,8 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         for b in names.drop (i + 1) do
           if !k.disjoint.contains (a, b, n) then k := { k with disjoint := k.disjoint ++ [(a, b, n)] }
     | _ =>
-      match ← fieldBound (arrays.filter (·.mode != "out")) e with
-      | some b => k := { k with regBounds := k.regBounds ++ [b] }
-      | none => k ← require k nums (← of false e (lowerTest ds scope))
+      let fact ← factOf (number scope false) [] false e
+      k := { k with asks := k.asks ++ [fact] }
   for p in arrays do
     if p.ty matches .array (.prim "u32") _ then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }
@@ -541,11 +488,13 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   if let (some r, some e) := (c.ret, k.returns) then
     if r.vartime && !k.traceClean e then throw "contract: a `vartime` result that depends on what is kept out of the trace"
   let named := nameResult (c.ret.any (·.vartime)) k value
-  return ((← fns.mapM (lowerSpecFn ds)) ++ named.1, named.2)
+  let defs := (← fns.mapM (lowerSpecFn ds)) ++ named.1
+  let c := named.2
+  return (defs, { c with defs := if c.asks.all (Ode.closedSExpr []) then [] else defs })
 
 /-- Every expression in a contract. -/
 def expressions (c : Contract) : List SExpr :=
-  c.returns.toList ++ c.traceExprs ++ c.postFacts ++ c.ensures.flatMap (fun e => [e.lo, e.hi, e.value])
+  c.asks ++ c.returns.toList ++ c.traceExprs ++ c.postFacts ++ c.ensures.flatMap (fun e => [e.lo, e.hi, e.value])
 
 /-- The contract and its definitions use only those definitions and the language's own. -/
 def closed (defs : List Def) (c : Contract) : Bool :=
@@ -557,7 +506,7 @@ def readFunction (arm64 : Bool) (bytes : ByteArray) : Except String (List Def ×
   let some text := String.fromUTF8? bytes | throw "contract: the bytes are not UTF-8"
   let (fns, c) ← parseContract (← tokenize text)
   let (defs, c) ← contractOf arm64 fns c
-  if !closed defs c then throw "contract: it uses a definition that is not in it"
+  if !closed defs c || !c.asksOk defs then throw "contract: it uses a definition that is not in it"
   return (defs, c)
 
 end FnRead

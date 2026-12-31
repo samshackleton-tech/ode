@@ -1197,7 +1197,6 @@ structure Piece.Grown (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node
   area : q.area = p.area
   lo : q.lo = p.lo
   len : q.len = p.len
-  bounds : q.bounds = p.bounds
   quiet : q.quiet = p.quiet
   nonempty : q.says ≠ [] → p.says ≠ []
   good : p.good ctx s0 ρ → q.good ctx s0 ρ'
@@ -1205,7 +1204,7 @@ structure Piece.Grown (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node
 
 theorem Piece.Grown.tells {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {ρ' : Nat → Int} {T' : List Node} {p q : Piece}
     (g : p.Grown ctx s0 ρ T ρ' T' q) (h : q.tells) : p.tells :=
-  h.imp g.nonempty (Or.imp (fun h => g.bounds ▸ h) (fun h => g.quiet ▸ h))
+  h.imp g.nonempty (fun h => g.quiet ▸ h)
 
 def AllGrown (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (ρ' : Nat → Int) (T' : List Node) : List Piece → List Piece → Prop
   | [], [] => True
@@ -1265,7 +1264,7 @@ theorem MemOk.grow {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List 
     (h : MemOk ctx s0 ρ T ps mem) (g : AllGrown ctx s0 ρ T ρ' T' ps qs) (wf : ∀ p ∈ ps, p.wf n t) (ag : Agree n ρ ρ') :
     MemOk ctx s0 ρ' T' qs mem := by
   have b : ∀ p ∈ ps, bounded n p.lo ∧ bounded n p.len := fun p hp => ⟨(wf p hp).lo, (wf p hp).len⟩
-  refine ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q mq o k bd hb all => ?_⟩
+  refine ⟨fun a x q hq => ?_, fun q hq => ?_⟩
   · obtain ⟨p, hp, gr⟩ := AllGrown.first ag b g hq
     have so := h.so a x p hp
     have m := newest_mem hp
@@ -1274,18 +1273,11 @@ theorem MemOk.grow {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List 
     exact gr.says x _ m.2.2.1 m.2.2.2 so.says
   · obtain ⟨p, mp, gr⟩ := AllGrown.mem g q hq
     exact gr.good (h.good p mp)
-  · by_cases k0 : k = 0
-    · subst k0
-      obtain ⟨p, mp, gr⟩ := AllGrown.mem g q mq
-      exact h.below a p mp o 0 bd (gr.bounds ▸ hb) fun j hj => absurd hj (Nat.not_lt_zero _)
-    · have h0 := all 0 (by omega)
-      obtain ⟨p, hp, gr⟩ := AllGrown.first ag b g h0
-      exact h.below a p (newest_mem hp).1 o k bd (gr.bounds ▸ hb) fun j hj => (AllGrown.same ag b g (all j hj) h0).trans hp
 
 theorem Piece.Grown.same {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {p : Piece}
     (wf : p.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
     (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T') : p.Grown ctx s0 ρ T ρ' T' p :=
-  ⟨rfl, rfl, rfl, rfl, rfl, fun h => h, Piece.good_agree wf a, fun _ _ _ _ h y hy => Says.so_mono (wf.says y hy) a hw ha e (h y hy)⟩
+  ⟨rfl, rfl, rfl, rfl, fun h => h, Piece.good_agree wf a, fun _ _ _ _ h y hy => Says.so_mono (wf.says y hy) a hw ha e (h y hy)⟩
 
 theorem byte_low (v k : Nat) (hk : k < 4) : v % 4294967296 / 256 ^ k % 256 = v / 256 ^ k % 256 := by
   rcases lt4 hk with rfl | rfl | rfl | rfl <;> simp only [Nat.reducePow, Nat.div_one] <;> omega
@@ -1324,7 +1316,7 @@ theorem Piece.addWords {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     (h : ∀ x b, ev ρ p.lo ≤ x → x < ev ρ p.hi → (∀ y ∈ p.says, y.so ctx s0 ρ s.terms (ev ρ p.lo) x b) → (Says.words ids).so ctx s0 ρ' s'.terms (ev ρ p.lo) x b) :
     p.Worded ctx s0 st ρ s ({ p with says := p.says ++ [.words ids] }, s') := by
   have hp' := hp.wf_mono c.mono e.le
-  refine ⟨ρ', c, e, ⟨hp'.lo, hp'.len, fun y hy => ?_⟩, ⟨rfl, rfl, rfl, rfl, rfl, fun _ => ne, fun hg y hy => ?_, fun x b h1 h2 so y hy => ?_⟩⟩
+  refine ⟨ρ', c, e, ⟨hp'.lo, hp'.len, fun y hy => ?_⟩, ⟨rfl, rfl, rfl, rfl, fun _ => ne, fun hg y hy => ?_, fun x b h1 h2 so y hy => ?_⟩⟩
   · rcases List.mem_append.mp hy with hy | hy
     · exact hp'.says y hy
     · rw [List.mem_singleton.mp hy]; exact lt
@@ -1511,7 +1503,7 @@ theorem Piece.withWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : S
 theorem Piece.Grown.then {ctx : Ctx} {s0 : State} {ρ ρ1 ρ2 : Nat → Int} {T T1 T2 : List Node} {n1 : Nat} {p q : Piece} (g : p.Grown ctx s0 ρ T ρ1 T1 q)
     (wf : q.wf n1 T1.length) (a : Agree n1 ρ1 ρ2) (hw : WFT T1) (ha : ∀ (j : Nat) (r : Row), T1[j]? = some (Node.atom r) → bounded n1 r) (e : Ext T1 T2) :
     p.Grown ctx s0 ρ T ρ2 T2 q :=
-  ⟨g.area, g.lo, g.len, g.bounds, g.quiet, g.nonempty, fun h => Piece.good_agree wf a (g.good h),
+  ⟨g.area, g.lo, g.len, g.quiet, g.nonempty, fun h => Piece.good_agree wf a (g.good h),
    fun x b h1 h2 so y hy => Says.so_mono (wf.says y hy) a hw ha e (g.says x b h1 h2 so y hy)⟩
 
 theorem AllGrown.from {ctx : Ctx} {s0 : State} {ρ ρ1 ρ2 : Nat → Int} {T T1 T2 : List Node} {n : Nat} (a : Agree n ρ ρ1) (hw : WFT T)
@@ -1523,7 +1515,7 @@ theorem AllGrown.from {ctx : Ctx} {s0 : State} {ρ ρ1 ρ2 : Nat → Int} {T T1 
   | p :: ps, q :: qs, wf, g => by
     have wp := wf p (List.mem_cons_self ..)
     have el := ev_agree wp.lo a; have eh := ev_agree wp.len a
-    refine ⟨⟨g.1.area, g.1.lo, g.1.len, g.1.bounds, g.1.quiet, g.1.nonempty, fun h => g.1.good (Piece.good_agree wp a h), fun x b h1 h2 so => ?_⟩,
+    refine ⟨⟨g.1.area, g.1.lo, g.1.len, g.1.quiet, g.1.nonempty, fun h => g.1.good (Piece.good_agree wp a h), fun x b h1 h2 so => ?_⟩,
             AllGrown.from a hw ha e (fun q hq => wf q (List.mem_cons_of_mem _ hq)) g.2⟩
     rw [Piece.ev_hi] at h2
     rw [el]
@@ -1563,7 +1555,7 @@ theorem Sym.touchThese_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sy
     (hj : ∀ p, which p = true → ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = m ∧ r = i) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchThese ctx which j) st ∧ Ext s.terms (s.touchThese ctx which j).terms := by
   unfold Sym.touchThese
-  have none : MemOk ctx s0 ρ s.terms [] st.mem := ⟨(fun _ _ _ h => nomatch h), (fun _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+  have none : MemOk ctx s0 ρ s.terms [] st.mem := ⟨(fun _ _ _ h => nomatch h), (fun _ h => nomatch h)⟩
   have H0 : Holds ctx s0 ρ { s with mem := [] } st := { H with pieces := none }
   have wf0 : WF ctx { s with mem := [] } := { wf with words := wf.words.mono rfl rfl (Nat.le_refl _), pieces := fun _ h => nomatch h }
   obtain ⟨ρ', c, e, w, g⟩ := withWordsAll_sound hj s.mem H0 wf0 wf.pieces H.pieces.good
@@ -3547,8 +3539,7 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     {q : Piece} {n : Nat} {mem : Nat → Byte} (hlen : ev ρ q.len = n) (hin : ∀ k : Nat, k < n → q.area.inside ctx s0 (ev ρ q.lo + k))
     (other : ∀ y, (∀ k : Nat, k < n → y ≠ q.area.addr ctx s0 (ev ρ q.lo + k)) → mem y = st.mem y)
     (good : q.good ctx s0 ρ)
-    (so : ∀ k : Nat, k < n → ∀ y ∈ q.says, y.so ctx s0 ρ s.terms (ev ρ q.lo) (ev ρ q.lo + k) (mem (q.area.addr ctx s0 (ev ρ q.lo + k))))
-    (below : ∀ o m b, (o, m, b) ∈ q.bounds → (∀ k : Nat, k < m → q.has ρ q.area (o + k)) → load mem (q.area.addr ctx s0 o) m < b) :
+    (so : ∀ k : Nat, k < n → ∀ y ∈ q.says, y.so ctx s0 ρ s.terms (ev ρ q.lo) (ev ρ q.lo + k) (mem (q.area.addr ctx s0 (ev ρ q.lo + k)))) :
     Holds ctx s0 ρ (s.write q) { st with mem := mem } := by
   have mine : ∀ {a x}, q.has ρ a x → a = q.area ∧ ∃ k : Nat, k < n ∧ x = ev ρ q.lo + k := fun {a x} h => by
     obtain ⟨h1, h2, h3⟩ := h
@@ -3559,7 +3550,7 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     other _ fun k hk e => by
       obtain ⟨rfl, rfl⟩ := E.addr_inj hi (hin k hk) e
       exact h ⟨rfl, by omega, by rw [Piece.ev_hi, hlen]; omega⟩
-  refine { H with mem := fun a h1 h2 => ?_, pieces := ⟨fun a x p hp => ?_, fun p hp => ?_, fun a p hp o m b hb all => ?_⟩ }
+  refine { H with mem := fun a h1 h2 => ?_, pieces := ⟨fun a x p hp => ?_, fun p hp => ?_⟩ }
   · refine (other a fun k hk e => ?_).trans (H.mem a h1 h2)
     rcases E.write_ok (hin k hk) with g | g <;> rw [← e] at g
     · rw [h1] at g; cases g
@@ -3579,34 +3570,6 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
   · rcases List.mem_cons.mp hp with rfl | hp
     · exact good
     · exact H.pieces.good p (List.mem_filter.mp hp).1
-  · by_cases m0 : m = 0
-    · subst m0
-      have zero : 0 < b := by
-        rcases List.mem_cons.mp hp with rfl | hp
-        · exact below o 0 b hb fun k hk => absurd hk (Nat.not_lt_zero _)
-        · exact H.pieces.below a p (List.mem_filter.mp hp).1 o 0 b hb fun k hk => absurd hk (Nat.not_lt_zero _)
-      exact zero
-    · by_cases hq : q.has ρ a o
-      · have h0 := all 0 (by omega)
-        have : p = q := by unfold Sym.write at h0; rw [newest_cons_has (by simpa using hq)] at h0; injection h0 with h0; exact h0.symm
-        subst this
-        obtain ⟨rfl, _⟩ := mine hq
-        exact below o m b hb fun k hk => (newest_mem (all k hk)).2
-      · have h0 := all 0 (by omega)
-        rw [Int.ofNat_zero, Int.add_zero] at h0
-        have old : ∀ k : Nat, k < m → ¬ q.has ρ a (o + k) := fun k hk hh => by
-          have := all k hk
-          unfold Sym.write at this; rw [newest_cons_has hh] at this; injection this with this; subst this
-          exact hq (newest_mem h0).2
-        have now : ∀ k : Nat, k < m → newest ρ a (o + k) s.mem = some p := fun k hk => newest_write (old k hk) ▸ all k hk
-        have ha : p.area = a := (newest_mem h0).2.1
-        have ins : ∀ k : Nat, k < m → a.inside ctx s0 (o + k) := fun k hk => ha ▸ (H.pieces.so a _ p (now k hk)).inside (Or.inr (Or.inl (List.ne_nil_of_mem hb)))
-        have i0 : a.inside ctx s0 o := by have := ins 0 (by omega); rwa [Int.ofNat_zero, Int.add_zero] at this
-        show load mem (a.addr ctx s0 o) m < b
-        rw [load_congr mem st.mem _ _ fun y h1 h2 => by
-          have := rest (old (y - a.addr ctx s0 o) (by omega)) (ins _ (by omega))
-          rw [E.addr_add i0, show a.addr ctx s0 o + (y - a.addr ctx s0 o) = y by omega] at this; exact this]
-        exact H.pieces.below a p (newest_mem (now 0 (by omega))).1 o m b hb now
 
 theorem WF.write {ctx : Ctx} {s : Sym} (wf : WF ctx s) {q : Piece} (hq : q.wf s.nvars s.terms.length) : WF ctx (s.write q) :=
   { wf with
@@ -3628,7 +3591,7 @@ theorem MemMarksOk.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     rwa [show ev ρ r.lo + ((x - ev ρ r.lo).toNat : Int) = x by omega] at this
   · rw [newest_write h] at hr
     have ha : r.area = a := (newest_mem hr).2.1
-    have hi := (H.pieces.so a x r hr).inside (Or.inr (Or.inr hc))
+    have hi := (H.pieces.so a x r hr).inside (Or.inr hc)
     rw [ha] at hi
     refine (other _ fun k hk e => ?_).trans (Mm a x r hr hc)
     obtain ⟨rfl, rfl⟩ := E.addr_inj hi (hin k hk) e
@@ -3739,7 +3702,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     · refine MemMarksOk.write E c.holds hlen' hin (fun y hy => ?_) (fun hq => by cases hq) Mm
       unfold markBytes
       rw [ite_eq_right fun g => hy (y - a) (by omega) (by rw [at']; omega)]
-    · refine c.holds.write E hlen' hin (fun y hy => storeWords_other _ _ _ _ ?_) (fun y hy => ?_) (fun k hk y hy => ?_) (fun _ _ _ hb => by cases hb)
+    · refine c.holds.write E hlen' hin (fun y hy => storeWords_other _ _ _ _ ?_) (fun y hy => ?_) (fun k hk y hy => ?_)
       · rcases Nat.lt_or_ge y a with g | g
         · exact Or.inl g
         · refine Or.inr (Nat.le_of_not_lt fun g2 => hy (y - a) (by omega) (by rw [at']; omega))
