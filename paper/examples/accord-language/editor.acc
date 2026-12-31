@@ -8,7 +8,7 @@ definition Writer = spec @writer
 definition question = "GET /latest-version\n"
 
 // Says little about what the editor does, and limits what it can send. It does
-// not limit how often it sends, or when.
+// not limit how much of the question it sends, how often, or when.
 program spec
     takes keys: Reader, screen: Writer, documents: Directory, net: Network
     returns status: u8
@@ -16,6 +16,8 @@ program spec
     others may use documents
     may reveal everything
     may use any stack
+    may run forever
+    requires net.connections = []
     always every c in net.connections has c.host = "updates.example.com"
     always every c in net.connections has
         len(c.sent) <= len(question) and c.sent = question[0..<len(c.sent)]

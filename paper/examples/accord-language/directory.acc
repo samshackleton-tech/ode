@@ -1,6 +1,6 @@
 accord 1
 
-definition File = { path: []u8, content: []u8 }
+definition File = kind { path: []u8, content: []u8 }
 
 definition saved(files: []File, new: File) =
     if some file in files has file.path = new.path
