@@ -21,6 +21,7 @@ procedure accept
     may change connections
     may reveal everything
     may use 256 bytes of stack
+    may run forever
     ensures opened(old connections, connections, number)
     leaves open connections, number
 
@@ -30,6 +31,7 @@ procedure connect
     may change connections
     may reveal everything
     may use 256 bytes of stack
+    may run forever
     ensures opened(old connections, connections, number)
     ensures if number >= 0 then connections[number].host = host
     leaves open number
@@ -40,6 +42,7 @@ procedure send
     may change connections
     may reveal everything
     may use 256 bytes of stack
+    may run forever
     requires c < len(connections)
     ensures -1 <= count <= len(data)
     ensures connections = (list i in 0..<len(old connections) of

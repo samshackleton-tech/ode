@@ -12,6 +12,7 @@ procedure spec
     may change output
     may reveal everything
     may use 128 bytes of stack
+    may run forever
     always begins(output.written, old output.written)
     always begins(old output.written ++ data, output.written)
     ensures if done then output.written = old output.written ++ data
