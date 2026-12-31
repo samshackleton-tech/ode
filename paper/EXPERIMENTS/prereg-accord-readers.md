@@ -13,6 +13,6 @@ Registered before any model was asked. The contracts are in `paper/examples/acco
 
 ## Amendment before the second round
 
-In the first round, two of the five models were not available, so 18 of 30 readers answered. The order of `every` made no difference (52 and 51 right of 54 on the six questions named above), and it is chosen by a reason instead: with `a and b for every i in ...` a reader cannot see whether `every` covers `a`.
+In the first round, two of the five models were not available, so 18 of 30 readers answered. The order of `every` made no difference (54 and 53 right of 54 on the six questions named above), and it is chosen by a reason instead: with `a and b for every i in ...` a reader cannot see whether `every` covers `a`.
 
 The second round asks the same questions of readers who have the report. The two missing models are replaced by `google/gemini-3.8-flash` and `mistralai/mistral-large-4-0`. All readers see `every` in front. A question that fewer than 13 of 15 get right marks a passage of the report to rewrite.
