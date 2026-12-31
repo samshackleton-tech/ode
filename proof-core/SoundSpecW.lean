@@ -3227,46 +3227,36 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0) {e : Ensure} 
 
 /-! ## An `ensures` as a whole -/
 
-/-- Rows the proof file gives and the verifier has shown join the facts (`symKnow`): what the verifier
-holds is still so, of the same state of the machine and the same unknowns. (Whatever the advice is: it
-only words what is printed where a proof has run out.) -/
-theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ : Nat → Int} {st : State} :
-    ∀ (fuel : Nat) {s s' : Sym} {items rest : Items}, symKnow advice fuel s items = .ok (s', rest) →
-      Holds ctx s0 ρ s st → WF ctx s → Carried ctx s0 ρ s ρ s' st
-  | 0, s, s', items, rest, h, H, wf => by
-    simp only [symKnow] at h
-    have hs := V.pure_ok h
-    injection hs with heq _; subst s'
-    exact Carried.here H wf
-  | fuel + 1, s, s', items, rest, h, H, wf => by
-    simp only [symKnow] at h
-    obtain ⟨g, r1, _, h⟩ := V.bind_ok h
-    cases g with
-    | none =>
-      have hs := V.pure_ok h
-      injection hs with heq _; subst s'
-      exact Carried.here H wf
-    | some g =>
-      simp only at h
-      split at h
-      next hb =>
-        obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-        have hrow : g.holds ρ := entail_sound e2 ρ H.facts
-        have C := symKnow_sound fuel h
-          (⟨H.entry, H.reg, H.small, H.zf, H.cf, fun g' m => by
-              rcases Facts.mem_more.mp m with rfl | m
-              · exact hrow
-              · exact H.facts g' m,
-            H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩ :
-            Holds ctx s0 ρ { s with facts := [g] ++ s.facts } st)
-          ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun g' m => by
-              rcases Facts.mem_more.mp m with rfl | m
-              · exact hb
-              · exact wf.facts g' m,
-            wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
-        exact ⟨C.agree, C.mono, C.holds, C.wf, C.ext⟩
-      next => exact (refuse_ok h).elim
+theorem withRow_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {g : Row} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : withRow ctx s g items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    Carried ctx s0 ρ s ρ s' st ∧ s' = { s with facts := [g] ++ s.facts } := by
+  unfold withRow at h
+  split at h
+  next hb =>
+    obtain ⟨_, _, e, h⟩ := V.bind_ok h
+    cases V.pure_ok h
+    have b : bounded s.nvars g := by simpa [bounded] using hb
+    obtain ⟨_, _, hg⟩ := byCases_sound (row := none) (G := 0 ≤ ev ρ g) E (fun _ h => by simp [noRow] at h; exact (refuse_ok h).elim) (fun {_ _ ρt _ _} c h => by
+      obtain ⟨_, _, e, h⟩ := V.bind_ok h
+      cases V.pure_ok h
+      exact ⟨ρt, Carried.here c.holds c.wf, by rw [ev_agree b c.agree]; exact entail_sound e ρt c.holds.facts⟩) CASES_DEPTH (Carried.here H wf) e
+    exact ⟨supposed H wf b hg, rfl⟩
+  next => exact (refuse_ok h).elim
 
+/-- Rows that the proof gives and the verifier has shown join the facts. (Whatever the advice is: it only words what is printed where a proof has run out.) -/
+theorem symKnow_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {advice : Sym → List Row} {ρ : Nat → Int} {st : State} :
+    ∀ (fuel : Nat) {s s' : Sym} {items rest : Items}, symKnow ctx advice fuel s items = .ok (s', rest) →
+      Holds ctx s0 ρ s st → WF ctx s → Carried ctx s0 ρ s ρ s' st
+  | 0, _, _, _, _, h, H, wf => by simp only [symKnow] at h; cases V.pure_ok h; exact Carried.here H wf
+  | fuel + 1, _, _, _, _, h, H, wf => by
+    simp only [symKnow] at h
+    obtain ⟨g, _, _, h⟩ := V.bind_ok h
+    cases g with
+    | none => cases V.pure_ok h; exact Carried.here H wf
+    | some g =>
+      obtain ⟨_, _, e, h⟩ := V.bind_ok h
+      have c := (withRow_sound E e H wf).1
+      exact c.then (symKnow_sound E fuel h c.holds c.wf)
 
 /-- To put the words of a run into the table changes nothing of what is known. -/
 theorem Sym.touchNamed_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (run : String) : ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchNamed ctx run) st := by
@@ -3289,7 +3279,7 @@ theorem symEnsure_sound {p : Program} (E : Setting ctx p s0) {env : List (String
     | true =>
       obtain ⟨t, r3, hk, h1⟩ := V.bind_ok h1
       obtain ⟨ρt, ct⟩ := Sym.touchNamed_sound H wf e.run
-      have c := ct.then (symKnow_sound KNOWN hk ct.holds ct.wf)
+      have c := ct.then (symKnow_sound E KNOWN hk ct.holds ct.wf)
       split at h1
       next he =>
         have := V.pure_ok h1; injection this with h2 _; injection h2 with h2 h3; subst h2 h3

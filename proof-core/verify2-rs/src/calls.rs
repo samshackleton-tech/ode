@@ -11,7 +11,7 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, pop_words, quot_rem, sym_know,
+    as_num_with_row, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, pop_next, pop_words, quot_rem, suppose,
     weval,
 };
 use crate::lists::{indexed, lists_by, promised, Each};
@@ -19,7 +19,7 @@ use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, A
 use crate::outputs::{at_places, check_below};
 use crate::parser::{ArgKind, FnArg, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    filled, fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
+    filled, fn_trace_clean, sexpr_all_clean, sexpr_is_num, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -1623,7 +1623,7 @@ pub fn do_sym_call(
     extra: i64,
     is_tail: bool,
     stream: &mut ProofStream<'_>,
-) -> Result<Vec<SymState>, String> {
+) -> Result<SymState, String> {
     let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
     let c_keeps = callee_keeps_set(ctx.is_arm, c);
     let cruns = c_runs(c, &c_arg_regs)?;
@@ -1632,7 +1632,7 @@ pub fn do_sym_call(
     }
 
     needs_of(ctx, c)?;
-    sym_know(&mut st, stream, 200)?;
+    pop_next(stream);
     let cenv_num: HashMap<String, Row> = c
         .args
         .iter()
@@ -1668,26 +1668,6 @@ pub fn do_sym_call(
     let apart = check_call_disjoint(ctx, c, &c_arg_regs, &st);
     let quiet = check_call_quiet_with_hidden(ctx, &st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm);
     let clean_ret = call_returns_clean(ctx, &st, c, &c_arg_regs, &cruns, callee_nm);
-    let mut said = Ok(());
-    if !is_tail && !c.post_facts.is_empty() {
-        let has_res = c.returns.is_some() || c.result.is_some();
-        let pre_marks = &st.marks;
-        let clean_name = |x: &str| {
-            if has_res && (x == "result" || c.result.as_deref() == Some(x)) {
-                clean_ret
-            } else {
-                !c.places.iter().any(|p| p.0 == x) && c.args
-                    .iter()
-                    .zip(&c_arg_regs)
-                    .find(|(a, _)| matches!(a.kind, ArgKind::Number) && a.name == x)
-                    .is_some_and(|(_, rn)| !pre_marks[rn])
-            }
-        };
-        if c.post_facts.iter().any(|pf| sexpr_has_or(pf) && !sexpr_names_ok(pf, &clean_name)) {
-            said = Err("a disjunctive `postfact` may only depend on values allowed in the trace".to_string());
-        }
-    }
-
     // what it was given, by its names, where what it promises beside equations speaks of it (`Core.givenAtCall`)
     let given = if c.post_facts.is_empty() { HashMap::new() } else { call.env(&mut st, true)? };
     // where each array lies that it is given to write (`Core.runLies`)
@@ -1696,15 +1676,15 @@ pub fn do_sym_call(
     call.run(&mut st, stream)?;
     apart?;
     quiet?;
-    said?;
     if clean_ret {
         st.marks.insert(callee_ret_reg(ctx.is_arm, c), false);
     }
     if c.post_facts.is_empty() {
-        return Ok(vec![st]);
+        return Ok(st);
     }
     let mut names = given;
     names.extend(at_places(ctx, &|run| runs.get(run).copied(), &c.places, &mut st, stream)?);
     let names = with_result(c, &st.regs[&callee_ret_reg(ctx.is_arm, c)], names);
-    assume_facts_many(ctx, &c.post_facts, &names, vec![st], stream)
+    c.post_facts.iter().try_for_each(|pf| suppose(ctx, pf, &names, &mut st, stream))?;
+    Ok(st)
 }

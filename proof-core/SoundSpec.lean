@@ -1282,6 +1282,7 @@ theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
       spec := fun f hf => (List.mem_append.mp hf).elim (hsb f) fun h => SFact.bounded_mono le (wf.spec f h)
       words := wf.words.mono rfl rfl le
       known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m)
+      choices := fun x m => (wf.choices x m).mono le
       pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _) }
 
 /-- What is asked of a way to go one level down: what is held after a use of a definition was opened is so, and what an expression is worked out to be is what
@@ -4498,7 +4499,7 @@ theorem Holds.withSpec {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
      cases m with
      | head => exact hf
      | tail _ m => exact H.spec g m,
-   H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+   H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
 
 theorem WF.withSpec {s : Sym} (wf : WF ctx s) (f : SFact) (hf : f.bounded s.nvars) : WF ctx { s with spec := f :: s.spec } :=
   { wf with

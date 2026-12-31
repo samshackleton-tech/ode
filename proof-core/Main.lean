@@ -60,9 +60,11 @@ statement's kinds in it is refused.
                               the constant and each coefficient times the variable at COL must be at least 0.
     t NAME [N]                a word that a rule of the verifier reads where it has come to (`live`, `lt`,
                               `open 2`, …): the lines stand in the order in which the verifier comes to them
-    k ID                      before a call or an `ensures` of a run of words, prove row ID from the facts
-                              and then keep it too. `t next` ends the rows of that point.
-    t split                   followed by `k ID`: show the return under row ID and under its negation
+    k ID                      before an `ensures` of a run of words, prove row ID from the facts and then
+                              keep it too (`t next` ends the rows of that point); after `t at PC`, before the
+                              instruction at PC
+    t either N                show what follows under each side of known choice N, in turn
+    t split                   followed by `k ID`: show what follows under row ID and under its negation
     q ID… [| I A J B D …]     one atomic arithmetic refutation: one or more premise row IDs, then optional
                               5-tuple decimal steps after `|` (omitting `|` sums the premises with unit
                               weights). Each premise must occur in the context; step indices are local to q.

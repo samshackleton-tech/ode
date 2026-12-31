@@ -1,6 +1,6 @@
 # Proposal: a choice is a fact, and the proof takes it apart where it is used
 
-- **Status:** amended after its four reviews (Section 7).
+- **Status:** amended after its four reviews (Section 7); built.
 - **Question:** When a verifier takes `P || Q` as known, may it keep it as it was said, instead of following the rest of the code once for `P` and once for `Q`?
 
 ## 1. Motivation

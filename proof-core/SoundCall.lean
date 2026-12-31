@@ -611,7 +611,7 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
     have hbv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
     have hev : ev ρ' (Lin.var s.nvars) = (bval : Int) := by simp [ev_var, ρ', extend]
     have hH : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, facts := [Lin.var s.nvars, Lin.sub (Lin.const 255) (Lin.var s.nvars)] ++ s.facts } st :=
-      { pieces := H'.pieces, vecIntact := H'.vecIntact,
+      { choices := H'.choices, pieces := H'.pieces, vecIntact := H'.vecIntact,
         entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, spans := H'.spans,
         spec := H'.spec, mem := H'.mem, words := H'.words, known := H'.known,
         facts := fun f mf => by
@@ -621,7 +621,7 @@ private theorem frameByteAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s
             · change 0 ≤ ev ρ' (Lin.sub (Lin.const 255) (Lin.var s.nvars)); simp only [ev_sub, ev_const, hev]; omega
             · exact H'.facts f mf }
     have hW : WF ctx { s with nvars := s.nvars + 1, facts := [Lin.var s.nvars, Lin.sub (Lin.const 255) (Lin.var s.nvars)] ++ s.facts } :=
-      { pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _),
+      { choices := fun x m => (wf.choices x m).mono le, pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _),
         regs := Nat.le_trans wf.regs le,
         reg := fun r hr => bounded_mono le (wf.reg r hr),
         zf := Flag.bounded_mono le wf.zf,
@@ -1074,6 +1074,7 @@ theorem afterCall_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : 
     spec := fun f m => SFact.bounded_mono le (wf.spec f m),
     words := ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), fun x ids h => by simp [Sym.afterCall] at h, wf.words.rotrs⟩,
     known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
+    choices := fun x m => (wf.choices x m).mono le
     pieces := fun p m => Piece.wf.wf_mono le (Nat.le_refl _) (wm.pieces p m) }
   · show bounded (s.nvars + c.regs) (if c.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
@@ -1954,6 +1955,7 @@ theorem afterCall_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   refine { H' with
     reg := fun r hr => ?_, small := hsmall, zf := trivial, cf := trivial, facts := fun f m => ?_, mem := fun a ha ho => ?_,
     words := ⟨fun x ids h => by simp [Sym.afterCall] at h⟩,
+    choices := H'.choices
     pieces := H'.pieces.forgetBelow E fun a x hi hx => hmem _ (E.above_call hsp hlow hsp0 hi hx),
     vecIntact := fun r hr => ?_ }
   · show (s2.reg r : Int) = ev _ (if c.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
@@ -2043,7 +2045,7 @@ theorem Sym.returned_sound {ctx : Ctx} {s0 st : State} {s : Sym} {c : Contract} 
         simp only [Sym.put]
         split
         · next e => rw [e]; exact ev_.symm
-        · exact H.reg r hr, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+        · exact H.reg r hr, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
     exact ⟨H'.more _ ((c.retRange.rows_spec ev_).mpr range), (wf.put c.retReg v bv).more _ (c.retRange.rows_bounded bv), rfl⟩
   · exact ⟨H.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega)), wf.more _ (all_two (bounded_sub bv br) (bounded_sub br bv)), rfl⟩
 

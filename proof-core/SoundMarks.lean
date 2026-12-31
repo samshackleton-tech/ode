@@ -824,10 +824,10 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Holds.q {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (x : SMarks) :
     Holds ctx s0 ρ { s with q := x } st :=
-  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
 
 theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :=
-  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.choices⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
     Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x, c.ext⟩
@@ -848,15 +848,10 @@ theorem jumpTarget_quiet {bind : Bind} {target : Expr} {t : Nat} (h : jumpTarget
 
 /-- At a return the verifier has let through, on x86-64, the address returned to is not marked: its eight
 bytes at the stack pointer. (On AArch64 a register holds it, and the verifier has that register as not marked.) -/
-theorem return_quiet {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
-    (M : MarksOk ctx s0 s.q st) (H : Holds ctx s0 ρ s st) (ha : ctx.contract.arm64 = false) (hsp : s.sp = some 0)
+theorem return_quiet {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {st : State}
+    (M : MarksOk ctx s0 s.q st) (ha : ctx.contract.arm64 = false) (e : st.reg RSP = s0.reg RSP)
     (hq : s.q.regq.contains RSP = true) : quietRet st = true := by
   have hreg : st.marks.reg RSP = false := M.reg RSP (List.contains_iff_mem.mp hq)
-  have e : st.reg RSP = s0.reg RSP := by
-    have h1 := H.reg RSP ctx.rsp_lt
-    have h2 := ev_isConst (ρ := ρ) hsp
-    rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2
-    omega
   have hs := E.stack
   have hslot : ctx.contract.slot = 8 := by simp only [Contract.slot, ha, Bool.false_eq_true, if_false]
   have hback : ∀ k, k < 8 → s0.marks.mem (s0.reg RSP + k) = false := by

@@ -1,5 +1,5 @@
 //! Places: where branches meet and where loops begin. What a place says is shown of every state that comes there, and is taken
-//! as known in the states that stand for all of these. What was written before (`memory.rs`) stays known, but for what the
+//! as known in the state that stands for all of these. What was written before (`memory.rs`) stays known, but for what the
 //! place says itself or drops.
 
 use std::collections::{HashMap, HashSet};
@@ -9,14 +9,14 @@ use num_traits::{One, ToPrimitive, Zero};
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::calls::{call_promise, name_words, put_unread};
 use crate::expr::{
-    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, pop_words, row_plain_eq, same_at, words_stand_at,
-    Followed, MutMode, NamedList, DEEP, LIST,
+    check_facts, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, pop_words, row_plain_eq, same_at, suppose,
+    words_stand_at, Followed, MutMode, NamedList, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
 use crate::parser::{Array, Place, PlaceArray, ProofStream};
-use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
+use crate::state::{sexpr_is_num, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
 
 fn marked_registers<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     if ctx.result_pass { &pl.marked_result } else { &pl.marked }
@@ -177,9 +177,7 @@ impl PlaceArray {
 /// What the place says is so of this state. Gives what the place's names stand for.
 fn place_shown(ctx: &FnCtx<'_>, pl: &Place, st: &mut SymState, stream: &mut ProofStream<'_>, kind: &str) -> Result<HashMap<String, SpecVal>, String> {
     let env = place_env(ctx, pl, st, kind)?;
-    for fact in &pl.facts {
-        check_fact(ctx, fact, &env, st, stream, false)?;
-    }
+    check_facts(ctx, &pl.facts, &env, st, stream, false)?;
     pl.arrays.iter().try_for_each(|said| said.shown(ctx, pl.pc, &env, st, stream))?;
     Ok(env)
 }
@@ -425,57 +423,38 @@ fn general(ctx: &FnCtx<'_>, pl: &Place, first: &SymState) -> SymState {
     g
 }
 
-/// The states that stand for every coming to the place (more than one where a clause of it is an either-or), in which what the
-/// place says is taken as known; and what the place's names stand for in them.
-pub fn general_states(
+/// The state that stands for every coming to the place, in which what the place says is taken as known; and what the place's names stand for in it.
+pub fn general_state(
     ctx: &FnCtx<'_>, pl: &Place, first: &SymState, stream: &mut ProofStream<'_>, kind: &str,
-) -> Result<(HashMap<String, SpecVal>, Vec<SymState>), String> {
-    let either_or = |x: &str| {
-        if let Some((_, r)) = pl.names.iter().find(|(name, _)| name == x) {
-            first.marks.get(r) == Some(&false)
-        } else if let Some((_, o)) = pl.frame_vars.iter().find(|(name, _)| name == x) {
-            quiet_slot(first, *o)
-        } else {
-            fn_env_arg(ctx.fn_decl, x) && !ctx.hidden.contains(x)
-        }
-    };
-    if pl.facts.iter().any(|fact| sexpr_has_or(fact) && !sexpr_names_ok(fact, &either_or)) {
-        return Err(format!("at the {kind} {} a disjunctive invariant may only depend on values allowed in the trace", pl.pc));
-    }
-    let g = general(ctx, pl, first);
+) -> Result<(HashMap<String, SpecVal>, SymState), String> {
+    let mut g = general(ctx, pl, first);
     let env = place_env(ctx, pl, &g, kind)?;
-    let mut states = assume_facts_many(ctx, &pl.facts, &env, vec![g], stream)?;
-    for g in &mut states {
-        pl.arrays.iter().try_for_each(|said| said.suppose(ctx, &env, g, stream))?;
-    }
-    Ok((env, states))
+    pl.facts.iter().try_for_each(|fact| suppose(ctx, fact, &env, &mut g, stream))?;
+    pl.arrays.iter().try_for_each(|said| said.suppose(ctx, &env, &mut g, stream))?;
+    Ok((env, g))
 }
 
 /// On first coming to a loop's place: what the place says is so of this state. Gives what of it every later coming is compared
-/// with, and the states that stand for every coming, each with its number that decreases, which is no less than zero.
+/// with, and the state that stands for every coming, with its number that decreases, which is no less than zero.
 pub fn first_coming(
     ctx: &FnCtx<'_>, pl: &Place, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<(SymState, Vec<(SymState, Option<Row>)>), String> {
+) -> Result<(SymState, SymState, Option<Row>), String> {
     clauses_ok(ctx, pl, st, "place")?;
     place_shown(ctx, pl, st, stream, "place")?;
     let mut first = st.clone();
     first.mem = remembers(ctx, pl, st);
     first.vec = kept_vectors(pl, st, st.tab.arr.len(), "place")?;
     mark_registers(ctx, pl, st, &mut first);
-    let (env, states) = general_states(ctx, pl, &first, stream, "place")?;
-    let mut all = Vec::with_capacity(states.len());
-    for mut g in states {
-        let decreases = match &pl.decreases {
-            Some(e) => {
-                let d = eval_sexpr_num(ctx, e, &env, &mut g, Some(stream))?;
-                entail(&g.facts, &d, stream)?;
-                Some(d)
-            }
-            None => None,
-        };
-        all.push((g, decreases));
-    }
-    Ok((first, all))
+    let (env, mut g) = general_state(ctx, pl, &first, stream, "place")?;
+    let decreases = match &pl.decreases {
+        Some(e) => {
+            let d = eval_sexpr_num(ctx, e, &env, &mut g, Some(stream))?;
+            entail(&g.facts, &d, stream)?;
+            Some(d)
+        }
+        None => None,
+    };
+    Ok((first, g, decreases))
 }
 
 #[cfg(test)]

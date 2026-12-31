@@ -34,7 +34,8 @@ EITHER = ("fn f\n"
 CASES = [
     ("the assertion has no such comparison", "the assertion has no such comparison", *EITHER, "t cases 0\n", "t cases 4\n"),
     ("the comparison has no such row", "the comparison has no such row", *EITHER, "t cases 0\n", "t cases 1\n"),
-    ("too many cases in one assertion", "too many cases in one assertion", *EITHER, "t cases 0\n", 9 * "t cases 0\n"),
+    ("no such choice is known", "no such choice is known", *EITHER, "t cases 0\n", "t either 0\n"),
+    ("a row is expected", "a row is expected", *EITHER, "t cases 0\n", "t at 0\nt left\n"),
     (    # what a proof of arithmetic starts from follows from a fact: `120 - b >= 0` where b is below 100, but not `98 - b >= 0`
         "does not show",
         "does not refute negated goal",
@@ -937,8 +938,8 @@ CASES = [
         "for f\n",
         "i 4 8 .movzx8 .r10 (.mem .rdx 46)\ni 8 12 .mov 64 (.reg .r11) (.imm 253601736202)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 144\ni 20 24 .xloadu 2 .rdi 128\ni 24 28 .xloadu 3 .rdi 192\ni 28 32 .xloadu 4 .rdi 16\ni 32 36 needs=avx512 .zload 16 .rdi 128\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 64\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 .xloadu 4 .rsp 64\ni 80 84 .xor 64 (.reg .rax) (.reg .rax)\ni 84 88 needs=sse41 .xpblendw 1 1 1 204\n", "i 4 8 needs=sse41 .xpblendw 1 1 1 204\ni 8 12 .mov 64 (.reg .r11) (.imm 253601736202)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 144\ni 20 24 .xloadu 2 .rdi 128\ni 24 28 .xloadu 3 .rdi 192\ni 28 32 .xloadu 4 .rdi 16\ni 32 36 needs=avx512 .zload 16 .rdi 128\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 64\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 .xloadu 4 .rsp 64\ni 80 84 .xor 64 (.reg .rax) (.reg .rax)\ni 84 88 .movzx8 .r10 (.mem .rdx 46)\n"),
     (
-        "left, right, or cases is expected",
-        "left, right, or cases is expected",
+        "left or right is expected",
+        "left or right is expected",
         "fn accord_r33aekoq2wj2eroujlxybbxl6zaaxnm3byzoj3wai42qil3hmxfa\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
         "i 4 7 .mov 64 (.reg .r10) (.reg .rdi)\n"
@@ -968,14 +969,19 @@ CASES = [
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 4) (name r9))\n"
         "d 1 7:-1\n"
+        "d 3 32:-1\n"
         "t cases 1\n"
         "t left\n"
         "t right\n"
         "t live\n"
         "t live\n"
+        "t at 35\n"
+        "k 1\n"
+        "t either 0\n"
+        "t done\n"
+        "t done\n"
+        "t either 0\n"
         "t right\n"
-        "t live\n"
-        "t live\n"
         "t left\n",
         "t cases 1\n", "t open\n"),
     (
@@ -1253,16 +1259,21 @@ CASES = [
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 4) (name r9))\n"
         "d 1 7:-1\n"
+        "d 3 32:-1\n"
         "t cases 1\n"
         "t left\n"
         "t right\n"
         "t live\n"
         "t live\n"
+        "t at 35\n"
+        "k 1\n"
+        "t either 0\n"
+        "t done\n"
+        "t done\n"
+        "t either 0\n"
         "t right\n"
-        "t live\n"
-        "t live\n"
         "t left\n",
-        "t right\nt live\nt live\nt right\nt live\nt live\nt left\n", ""),
+        "t right\nt left\n", "t right\n"),
     (
         "the aligned 64-byte store's address is not known to be 64-byte aligned",
         "the aligned 64-byte store's address is not known to be 64-byte aligned",
@@ -1386,6 +1397,7 @@ CASES = [
         "d -18446744073709551616 1:1 2:-1\n"
         "q 0 10 9\n"
         "d 0 1:1 2:-1\n"
+        "t at 8\n"
         "k 11\n"
         "q 7 8 4 5\n"
         "d 100 1:-1\n"
@@ -3906,27 +3918,6 @@ CASES = [
         "q 0 1\n",
         "traceexpr (call f0 (name a0))\n", ""),
     (
-        "a disjunctive `postfact` may only depend on values allowed in the trace",
-        "a disjunctive `postfact` may only depend on values allowed in the trace",
-        "fn h\n"
-        "arg x number\n"
-        "hidden x\n"
-        "result r\n"
-        "resultdep\n"
-        "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))\n"
-        "stack 0\n"
-        "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
-        "i 5 6 .ret\n"
-        "fn caller\n"
-        "arg x number\n"
-        "stack 8\n"
-        "i 0 5 .call h\n"
-        "i 5 6 .ret\n",
-        "for h\n"
-        "t left\n"
-        "for caller\n",
-        "fn caller\narg x number\n", "fn caller\narg x number\nhidden x\n"),
-    (
         "at the return the return address (x30) may depend on values kept out of the trace",
         "at return link register x30 may depend on values kept out of the trace",
         "fn f\n"
@@ -6422,6 +6413,7 @@ SHOWN = [
         "for h0\n"
         "t words\n"
         "for f\n"
+        "t at 20\n"
         "d 0 1:1 2:-1\n"
         "k 0\n"
         "d -8 1:9\n"
@@ -6813,14 +6805,19 @@ FILES = [
         "t right\n"
         "t right\n"
         "for accord_hcij5chemhiq6moxhv7dzwbey4pj2bnd76a5pg3nt3h5ugkrnkcq\n"
+        "d 18446744073709551605 32:-1\n"
+        "t at 16\n"
+        "k 0\n"
+        "t either 0\n"
+        "t done\n"
+        "t done\n"
+        "t either 0\n"
         "t left\n"
-        "t left\n"
-        "d 0 0:1\n"
-        "d -1 0:-1\n"
-        "q 0 1\n"
         "t right\n"
+        "t either 1\n"
+        "t left\n"
         "t right\n",
-        "proof", "t left\nt left\nd 0 0:1\nd -1 0:-1\nq 0 1\nt right\nt right\n", ""),
+        "proof", "t either 1\nt left\nt right\n", "t either 1\nt left\n"),
     (
         "no such equal use is known",
         "`t open_eq 1` out of range for 1 equal call",

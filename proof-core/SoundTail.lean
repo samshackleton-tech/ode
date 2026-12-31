@@ -45,59 +45,6 @@ theorem tailFits_spec {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
   · rw [ha] at h5; cases h5
   · exact h5
 
-theorem TailOk.withFacts {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
-    (T : TailOk ctx s name c) (fs : Facts) : TailOk ctx { s with facts := fs } name c :=
-  ⟨T.notSelf, T.machine, T.sp0, T.rspClean, T.linkOk, T.keeps, T.keepsVec⟩
-
-theorem symKnow_tailOk {ctx : Ctx} {s s' : Sym} {name : String} {c : Contract} {advice : Sym → List Row}
-    {items rest : Items} (T : TailOk ctx s name c) :
-    ∀ k, symKnow advice k s items = .ok (s', rest) → TailOk ctx s' name c
-  | 0, h => by simp only [symKnow] at h; cases V.pure_ok h; exact T
-  | k + 1, h => by
-    simp only [symKnow] at h
-    obtain ⟨o, _, _, h⟩ := V.bind_ok h
-    cases o with
-    | none => cases V.pure_ok h; exact T
-    | some g =>
-      by_cases hlen : g.coeff.length ≤ s.nvars
-      · simp only [hlen, ite_true] at h
-        obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        exact symKnow_tailOk (T.withFacts _) k h
-      · simp only [hlen, ite_false] at h
-        exact (refuse_ok h).elim
-
-theorem symKnow_sp {s s' : Sym} {advice : Sym → List Row} {items rest : Items} :
-    ∀ k, symKnow advice k s items = .ok (s', rest) → s'.sp = s.sp ∧ s'.q = s.q ∧ s'.reg = s.reg
-  | 0, h => by simp only [symKnow] at h; cases V.pure_ok h; exact ⟨rfl, rfl, rfl⟩
-  | k + 1, h => by
-    simp only [symKnow] at h
-    obtain ⟨o, _, _, h⟩ := V.bind_ok h
-    cases o with
-    | none => cases V.pure_ok h; exact ⟨rfl, rfl, rfl⟩
-    | some g =>
-      by_cases hlen : g.coeff.length ≤ s.nvars
-      · simp only [hlen, ite_true] at h
-        obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        exact symKnow_sp (s := { s with facts := [g] ++ s.facts }) k h
-      · simp only [hlen, ite_false] at h
-        exact (refuse_ok h).elim
-
-theorem symKnow_mem {s s' : Sym} {advice : Sym → List Row} {items rest : Items} :
-    ∀ k, symKnow advice k s items = .ok (s', rest) → s'.mem = s.mem
-  | 0, h => by simp only [symKnow] at h; cases V.pure_ok h; rfl
-  | k + 1, h => by
-    simp only [symKnow] at h
-    obtain ⟨o, _, _, h⟩ := V.bind_ok h
-    cases o with
-    | none => cases V.pure_ok h; rfl
-    | some g =>
-      by_cases hlen : g.coeff.length ≤ s.nvars
-      · simp only [hlen, ite_true] at h
-        obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        exact symKnow_mem (s := { s with facts := [g] ++ s.facts }) k h
-      · simp only [hlen, ite_false] at h
-        exact (refuse_ok h).elim
-
 theorem TailOk.rsp_eq {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String} {c : Contract}
     (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) : st.reg RSP = s0.reg RSP := by
   have esp := ev_isConst (ρ := ρ) T.sp0

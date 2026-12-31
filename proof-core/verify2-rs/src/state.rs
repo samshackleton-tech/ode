@@ -125,6 +125,13 @@ pub enum Made {
     Mul(Row, Row),
 }
 
+/// What is known to be one of two. A name in it stands for what it stood for where this became known: neither a later store nor a loop changes that.
+#[derive(Debug)]
+pub struct Choice {
+    pub env: HashMap<String, SpecVal>,
+    pub sides: [SExpr; 2],
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
@@ -159,6 +166,8 @@ pub struct SymState {
     pub known_div_rem: HashMap<usize, Row>,
     /// What a use of a definition is known to give: the bytes of these words.
     pub known_calls: KnownMap<FlatKey, Vec<usize>>,
+    /// What became known as one of two, the oldest first.
+    pub choices: Vec<Rc<Choice>>,
     #[cfg(test)]
     pub trail: crate::claims::Trail,
 }
@@ -415,21 +424,7 @@ pub fn fn_trace_clean(c: &FnDecl, e: &SExpr) -> bool {
     )
 }
 
-pub fn sexpr_has_or(e: &SExpr) -> bool {
-    let Some([tag, op, a, b]) = e.as_list() else {
-        return false;
-    };
-    if tag.as_atom() != Some("bin") {
-        return false;
-    }
-    match op.as_atom() {
-        Some("||") => true,
-        Some("&&") => sexpr_has_or(a) || sexpr_has_or(b),
-        _ => false,
-    }
-}
-
-pub fn sexpr_names_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
+fn sexpr_names_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
     sexpr_all_clean(e, &[], false, &|_, _| false, name_ok)
 }
 

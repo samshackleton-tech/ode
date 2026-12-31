@@ -2193,6 +2193,84 @@ extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: 
             self.assertIn("need entail", err, f"expected downstream need entail, got:\n{err[:400]}")
             self.assertIn("gs 18446744073709551615 ", err, f"expected downstream 2^64-1 overflow diag, got:\n{err[:400]}")
 
+    def test_19b_either_words_probe_does_not_abort_full_search(self):
+        # At `need either`, `prove.py` probes `t words` before falling back to `t value`.
+        # When `t words` is refused and `t value` hits the quick-pass churn cap, the discarded
+        # `t words` refusal must not overwrite `best_last` and suppress the full search pass.
+        src = """
+spec fn zero(x: nat) -> nat { 0 }
+spec fn w_at(x: nat, i: nat) -> nat { (x + i) % 256 }
+spec fn step_w(x: nat, n: nat, i: nat) -> nat
+    decreases n
+{
+    if n == 0 { w_at(x, i) } else { step_w(x, n - 1, i) }
+}
+spec fn wrap_w(x: nat, n: nat, i: nat) -> nat {
+    if n > 0 { step_w(x, n, i) + zero(i) } else { w_at(x, i) }
+}
+spec fn out_w(x: nat, n: nat, i: nat) -> nat { wrap_w(x, n, i) + zero(x) }
+spec fn out_bytes(x: nat, n: nat) -> [32]u8 {
+    le_bytes(4, [out_w(x, n, i) for i in 0..8])
+}
+spec fn p32_w(a: nat, b: nat, c: nat, d: nat, i: nat) -> nat {
+    if i < 4 {
+        if i < 2 {
+            if i == 0 { a % 4294967296 } else { a / 4294967296 }
+        } else {
+            if i == 2 { b % 4294967296 } else { b / 4294967296 }
+        }
+    } else {
+        if i < 6 {
+            if i == 4 { c % 4294967296 } else { c / 4294967296 }
+        } else {
+            if i == 6 { d % 4294967296 } else { d / 4294967296 }
+        }
+    }
+}
+fn pack4(out dst: [32]vartime u8, a: vartime u64, b: vartime u64, c: vartime u64, d: vartime u64)
+    ensures dst == le_bytes(4, [p32_w(a, b, c, d, i) for i in 0..8])
+    stack(0)
+{
+    dst.u64(0) := a; dst.u64(8) := b; dst.u64(16) := c; dst.u64(24) := d
+}
+extern "C" fn f_ok(out dst: [32]vartime u8, x: vartime u64 in 0..1000, n: vartime u64 in 1..4)
+    ensures dst == out_bytes(x, n)
+    stack(128)
+{
+    var v0: vartime u64 := x & 255
+    var v1: vartime u64 := (x + 1) & 255
+    var v2: vartime u64 := (x + 2) & 255
+    var v3: vartime u64 := (x + 3) & 255
+    var v4: vartime u64 := (x + 4) & 255
+    var v5: vartime u64 := (x + 5) & 255
+    var v6: vartime u64 := (x + 6) & 255
+    var v7: vartime u64 := (x + 7) & 255
+    for k in 0..n
+        invariant v0 < 4294967296, v0 == step_w(x, k, 0),
+                  v1 < 4294967296, v1 == step_w(x, k, 1),
+                  v2 < 4294967296, v2 == step_w(x, k, 2),
+                  v3 < 4294967296, v3 == step_w(x, k, 3),
+                  v4 < 4294967296, v4 == step_w(x, k, 4),
+                  v5 < 4294967296, v5 == step_w(x, k, 5),
+                  v6 < 4294967296, v6 == step_w(x, k, 6),
+                  v7 < 4294967296, v7 == step_w(x, k, 7)
+    {
+        v0 := v0
+    }
+    pack4(dst, v0 + (v1 << 32), v2 + (v3 << 32), v4 + (v5 << 32), v6 + (v7 << 32))
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "either_probe.ode")
+            with open(ode_p, "w") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                res = ode_audit.pack_verified(
+                    ode_p, out_obj=os.path.join(td, f"ep_{arch}.o"),
+                    fn_name="f_ok", target=arch, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown")
+
     def test_20_out_struct_refinement_bounds(self):
         # The range of a field: promised of an `out` record, and asked of one that is read (`rbelow`)
         # (`u64 in 0..B`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)

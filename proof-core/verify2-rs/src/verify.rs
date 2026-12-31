@@ -16,12 +16,12 @@ use crate::calls::{
     do_sym_call, row_const_diff, validate_calling_conv, with_result,
 };
 use crate::expr::{
-    check_fact, entail, eval_sexpr, expand_eq, find_out_run, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
-    weval,
+    by_cases, check_fact, check_facts, entail, eval_sexpr, expand_eq, find_out_run, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    weval, with_row, KNOWN,
 };
 use crate::memory::{settle, store_number, store_words, Area};
 use crate::outputs::{at_places, check_ensures};
-use crate::places::{arrival, arrive_again, env_of, first_coming, general_states, join_first};
+use crate::places::{arrival, arrive_again, env_of, first_coming, general_state, join_first};
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, ProofItem, ProofSection,
     ProofStream, SExpr, Statement,
@@ -37,7 +37,6 @@ use crate::table::{
     EffExpr, EffStmt, Table,
 };
 
-const MAX_CLEARS: usize = 16;
 
 fn resolve_flag(st: &SymState, cond_flag: &str, what: &str) -> Result<(FlagRel, bool), String> {
     if cond_flag == "hi" {
@@ -206,31 +205,8 @@ fn check_return_body(
     Ok(())
 }
 
-fn check_return_split(
-    ctx: &FnCtx<'_>,
-    st_r: &mut SymState,
-    stream: &mut ProofStream<'_>,
-    fuel: usize,
-) -> Result<(), String> {
-    if fuel > 0 && matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "split") {
-        stream.pos += 1;
-        let row = match stream.pop()? {
-            ProofItem::Know(r) => r.clone(),
-            _ => return Err("split expects a row (`k ...`)".to_string()),
-        };
-        if row.max_var() > st_r.nvars {
-            return Err("split row references an unknown variable".to_string());
-        }
-        let mut st_pos = st_r.clone();
-        st_pos.facts.push(row.clone());
-        check_return_split(ctx, &mut st_pos, stream, fuel - 1)?;
-        let mut st_neg = st_r.clone();
-        st_neg.facts.push(r_sub(&r_const_i64(-1), &row));
-        check_return_split(ctx, &mut st_neg, stream, fuel - 1)?;
-        Ok(())
-    } else {
-        check_return_body(ctx, st_r, stream)
-    }
+fn check_return(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    by_cases(ctx, &|st, stream| check_return_body(ctx, st, stream), st, stream)
 }
 
 fn result_follows_trace(ctx: &FnCtx<'_>) -> bool {
@@ -294,12 +270,10 @@ fn onward(
             }
             let first = join_first(ctx, base_st, &st, pl)?;
             arrival(ctx, pl, &first, &mut st, stream, "join place")?;
-            let (_, states) = general_states(ctx, pl, &first, stream, "join place")?;
+            let (_, g) = general_state(ctx, pl, &first, stream, "join place")?;
             let mut inner = jstack.clone();
             inner.insert(pc);
-            for g in states {
-                explore(ctx, false, base_st, seen, &inner, jdone, g, pc, stream, fuel)?;
-            }
+            explore(ctx, false, base_st, seen, &inner, jdone, g, pc, stream, fuel)?;
             jdone.insert(pc, first);
             return Ok(());
         }
@@ -307,13 +281,10 @@ fn onward(
         if let Some(entry) = seen.iter().rev().find(|e| e.pc == pc) {
             return arrive_again(ctx, pl, entry, &mut st, stream);
         }
-        let (first, states) = first_coming(ctx, pl, &mut st, stream)?;
-        for (g, dec) in states {
-            let mut inner = seen.to_vec();
-            inner.push(LoopSeen { pc, dec, first: first.clone() });
-            explore(ctx, true, &g.clone(), &inner, &HashSet::new(), &mut HashMap::new(), g, pc, stream, fuel)?;
-        }
-        return Ok(());
+        let (first, g, dec) = first_coming(ctx, pl, &mut st, stream)?;
+        let mut inner = seen.to_vec();
+        inner.push(LoopSeen { pc, dec, first });
+        return explore(ctx, true, &g.clone(), &inner, &HashSet::new(), &mut HashMap::new(), g, pc, stream, fuel);
     }
 
     explore(ctx, trunk, base_st, seen, jstack, jdone, st, pc, stream, fuel)
@@ -347,14 +318,17 @@ fn explore(
         #[cfg(test)]
         crate::claims::held(ctx, seen, pc, &mut st);
 
-        // Consume any `clear` trace-reveal items attached to `pc`
-        for _ in 0..MAX_CLEARS {
+        // What the proof does before this instruction: a register loses its mark, or a row becomes a fact.
+        for _ in 0..KNOWN {
             match stream.peek() {
                 Some(ProofItem::Clear(at_pc, reg_nm, ex)) if *at_pc == pc => {
-                    let reg_nm = reg_nm.clone();
-                    let ex = ex.clone();
                     stream.pos += 1;
-                    sym_reveal_reg(ctx, &mut st, &reg_nm, &ex, stream)?;
+                    sym_reveal_reg(ctx, &mut st, reg_nm, ex, stream)?;
+                }
+                Some(ProofItem::Tag(at, at_pc)) if at == "at" && *at_pc as u64 == pc => {
+                    stream.pos += 1;
+                    let ProofItem::Know(g) = stream.pop()? else { return Err("a row is expected".to_string()) };
+                    with_row(ctx, g, &mut st, stream)?;
                 }
                 _ => break,
             }
@@ -365,9 +339,7 @@ fn explore(
             for chk in chks {
                 let mut chk_st = st.clone();
                 let cenv = env_of(ctx, &chk.names, &chk.frame_vars, &chk_st, pc, "check")?;
-                for fct in &chk.facts {
-                    check_fact(ctx, fct, &cenv, &mut chk_st, stream, false)?;
-                }
+                check_facts(ctx, &chk.facts, &cenv, &mut chk_st, stream, false)?;
             }
         }
         if trunk && jdone.is_empty() {
@@ -603,7 +575,7 @@ fn explore(
                         _ => return Err(format!("invalid jump target {tgt_expr:?}")),
                     };
                     // Tail call (`jmp callee` / `b callee`): mirrors `Core.lean:tailFits` + `symTail`
-                    // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return_split`,
+                    // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return`,
                     // so every caller postcondition (`ensures`, `ret_range`, `returns`,
                     // `split`, and `result_follows_trace`) is checked through the single return path.
                     let tail_callee: Option<&FnDecl> =
@@ -630,13 +602,11 @@ fn explore(
                         }
                         check_frame_restored(ctx, &st, "tail call")?;
                         check_return_marks(ctx, &st, "tail call")?;
-                        for mut st in do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)? {
-                            if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
-                                return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
-                            }
-                            check_return_split(ctx, &mut st, stream, 8)?;
+                        let mut st = do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)?;
+                        if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
+                            return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
                         }
-                        return Ok(());
+                        return check_return(ctx, &mut st, stream);
                     }
 
                     // Internal jump
@@ -706,7 +676,7 @@ fn explore(
                     if sp_c.rem_euclid(req_al) != 0 {
                         return Err(format!("at a call, the stack offset from entry must be a known multiple of {req_al} bytes"));
                     }
-                    let mut gs = do_sym_call(
+                    st = do_sym_call(
                         ctx,
                         c,
                         &callee_nm,
@@ -716,25 +686,6 @@ fn explore(
                         false,
                         stream,
                     )?;
-                    let Some(last_g) = gs.pop() else {
-                        return Ok(());
-                    };
-                    if gs.is_empty() {
-                        st = last_g;
-                    } else {
-                        for mut g in gs {
-                            settle(ctx, &mut g)?;
-                            onward(ctx, false, &cur_base, seen, jstack, jdone, g, next_pc, stream, fuel)?;
-                        }
-                        let mut g_last = last_g;
-                        settle(ctx, &mut g_last)?;
-                        let nxt_base = if trunk && jdone.is_empty() {
-                            g_last.clone()
-                        } else {
-                            cur_base.clone()
-                        };
-                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, g_last, next_pc, stream, fuel);
-                    }
                 }
                 EffStmt::Return(link_opt) => {
                     if ctx.is_arm {
@@ -745,7 +696,7 @@ fn explore(
                         return Err("a return by register on x86-64 is not handled".to_string());
                     }
                     check_frame_restored(ctx, &st, "return")?;
-                    check_return_split(ctx, &mut st, stream, 8)?;
+                    check_return(ctx, &mut st, stream)?;
                     check_return_marks(ctx, &st, "return")?;
                     return Ok(());
                 }

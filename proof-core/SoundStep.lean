@@ -235,9 +235,11 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
   have H' := H.agree wf ag
   refine ⟨ag, le, ?_, ?_, Ext.refl _⟩
   · exact {
+      choices := H'.choices
       pieces := H'.pieces, vecIntact := H'.vecIntact, entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf
       spans := H'.spans, spec := H'.spec, mem := H'.mem, words := H'.words, facts := H'.facts, known := H'.known }
   · exact {
+      choices := fun x m => (wf.choices x m).mono le
       pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _)
       spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩
       regs := Nat.le_trans wf.regs le
@@ -261,6 +263,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
   refine ⟨ag, le, ?_, ?_, Ext.refl _⟩
   · exact {
+      choices := H'.choices
       pieces := H'.pieces
       vecIntact := H'.vecIntact
       entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, spans := H'.spans,
@@ -271,6 +274,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
         · exact hknown
         · exact H'.known k' m }
   · exact {
+      choices := fun x m => (wf.choices x m).mono le
       pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _)
       spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩
       regs := Nat.le_trans wf.regs le
@@ -358,6 +362,7 @@ private theorem freshSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
   have hpow : spanPow256 w = ((256 ^ w : Nat) : Int) := spanPow256_eq hw
   refine ⟨ρ', ⟨ag, le, ?_, ?_, Ext.refl _⟩, hnew⟩
   · exact {
+      choices := H'.choices
       pieces := H'.pieces, vecIntact := H'.vecIntact,
       entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf,
       spec := H'.spec, mem := H'.mem, words := H'.words, known := H'.known,
@@ -375,6 +380,7 @@ private theorem freshSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
           exact ⟨n, f, hs.agree hbs ag, by rw [eo]; exact ho0, by rw [eo]; exact holt, hw, by rw [hnew, eo]⟩
         · exact H'.spans v1 src1 o1 w1 hm }
   · exact {
+      choices := fun x m => (wf.choices x m).mono le
       pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _)
       regs := Nat.le_trans wf.regs le
       reg := fun r hr => bounded_mono le (wf.reg r hr)
@@ -1238,6 +1244,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
     omega
   refine ⟨ρ', ⟨ag, le, ?_, ?_, Ext.refl _⟩, nq, nr⟩
   · exact {
+      choices := H'.choices
       pieces := H'.pieces
       vecIntact := H'.vecIntact
       entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf,
@@ -1261,6 +1268,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
           omega
         · exact H'.facts f hf }
   · exact {
+      choices := fun x m => (wf.choices x m).mono le
       pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _)
       spans := fun v src o w m => ⟨Nat.lt_of_lt_of_le (wf.spans v src o w m).1 le, SVal.bounded_mono le (wf.spans v src o w m).2.1, bounded_mono le (wf.spans v src o w m).2.2⟩
       regs := Nat.le_trans wf.regs le
@@ -1335,6 +1343,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
     have br : bounded (s.nvars + 2) (Lin.var (s.nvars + 1)) := bounded_var (by omega)
     refine ⟨ρ', ⟨c.agree, c.mono, ?_, ?_, Ext.refl _⟩, by rw [ev_var]; exact hq, by rw [ev_var]; exact hr, bq, br⟩
     · exact {
+        choices := c.holds.choices
         pieces := c.holds.pieces
         vecIntact := c.holds.vecIntact
         entry := c.holds.entry, reg := c.holds.reg, small := c.holds.small, zf := c.holds.zf, cf := c.holds.cf,
@@ -1355,6 +1364,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
             · rw [holds_iff, ev_var, hq]; exact Int.ediv_nonneg x0 (by omega)
             · exact c.holds.facts f hf }
     · exact {
+        choices := c.wf.choices
         pieces := c.wf.pieces
         regs := c.wf.regs, reg := c.wf.reg, zf := c.wf.zf, cf := c.wf.cf, spec := c.wf.spec,
         spans := c.wf.spans, words := c.wf.words.mono rfl rfl (Nat.le_refl _), known := c.wf.known,
@@ -2093,10 +2103,10 @@ private theorem and_parts (a m n : Nat) :
 
 theorem Holds.more {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (rows : List Row) (hr : ∀ r ∈ rows, r.holds ρ) : Holds ctx s0 ρ { s with facts := rows ++ s.facts } st :=
-  ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun f m => (Facts.mem_append.mp m).elim (hr f) (H.facts f), H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun f m => (Facts.mem_append.mp m).elim (hr f) (H.facts f), H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
 
 theorem WF.more {ctx : Ctx} {s : Sym} (wf : WF ctx s) (rows : List Row) (hb : ∀ r ∈ rows, bounded s.nvars r) : WF ctx { s with facts := rows ++ s.facts } :=
-  ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun f m => (Facts.mem_append.mp m).elim (hb f) (wf.facts f), wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun f m => (Facts.mem_append.mp m).elim (hb f) (wf.facts f), wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.choices⟩
 
 private theorem maskDividend_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     {x a : Row} {c d limit : Int} (h : maskDividend s x limit = (a,c,d))
@@ -3806,20 +3816,21 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
 
 theorem Holds.setZf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with zf := f } { st with zf := b } :=
-  ⟨H.entry, H.reg, H.small, hf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+  ⟨H.entry, H.reg, H.small, hf, H.cf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
 
 theorem Holds.setCf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with cf := f } { st with cf := b } :=
-  ⟨H.entry, H.reg, H.small, H.zf, hf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩
+  ⟨H.entry, H.reg, H.small, H.zf, hf, H.facts, H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact, H.choices⟩
 
 theorem WF.setZf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with zf := f } :=
-  ⟨wf.regs, wf.reg, hb, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
+  ⟨wf.regs, wf.reg, hb, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.choices⟩
 
 theorem WF.setCf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with cf := f } :=
-  ⟨wf.regs, wf.reg, wf.zf, hb, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
+  ⟨wf.regs, wf.reg, wf.zf, hb, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces, wf.choices⟩
 
 theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (r x : Nat) (xr : Row) (hx : x < M64) (hxr : (x : Int) = ev ρ xr) : Holds ctx s0 ρ (s.put r xr) (setReg st r x) where
+  choices := H.choices
   pieces := H.pieces
   vecIntact := H.vecIntact
   entry := H.entry
@@ -3843,6 +3854,7 @@ theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
   known := H.known
 
 theorem WF.put {s : Sym} (wf : WF ctx s) (r : Nat) (xr : Row) (hb : bounded s.nvars xr) : WF ctx (s.put r xr) where
+  choices := wf.choices
   pieces := wf.pieces
   regs := wf.regs
   reg r' hr' := by
@@ -4608,6 +4620,7 @@ theorem holdCallRow_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
         spec := fun f hf => (List.mem_cons.mp hf).elim (fun e => by subst e; exact ⟨SCall.bounded_mono le hc, b⟩) fun h => SFact.bounded_mono le (wf.spec f h)
         words := wf.words.mono rfl rfl le
         known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m)
+        choices := fun x m => (wf.choices x m).mono le
         pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _) }
 
 end Ode

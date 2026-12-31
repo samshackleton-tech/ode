@@ -653,6 +653,12 @@ structure Piece where
   quiet : Bool := false                     -- it is known not to depend on values kept out of the trace
   deriving DecidableEq, Inhabited
 
+/-- What is known to be one of two. A name in it stands for what it stood for where this became known: neither a later store nor a loop changes that. -/
+structure Choice where
+  env : List (String × SVal)
+  left : SExpr
+  right : SExpr
+
 structure Sym where
   reg : Nat → Row                 -- the sixteen registers
   zf : Flag
@@ -666,6 +672,7 @@ structure Sym where
   vec : List (Nat × List Nat) := []   -- (vector register, known low lanes as term numbers); the first entry for each register counts
   vecIntact : List Nat := []      -- the callee-saved vector registers still holding their entry values
   known : List Known := []        -- what is known of numbers that are no rows
+  choices : List Choice := []     -- in the order in which they became known
   q : SMarks := {}                -- what is known not to be marked
   deriving Inhabited
 
@@ -4430,8 +4437,6 @@ def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V 
       pure ([← orderRow op x y], [], s)
   | _ => refuse "a fact that is no comparison"
 
-def MAX_DISJ_BRANCHES : Nat := 8
-
 /-- What is to be shown for the facts of an assertion: of two uses that a contract promises to be equal, also that they have a value. -/
 def asked (promised : Bool) (facts : List SFact) : List SFact :=
   if promised then facts ++ facts.filterMap fun | .same a _ => some (.number a) | _ => none else facts
@@ -4442,7 +4447,73 @@ def establishAtom (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s
   each (entail s.facts) rows
   fold (specGoal ctx SPEC_FUEL) s (asked promised facts)
 
+/-- Take what a comparison says as known, of the state `s`. -/
+def supposeAtom (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
+  let (rows, facts, s) ← assertion ctx env s e
+  pure { s with facts := rows ++ s.facts, spec := facts ++ s.spec }
+
+/-- Take an assertion as known. A choice, `a || b`, is kept as it is said. The proof takes it apart where it uses it (`byCases`). -/
+def suppose (ctx : Ctx) (env : List (String × SVal)) : Sym → SExpr → V Sym
+  | s, .bin op a b =>
+    if op == "&&" then do
+      let s ← suppose ctx env s a
+      suppose ctx env s b
+    else if op == "||" then pure { s with choices := s.choices ++ [⟨env, a, b⟩] }
+    else supposeAtom ctx env s (.bin op a b)
+  | s, e => supposeAtom ctx env s e
+
+/-- Which two cases the proof makes: the two sides of a choice that is known; or that a row is no less than zero, or is less: row `k` of what is to be shown, or
+one that is written out. -/
+inductive Cases where
+  | either (k : Nat)
+  | row (k : Nat)
+  | split (r : Row)
+
+/-- The cases that the proof makes next (`cases`: also of a row of the assertion), if it makes any. -/
+def popCases (cases : Bool := true) : V (Option Cases) := fun items =>
+  match items.line items.next with
+  | some (.tag "done" _) => .ok (none, { items with next := items.next + 1 })
+  | some (.tag "either" k) => .ok (some (.either k), { items with next := items.next + 1 })
+  | some (.tag "cases" k) => if cases then .ok (some (.row k), { items with next := items.next + 1 }) else .ok (none, items)
+  | some (.tag "split" _) =>
+    match items.line (items.next + 1) with
+    | some (.know r) => .ok (some (.split r), { items with next := items.next + 2 })
+    | _ => .error "refused: split expects a row (`k ...`)"
+  | _ => .ok (none, items)
+
+/-- How many cases may lie within one another, for one thing to be shown. -/
 def CASES_DEPTH : Nat := 8
+
+/-- The row that two cases are about, and the state in which it was worked out. `row`: the rows of what is to be shown, by their numbers. -/
+def Cases.about (row : Sym → Nat → V (Row × Sym)) (s : Sym) : Cases → V (Row × Sym)
+  | .row k => row s k
+  | .split r => if r.coeff.length ≤ s.nvars then pure (r, s) else refuse "split row references an unknown variable"
+  | .either _ => refuse "a choice is no row"
+
+/-- The rows of a thing that has none of its own. -/
+def noRow (_ : Sym) (_ : Nat) : V (Row × Sym) := refuse "what is to be shown here has no such row"
+
+/-- Show something of the state `s` (`goal`), or show it in two cases, one after the other. Both begin with what is known in `s`; and only the thing shown is
+taken on from them. -/
+def byCases (ctx : Ctx) (row : Option (Sym → Nat → V (Row × Sym))) (goal : Sym → V Sym) : Nat → Sym → V Sym
+  | 0, s => goal s
+  | fuel + 1, s => do
+    match ← popCases row.isSome with
+    | none => goal s
+    | some (.either k) =>
+      match s.choices[k]? with
+      | none => refuse "no such choice is known"
+      | some c => do
+        let a ← suppose ctx c.env s c.left
+        let _ ← byCases ctx row goal fuel a
+        let b ← suppose ctx c.env s c.right
+        let _ ← byCases ctx row goal fuel b
+        pure s
+    | some c => do
+      let (r, s) ← c.about (row.getD noRow) s
+      let _ ← byCases ctx row goal fuel { s with facts := [r] ++ s.facts }
+      let _ ← byCases ctx row goal fuel { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts }
+      pure s
 
 /-- The comparisons of an assertion, from left to right. -/
 def comparisons : SExpr → List SExpr
@@ -4450,7 +4521,7 @@ def comparisons : SExpr → List SExpr
   | e => [e]
 
 /-- Row `k` of an assertion: of comparison `k / 2` the first or the second. (An equation has two, an order one.) -/
-def rowOf (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (k : Nat) : V (Row × Sym) :=
+def rowOf (ctx : Ctx) (env : List (String × SVal)) (e : SExpr) (s : Sym) (k : Nat) : V (Row × Sym) :=
   match (comparisons e)[k / 2]? with
   | none => refuse "the assertion has no such comparison"
   | some c => do
@@ -4459,106 +4530,24 @@ def rowOf (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (k : N
     | some r => pure (r, s)
     | none => refuse "the comparison has no such row"
 
-/-- Show what an assertion (`Atom`, `&&`, `||`) says of `s`. Of `a || b` the proof says which is shown, `t left` or `t right`; or, up to `fuel` deep, `t cases k`:
-then all of it is shown twice, where row `k` of it is no less than zero, and where it is less. -/
-def establishCore (promised : Bool) (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
-  match e with
-  | .bin op a b =>
-    if op == "&&" then do
-      let s1 ← establishCore promised fuel ctx env s a
-      establishCore promised fuel ctx env s1 b
-    else if op == "||" then do
-      match ← pop with
-      | none => need "disj" s.facts []
-      | some (.tag name k) =>
-        if name == "left" then establishCore promised fuel ctx env s a
-        else if name == "right" then establishCore promised fuel ctx env s b
-        else if name == "cases" then
-          match fuel with
-          | 0 => refuse "too many cases in one assertion"
-          | fuel' + 1 => do
-            let (r, s) ← rowOf ctx env s (.bin op a b) k
-            let _ ← establishCore promised fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b)
-            let _ ← establishCore promised fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b)
-            pure s
-        else refuse "left, right, or cases is expected"
-      | some _ => refuse "left, right, or cases is expected"
-    else establishAtom promised ctx env s (.bin op a b)
-  | e => establishAtom promised ctx env s e
-termination_by (fuel, sizeOf e)
-
-/-- Show what an assertion says of `s`. -/
-def establish (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
-  establishCore promised CASES_DEPTH ctx env s e
-
-/-- Take what an atomic assertion says as known, of the state `s`. -/
-def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
-  let (rows, facts, s) ← assertion ctx env s e
-  pure { s with facts := rows ++ s.facts, spec := facts ++ s.spec }
-
-/-- Drop a contradictory branch immediately if `-1 >= 0` is plain. -/
-def pruneBranch (s : Sym) : V (List Sym) := fun items =>
-  if plain s.facts (Lin.const (-1)) then .ok ([], items) else .ok ([s], items)
-
-/-- Flat-map a state-splitting action across a list of states, preserving left-to-right order and enforcing
-`MAX_DISJ_BRANCHES`. -/
-def flatMapBounded (f : Sym → V (List Sym)) : List Sym → V (List Sym)
-  | [] => pure []
-  | g :: rest => do
-    let g1 ← f g
-    let g2 ← flatMapBounded f rest
-    let out := g1 ++ g2
-    if out.length > MAX_DISJ_BRANCHES then refuse "disjunctive assertions exceeded branch cap (8)"
-    else pure out
-
-/-- Assume an assertion (`Atom`, `&&`, `||`), splitting on `||`, pruning contradictory branches
-immediately, and enforcing `MAX_DISJ_BRANCHES`. -/
-def supposeList (ctx : Ctx) (env : List (String × SVal)) : Sym → SExpr → V (List Sym)
+/-- Show what an assertion says of `s`. Of `a || b` the proof says which is shown, in cases if need be. -/
+def establish (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) : Sym → SExpr → V Sym
   | s, .bin op a b =>
     if op == "&&" then do
-      let ga ← supposeList ctx env s a
-      flatMapBounded (fun g => supposeList ctx env g b) ga
-    else if op == "||" then do
-      let ga ← supposeList ctx env s a
-      let gb ← supposeList ctx env s b
-      let out := ga ++ gb
-      if out.length > MAX_DISJ_BRANCHES then refuse "disjunctive assertions exceeded branch cap (8)"
-      else pure out
-    else do
-      let s1 ← suppose ctx env s (.bin op a b)
-      pruneBranch s1
-  | s, e => do
-    let s1 ← suppose ctx env s e
-    pruneBranch s1
+      let s ← establish promised ctx env s a
+      establish promised ctx env s b
+    else if op == "||" then byCases ctx (some (rowOf ctx env (.bin op a b))) (fun s => do
+      match ← pop with
+      | none => need "disj" s.facts []
+      | some (.tag "left" _) => establish promised ctx env s a
+      | some (.tag "right" _) => establish promised ctx env s b
+      | some _ => refuse "left or right is expected") CASES_DEPTH s
+    else establishAtom promised ctx env s (.bin op a b)
+  | s, e => establishAtom promised ctx env s e
 
-/-- Assume a list of assertions sequentially across a list of states, checking `MAX_DISJ_BRANCHES`. -/
-def supposeMany (ctx : Ctx) (env : List (String × SVal)) : List Sym → List SExpr → V (List Sym)
-  | gs, [] => pure gs
-  | gs, e :: more => do
-    let gs' ← flatMapBounded (fun g => supposeList ctx env g e) gs
-    supposeMany ctx env gs' more
-
-/-- The register of the argument of that name, where it is a number. -/
-def numberArg : List (String × Kind) → List Nat → String → Option Nat
-  | (y, k) :: args, r :: regs, x => if x == y then (match k with | .number => some r | _ => none) else numberArg args regs x
-  | _, _, _ => none
-
-/-- Whether a name in a promise that is a choice (`||`) surely stands for what may show in the trace, at a call. -/
-def postFactCleanAtCall (c : Contract) (qAtCall : SMarks) (cleanRet : Bool) (x : String) : Bool :=
-  if c.givesNumber && (x == "result" || c.result == some x) then cleanRet
-  else if c.places.any (·.1 == x) then false
-  else match numberArg c.args c.argRegs x with
-    | some r => qAtCall.regq.contains r
-    | none => false
-
-/-- Whether name `x` in a disjunctive place/join `fact` is guaranteed trace-clean under `q`. -/
-def placeCleanName (ctx : Ctx) (p : Place) (s : Sym) (x : String) : Bool :=
-  match p.names.lookup x with
-  | some r => s.q.regq.contains r
-  | none =>
-    match p.frameVars.lookup x with
-    | some o => quietAt s.facts .frame (Lin.const o) (Lin.const (o + 8)) s.mem
-    | none => ctx.contract.envArg x && !ctx.contract.hidden.contains x
+/-- Show a list of assertions of `s`, in cases of what is known if need be. -/
+def establishAll (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (facts : List SExpr) : V Sym :=
+  byCases ctx none (fun s => fold (establish promised ctx env) s facts) CASES_DEPTH s
 
 def LIST : Nat := 100
 
@@ -5905,17 +5894,20 @@ def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
       decide (0 ≤ a ∧ a % 4 = 0 ∧ a ≤ b ∧ (b - a) % 4 = 0 ∧ b ≤ (n : Int)) && wordsStandAt ctx (wenv ctx.contract) s (.out w) a (b - a).toNat e.value
     | _, _, _ => false
 
-/-! ### Rows the proof file gives
+/-! ### Rows that the proof gives
 
-`weval` follows a comparison of two numbers only where one fact says it, and a call's rules look among
-the facts for the bounds of the parts of runs handed over. Where the facts do not say such a thing at
-once but it follows from them, the proof file says so: before an `ensures` of a run of words, and before
-a call, its next items may be rows (`know`). Each is shown to follow from the facts (`entail`: seen at
-once, or by the proof of arithmetic that comes next in the file) and then joins them. Which rows to give
-is the prover's business. The verifier only shows them.
+A rule looks among the facts, and does not search for what follows from them. Where a fact is missing that follows, the proof gives it as a row: before an
+instruction (`t at PC`, see `symBefore`), or before an `ensures` of a run of words. The verifier shows the row, in cases if need be, and then it is a fact. Which
+rows to give is the prover's business.
 
-Rows are taken at the first such point the verifier comes to. Where rows are meant for a later point, the
-file says `next` first: that ends the taking of rows at a point. -/
+Before an `ensures`, rows are taken at the first such point the verifier comes to. Where they are meant for a later one, the proof says `next` first. -/
+
+/-- Where the proof has run out, a prover's helper may say which rows it would give before a call. (`t next`: none of them. The verifier's program asks for none.) -/
+def rowsWanted (facts : Facts) (rows : List Row) : V Unit := fun items =>
+  match items.line items.next with
+  | some (.tag "next" _) => .ok ((), { items with next := items.next + 1 })
+  | some _ => .ok ((), items)
+  | none => if rows.isEmpty then .ok ((), items) else need "know" facts rows items
 
 /-- The next item of the proof file, where it is a row to know; it is then taken. `next` is taken too, and
 ends the rows of this point. Any other item is left where it is. (Where the file has run out, nothing is
@@ -5931,18 +5923,22 @@ def popKnow (advice : Sym → List Row) (s : Sym) : V (Option Row) := fun items 
     | [] => .ok (none, items)
     | rows => need "know" s.facts rows items
 
-/-- The rows the proof file gives here, at most `fuel` of them: each is shown to follow from the facts and
-the rows before it, and joins the facts. A row that speaks of an unknown not in use is refused. -/
-def symKnow (advice : Sym → List Row) : Nat → Sym → V Sym
+/-- A row that the proof gives is shown to follow from the facts, in cases if need be, and joins them. It speaks only of unknowns that are in use. -/
+def withRow (ctx : Ctx) (s : Sym) (g : Row) : V Sym :=
+  if g.coeff.length ≤ s.nvars then do
+    let _ ← byCases ctx none (fun s => do entail s.facts g; pure s) CASES_DEPTH s
+    pure { s with facts := [g] ++ s.facts }
+  else refuse "a row the proof gives speaks of an unknown that is not in use"
+
+/-- The rows the proof file gives here, at most `fuel` of them. -/
+def symKnow (ctx : Ctx) (advice : Sym → List Row) : Nat → Sym → V Sym
   | 0, s => pure s
   | fuel + 1, s => do
     match ← popKnow advice s with
     | none => pure s
-    | some g =>
-      if g.coeff.length ≤ s.nvars then do
-        entail s.facts g
-        symKnow advice fuel { s with facts := [g] ++ s.facts }
-      else refuse "a row the proof gives speaks of an unknown that is not in use"
+    | some g => do
+      let s ← withRow ctx s g
+      symKnow ctx advice fuel s
 
 /-- Is an array to be known by its words from here on, or is this to be shown by them? The proof says `t words` or `t value` at each such point. It is a choice
 of a way and no assumption: a word of an array is a read of it. A prover's helper may say what it would choose (`want`). -/
@@ -6025,7 +6021,7 @@ def showReturns (ctx : Ctx) (s : Sym) : V Sym :=
 condition in the text compares. -/
 def ensureOne (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) : V (Option (Listed × List Owed) × Sym) := do
   if ← popWords fun _ => ctx.advice.returned s e then do
-    let s ← symKnow (ctx.advice.ensures · e) KNOWN (s.touchNamed ctx e.run)
+    let s ← symKnow ctx (ctx.advice.ensures · e) KNOWN (s.touchNamed ctx e.run)
     if symEnsureBytesW ctx s e then pure (none, s) else refuse "an `ensures`: the words that the array holds are not seen to be the ones that it says"
   else ensureStart ctx env s e
 
@@ -6043,31 +6039,16 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   let _ ← fold (establish true ctx (ctx.contract.withResult (.lin (s.reg ctx.contract.retReg)) (left ++ symEnv ctx.contract))) s ctx.contract.postFacts
   pure ()
 
-def RETURN_DEPTH : Nat := 8
-
-/-- At `t split` then `k ROW`, prove the return separately with `ROW ≥ 0` and `-1 - ROW ≥ 0`. -/
-def symReturnSplit : Nat → Ctx → Sym → V Unit
-  | 0, ctx, s => symReturnBody ctx s
-  | fuel + 1, ctx, s => fun items =>
-    match items.line items.next with
-    | some (.tag "split" _) =>
-      let items1 := { items with next := items.next + 1 }
-      match items1.line items1.next with
-      | some (.know r) =>
-        if r.coeff.length ≤ s.nvars then
-          let items2 := { items1 with next := items1.next + 1 }
-          match symReturnSplit fuel ctx { s with facts := [r] ++ s.facts } items2 with
-          | .ok (_, items3) => symReturnSplit fuel ctx { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } items3
-          | .error e => .error e
-        else .error "split row references an unknown variable"
-      | _ => .error "split expects a row (`k ...`)"
-    | _ => symReturnBody ctx s items
-
-def symReturn (ctx : Ctx) (s : Sym) : V Unit :=
+/-- A return, without cases. -/
+def symReturnOne (ctx : Ctx) (s : Sym) : V Unit :=
   if s.sp != some 0 then refuse "at the return the stack pointer is not where it was at entry"
   else if !(ctx.contract.keeps.all fun r => s.reg r == Lin.var r) then refuse (keptRegRefusal ctx.contract s)
   else if !(ctx.contract.keepsVec.all fun r => s.vecIntact.contains r) then refuse "at the return a callee-saved vector register was modified"
-  else symReturnSplit RETURN_DEPTH ctx s
+  else symReturnBody ctx s
+
+def symReturn (ctx : Ctx) (s : Sym) : V Unit := do
+  let _ ← byCases ctx none (fun s => do symReturnOne ctx s; pure s) CASES_DEPTH s
+  pure ()
 
 /-! ## Marks: what may depend on values kept out of the trace
 
@@ -6632,7 +6613,7 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
     spans := s.spans, spec := s.spec, nvars := s.nvars + c.regs, mem := (s.forgetBelow sp).mem,
     tab := s.tab,
     vecIntact := s.vecIntact.filter c.keepsVec.contains,
-    known := s.known }
+    known := s.known, choices := s.choices }
 
 /-- The linear row for an entry precondition `(k, ts)` evaluated under register rows `val`. -/
 def preLineRow (c : Contract) (val : Nat → Row) (k : Int) (ts : List (String × Int)) : Row :=
@@ -7355,11 +7336,11 @@ def runLies (ctx : Ctx) (s : Sym) (c : Contract) (run : String) : Option (Area �
   | some sp, some (_, r, n) => arrayPlace ctx s sp r n
   | _, _ => none
 
-/-- The states after a call in which what it promises beside equations is known: one for each choice. `s0`: the state at the call. -/
-def promisesKnown (ctx : Ctx) (c : Contract) (s0 : Sym) (given : List (String × SVal)) (s : Sym) : V (List Sym) := do
-  if c.postFacts.isEmpty then pure [s] else
+/-- The state after a call, in which what it promises beside equations is known. `s0`: the state at the call. -/
+def promisesKnown (ctx : Ctx) (c : Contract) (s0 : Sym) (given : List (String × SVal)) (s : Sym) : V Sym := do
+  if c.postFacts.isEmpty then pure s else
   let (left, s) ← leftAt ctx (runLies ctx s0 c) c.places s
-  supposeMany ctx (c.withResult (.lin (s.reg c.retReg)) (left ++ given)) [s] c.postFacts
+  fold (suppose ctx (c.withResult (.lin (s.reg c.retReg)) (left ++ given))) s c.postFacts
 
 /-- Does this function's contract cover processor feature `what`, by the table's declared feature order? -/
 def needCovered (ctx : Ctx) (what : String) : Bool :=
@@ -7594,14 +7575,14 @@ def tailPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
   callRegBoundsOk ctx s 0 c
   callScalarPreOk ctx s c
 
-/-- A tail call: checks `tailFits`, `needsOf`, `symKnow`, `tailPreOk`, `symCall'`, `callDisjointOk`,
+/-- A tail call: checks `tailFits`, `needsOf`, `tailPreOk`, `symCall'`, `callDisjointOk`,
 `callQuiet`, `resultFollowsTrace` on `retReg`, and `symReturn` on the resulting post-call state. -/
 def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
   if !tailFits ctx s name c then
     refuse "a tail call requires the same machine, sp at entry, and preserved registers and link restored and kept by the callee"
   else do
     needsOf ctx c
-    let s ← symKnow (ctx.advice.call · c) KNOWN s
+    rowsWanted s.facts (ctx.advice.call s c)
     tailPreOk ctx s c
     let (given, s') ← symCall' ctx s c (callWritesClean ctx s c)
     callDisjointOk ctx s c
@@ -7613,8 +7594,8 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
       if ctx.contract.resultFollowsTrace && !q'.regq.contains ctx.contract.retReg then
         refuse "at a tail call, the returned value may depend on data kept out of the trace"
       else do
-        let gs ← promisesKnown ctx c s given s'
-        each (fun g => symReturn ctx { g with q := q' }) gs
+        let g ← promisesKnown ctx c s given s'
+        symReturn ctx { g with q := q' }
 
 /-- An instruction's symbolic transition after its processor feature requirement is checked. -/
 def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
@@ -7629,18 +7610,13 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         else s!"at a call, the stack offset from entry must be a known multiple of {if c.arm64 then 16 else 8} bytes")
       else do
       needsOf ctx c
-      let s ← symKnow (ctx.advice.call · c) KNOWN s
+      rowsWanted s.facts (ctx.advice.call s c)
       let (given, s') ← symCall ctx s name c
       if !callQuiet ctx s c then
         refuse s!"at a call, {callTraceRefusal s c}"
       else
-        let cleanRet := callReturnsClean ctx s c
-        if c.postFacts.any (fun e => e.hasOr && !e.namesOk (postFactCleanAtCall c s.q cleanRet) []) then
-          refuse "a disjunctive `postfact` may only depend on values allowed in the trace"
-        else do
-          let gs ← promisesKnown ctx c s given s'
-          let q' := afterCallQ cleanRet c s
-          pure (gs.map fun g => ({ g with q := q' }, .at i.next))
+        let g ← promisesKnown ctx c s given s'
+        pure [({ g with q := afterCallQ (callReturnsClean ctx s c) c s }, .at i.next)]
   | none =>
     match tailTarget i with
     | some name =>
@@ -7762,7 +7738,7 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
     vecIntact := s.vecIntact,
-    known := s.known,
+    known := s.known, choices := s.choices,
     facts :=
       (((List.range n).filter fun r => !p.keep.contains r).map fun r => ranged (s.nvars + r)).flatten ++
       ((List.range gSlots.length).map fun k => ranged (fBase + k)).flatten ++
@@ -7869,16 +7845,15 @@ def supposeArray (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (c : PlaceA
         | _ => pure g
       | (.inr (names, x), g) => list names x g
 
-/-- Build generalized symbolic state(s) from snapshot `first` at loop/join place `p`, returning `(g0, gs)`.
-Disjunctive `p.facts` split into up to `MAX_DISJ_BRANCHES` live branches (with contradictory branches pruned). -/
-def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × List Sym) := do
+/-- The state that stands for every coming to the place `p`, where `first` is known on all of them: as `general` makes it, and with what the place says. -/
+def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × Sym) := do
   let g0 := first.general ctx.nreg p
   if !frameVarsPresent p.frameVars g0 then
     refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else do
-    let gs ← supposeMany ctx (placeEnv ctx p g0) [g0] p.facts
-    let gs ← mapV (fun g => fold (supposeArray ctx (placeEnv ctx p g0)) g p.arrays) gs
-    pure (g0, gs)
+    let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
+    let g ← fold (supposeArray ctx (placeEnv ctx p g0)) g p.arrays
+    pure (g0, g)
 
 /-- What one piece says another says too. -/
 def Says.same (facts : Facts) : Says → Says → Bool
@@ -7905,7 +7880,7 @@ def writtenMatches (first s : Sym) : Bool := (fallen s.facts s.mem first.mem).is
 
 /-- What the place says is so of this state. -/
 def placeShown (ctx : Ctx) (p : Place) (s : Sym) : V Sym := do
-  let s1 ← fold (establish false ctx (placeEnv ctx p s)) s p.facts
+  let s1 ← establishAll false ctx (placeEnv ctx p s) s p.facts
   fold (arrayShown ctx p (placeEnv ctx p s)) s1 p.arrays
 
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
@@ -7924,17 +7899,14 @@ def arriveCommon (ctx : Ctx) (kind vecMsg : String) (p : Place) (first s : Sym) 
     refuse s!"at the {kind} {p.pc} the table of words changed across arrivals"
   else placeShown ctx p s
 
-/-- Evaluate and check `decreases >= 0` on every surviving generalized branch. -/
-def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (List (Sym × Row))
-  | [] => pure []
-  | g :: rest => do
-    let (d, g1) ← seval ctx (placeEnv ctx p g0) g p.decreases
-    match d with
-    | .val (.lin d) => do
-      entail g1.facts d
-      let more ← evalGeneralDecreases ctx p g0 rest
-      pure ((g1, d) :: more)
-    | _ => refuse "a place's number that decreases is no number"
+/-- The number of a place that decreases, in the state that stands for every coming there: it is no less than zero. -/
+def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 g : Sym) : V (Sym × Row) := do
+  let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
+  match d with
+  | .val (.lin d) => do
+    entail g.facts d
+    pure (g, d)
+  | _ => refuse "a place's number that decreases is no number"
 
 /-- What is known of memory where a place begins: nothing of the slots of the frame that it drops or that it names and
 does not keep, and of each slot that it says may be marked later not that it is quiet. The rest as it was. -/
@@ -7955,7 +7927,7 @@ def Place.keptOf (ctx : Ctx) (p : Place) (s : Sym) : Sym :=
 every coming there, of which the place's facts are taken as known, and each branch's number that decreases,
 shown to be no less than zero. Given back with them: the state as it first came, with which every later
 coming is compared. -/
-def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) :=
+def generalize (ctx : Ctx) (p : Place) (s : Sym) : V ((Sym × Row) × Sym) :=
   if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
      !frameVarsPresent p.frameVars s then
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
@@ -7965,9 +7937,9 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) 
     if !(p.keepVec.all fun r => first.vec.any fun kv => kv.1 == r) then
       refuse s!"at the place {p.pc} vector register {(p.keepVec.find? fun r => !first.vec.any fun kv => kv.1 == r).getD 0} is not initialized"
     else do
-      let (g0, gs) ← buildGeneralPlace ctx "place" p first
-      let gds ← evalGeneralDecreases ctx p g0 gs
-      pure (gds, first)
+      let (g0, g) ← buildGeneralPlace ctx "place" p first
+      let gd ← evalGeneralDecreases ctx p g0 g
+      pure (gd, first)
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
@@ -8074,17 +8046,20 @@ def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit := do
   if (unsaid s.facts s.mem first.mem).isEmpty then pure ()
   else refuse s!"at the join place {p.pc} something written before the join place is not known on every path"
 
-/-- Generalize a join place `p` directly from its scope-bounded snapshot `first` (independent of any
-particular arriving path), returning all live branches of `p.facts`. -/
-def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V (List Sym) := do
-  let (_, gs) ← buildGeneralPlace ctx "join place" p first
-  pure gs
+/-- What a proof does before an instruction: a register loses its mark, or a row becomes a fact. -/
+inductive Before where
+  | clear (r : Nat) (e : SExpr)
+  | row (g : Row)
 
-/-- Peek for a `clear` item for the current `pc` sitting next in the proof stream. -/
-def popClear (pc : Nat) : V (Option (Nat × SExpr)) := fun items =>
+/-- What the proof does next, where that is before the instruction at `pc`. -/
+def popBefore (pc : Nat) : V (Option Before) := fun items =>
   match items.line items.next with
-  | some (.clear atPc r e) =>
-    if atPc == pc then .ok (some (r, e), { items with next := items.next + 1 })
+  | some (.clear atPc r e) => if atPc == pc then .ok (some (.clear r e), { items with next := items.next + 1 }) else .ok (none, items)
+  | some (.tag "at" atPc) =>
+    if atPc == pc then
+      match items.line (items.next + 1) with
+      | some (.know g) => .ok (some (.row g), { items with next := items.next + 2 })
+      | _ => .error "refused: a row is expected"
     else .ok (none, items)
   | _ => .ok (none, items)
 
@@ -8108,17 +8083,18 @@ def symRevealReg (ctx : Ctx) (s : Sym) (r : Nat) (e : SExpr) : V Sym :=
       pure { s with q := { s.q with regq := r :: s.q.regq } }
     | _ => refuse "a trace-clear step names an expression that is not a number"
 
-def CLEARS : Nat := 16
-
-/-- Consume any `clear` items for `pc` sitting next in the proof stream. -/
-def symClears (ctx : Ctx) (pc : Nat) : Nat → Sym → V Sym
+/-- What the proof does before the instruction at `pc`, at most `fuel` things. -/
+def symBefore (ctx : Ctx) (pc : Nat) : Nat → Sym → V Sym
   | 0, s => pure s
   | fuel + 1, s => do
-    match ← popClear pc with
+    match ← popBefore pc with
     | none => pure s
-    | some (r, e) => do
-      let s' ← symRevealReg ctx s r e
-      symClears ctx pc fuel s'
+    | some (.clear r e) => do
+      let s ← symRevealReg ctx s r e
+      symBefore ctx pc fuel s
+    | some (.row g) => do
+      let s ← withRow ctx s g
+      symBefore ctx pc fuel s
 
 /-- A join can fail even when every register it keeps is in scope. -/
 def Place.joinRefusal (p : Place) (nreg nvars : Nat) (s : Sym) : String :=
@@ -8150,30 +8126,19 @@ def onward (ctx : Ctx) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : 
             match joinFirst ctx base next.1 p with
             | none => refuse (p.joinRefusal ctx.nreg base.nvars next.1)
             | some first => do
-              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first) []) then
-                refuse s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
-              else do
-                arriveJoin ctx p first next.1
-                let gs ← generalizeJoin ctx p first
-                let jdone' ← fold (fun jd g =>
-                  go false base seen (pc' :: jstack) jd { g with q := { regq := first.q.regq } } pc'
-                ) jdone gs
-                pure (⟨p, first⟩ :: jdone')
+              arriveJoin ctx p first next.1
+              let (_, g) ← buildGeneralPlace ctx "join place" p first
+              let jdone' ← go false base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq } } pc'
+              pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
         | some e => do arrive ctx e.place e.first e.d next.1; pure jdone
         | none => do
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq }
-          let (gds, first) ← generalize ctx p next.1
-          if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p { first with q := q0 }) []) then
-            refuse s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
-          else do
-            each (fun gd => do
-              let g0 := { gd.1 with q := q0 }
-              let _ ← go true g0 (⟨p, gd.2, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
-              pure ()
-            ) gds
-            pure jdone
+          let ((g, d), first) ← generalize ctx p next.1
+          let g := { g with q := q0 }
+          let _ ← go true g (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g pc'
+          pure jdone
 
 /-- Explore successor states sequentially; while on the straight-line trunk (`trunk = true` and no
 enclosing join entry in `jdone`), advance the join scope `base` to the sole surviving successor so
@@ -8198,7 +8163,7 @@ def runCheck (ctx : Ctx) (s : Sym) (c : Check) : V Unit :=
   if !(c.names.all fun nr => nr.2 < ctx.nreg) || !frameVarsPresent c.frameVars s then
     refuse s!"at the check {c.pc} a register or stack slot is out of range"
   else do
-    let _ ← fold (establish false ctx (checkEnv ctx c s)) s c.facts
+    let _ ← establishAll false ctx (checkEnv ctx c s) s c.facts
     pure ()
 
 /-- Verify all non-generalizing `check` blocks attached to `pc`. -/
@@ -8218,7 +8183,7 @@ def explore (ctx : Ctx) : Nat → Bool → Sym → List Seen → List Nat → Li
     match ctx.found[pc]? with
     | none => refuse s!"no instruction at {pc}"
     | some i => do
-      let s ← symClears ctx pc CLEARS s
+      let s ← symBefore ctx pc KNOWN s
       runChecks ctx pc s
       -- (the state before is then not needed again: what it holds is changed where it is, and not copied)
       if trunk && jdone.isEmpty && i.straight then

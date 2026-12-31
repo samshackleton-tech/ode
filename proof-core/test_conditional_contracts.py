@@ -8,8 +8,9 @@ and `accord-verify-rust` in Rust) with `ODE_PROOF_CACHE=0`:
   - Top-level `&&` splitting and `true` dropping in `requires`, `ensures`, and `invariant`
   - Scalar relational and conditional `ensures` (`postfact`) with and without exact `result == EXPR`,
     both `trace` and kept-out-of-trace return types, and compositional calls
-  - Negative controls: disjunctive trace-leak refusals (loop/join & call-site `postfact`),
-    false `postfact`, `MAX_DISJ_BRANCHES = 8` overflow, non-scalar/colliding `postfact`
+  - Choices (`||`, `!=`, `if`) on values kept out of the trace (`paper/PROPOSALS/a-choice-is-a-fact.md`):
+    many choices in one state, choices taken apart at return, before an index or a branch, and over definitions;
+  - Negative controls: branch on a choice about a value kept out of the trace, false `postfact`, non-scalar/colliding `postfact`
     wire-level refusals (dual-verifier parity), and `requires buf == ...` error hint.
 """
 
@@ -227,49 +228,88 @@ extern "C" fn inc_bounded(x: vartime u64 in 0..100) -> vartime u64
                 res = _pack(src, arch)
                 self.assertEqual(res["verdict"], "shown")
 
-    def test_07_neg_disjunctive_invariant_trace_leak_refused(self):
-        src = """
-extern "C" fn bad_loop(n: vartime u64 in 0..10, s: u64 in 0..2) -> u64
-    ensures result == s
+    def test_07_choice_invariant_on_hidden_value_shown_and_branch_refused(self):
+        shown = """
+extern "C" fn good_loop(n: vartime u64 in 0..8, s0: u64) -> u64
+    ensures result == 0 || result == 1
+    stack(64)
+{
+    var i: vartime u64 := 0
+    var s: u64 := s0
+    var r: u64 := s & 1
+    while i < n
+        invariant i <= n, r == 0 || r == 1
+        decreases n - i
+    {
+        r := select((s & 1) == 0, r, 1)
+        s := s >> 1
+        i := i + 1
+    }
+    return r
+}
+"""
+        refused = """
+extern "C" fn leak_loop(n: vartime u64 in 0..8, s: u64 in 0..2) -> u64
+    ensures result <= 1
     stack(0)
 {
     var acc: u64 := s
     for i in 0..n
         invariant i <= n, acc == 0 || acc == 1
     {
-        acc := acc
+        if acc == 0 { acc := 1 } else { acc := 0 }
     }
     return acc
 }
 """
         for arch in TARGETS:
             with self.subTest(arch=arch):
-                with self.assertRaises(ode_audit.PackProofError) as ctx:
-                    _pack(src, arch)
-                self.assertIn("disjunctive invariant", str(ctx.exception))
+                self.assertEqual(_pack(shown, arch)["verdict"], "shown")
+                with self.assertRaises(Exception):
+                    _pack(refused, arch)
 
-    def test_08_neg_disjunctive_postfact_trace_leak_refused(self):
-        src = """
-fn bit_of(x: u64 in 0..2) -> u64
-    ensures result == 0 || result == 1
+    def test_08_choice_promise_on_hidden_value_shown(self):
+        clamp = """
+fn clamp(x: u64) -> u64
+    ensures result <= 100, (x <= 100 && result == x) || (100 < x && result == 100)
     stack(0)
 {
-    return x
+    return select(x < 100, x, 100)
 }
-
-extern "C" fn call_blind_disj(x: u64 in 0..2) -> u64
-    ensures result <= 1
+"""
+        ignored = clamp + """
+extern "C" fn g(x: u64) -> u64
+    ensures result <= 101
     stack(64)
 {
-    let b: u64 = bit_of(x)
-    return b
+    let r: u64 = clamp(x)
+    return r + 1
+}
+"""
+        opened = clamp + """
+extern "C" fn g(x: u64 in 0..50) -> u64
+    ensures result == x + 1
+    stack(64)
+{
+    let r: u64 = clamp(x)
+    return r + 1
+}
+"""
+        wrong = clamp + """
+extern "C" fn g(x: u64) -> u64
+    ensures result == x + 1
+    stack(64)
+{
+    let r: u64 = clamp(x)
+    return r +% 1
 }
 """
         for arch in TARGETS:
             with self.subTest(arch=arch):
-                with self.assertRaises(ode_audit.PackProofError) as ctx:
-                    _pack(src, arch)
-                self.assertIn("disjunctive `postfact`", str(ctx.exception))
+                self.assertEqual(_pack(ignored, arch)["verdict"], "shown")
+                self.assertEqual(_pack(opened, arch)["verdict"], "shown")
+                with self.assertRaises(ode_audit.PackProofError):
+                    _pack(wrong, arch)
 
     def test_09_neg_false_postfact_refused(self):
         src_bad_rel = """
@@ -296,43 +336,92 @@ extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
                 with self.assertRaises(ode_audit.PackProofError):
                     _pack(src_bad_disj, arch)
 
-    def test_10_neg_branch_cap_exceeded_refused(self):
-        # 4 independent disjunctive postfacts on a callee -> 2^4 = 16 > MAX_DISJ_BRANCHES = 8.
-        stmt = "\n".join([
-            "fn h",
-            "machine x86-64",
-            "arg x number",
-            "result r",
-            "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))",
-            "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))",
-            "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))",
-            "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))",
-            "stack 0",
-            "i 0 5 .mov 32 (.reg .rax) (.imm 0)",
-            "i 5 6 .ret",
-            "fn caller",
-            "machine x86-64",
-            "arg x number",
-            "result r",
-            "stack 8",
-            "i 0 5 .call h",
-            "i 5 6 .ret",
-            "",
-        ])
-        proof = "\n".join([
-            "for h",
-            "t left",
-            "t left",
-            "t left",
-            "t left",
-            "for caller",
-            "",
-        ])
-        r1, r2 = _run_both_raw(stmt, proof)
-        self.assertNotEqual(r1.returncode, 0, f"accord-verify-lean accepted >8 branches:\n{r1.stdout}\n{r1.stderr}")
-        self.assertNotEqual(r2.returncode, 0, f"accord-verify-rust accepted >8 branches:\n{r2.stdout}\n{r2.stderr}")
-        self.assertIn("branch cap", r1.stdout + r1.stderr)
-        self.assertIn("branch cap", r2.stdout + r2.stderr)
+    def test_10_ten_choices_index_dead_branch_and_definition(self):
+        bit = """
+fn bit(x: u64) -> u64
+    ensures result <= 1, result == 0 || result == 1
+    stack(0)
+{
+    return x & 1
+}
+"""
+        bitv = """
+fn bitv(x: vartime u64) -> vartime u64
+    ensures result == 0 || result == 1
+    stack(0)
+{
+    return x & 1
+}
+"""
+        ten = bit + 'extern "C" fn g(x: u64) -> u64\n    ensures result <= 10\n    stack(128)\n{\n' + "\n".join(
+            f"    let a{i}: u64 = bit(x >> {i})" if i else "    let a0: u64 = bit(x)" for i in range(10)
+        ) + "\n    return " + " +% ".join(f"a{i}" for i in range(10)) + "\n}\n"
+        idx = bitv + """
+extern "C" fn g(a: [2]u64, x: vartime u64) -> u64
+    ensures result == a[0] || result == a[1]
+    stack(64)
+{
+    let i: vartime u64 = bitv(x)
+    return a[i]
+}
+"""
+        dead = bitv + """
+extern "C" fn g(x: vartime u64) -> u64
+    ensures result == 7
+    stack(64)
+{
+    let i: vartime u64 = bitv(x)
+    if i == 2 { return 99 }
+    return 7
+}
+"""
+        defs = """
+spec fn double(x: u64) -> u64 { (2 * x) % (1 << 64) }
+fn either_def(x: u64) -> u64
+    ensures result == double(x) || result == 0
+    stack(0)
+{
+    return select(x < 1000, x +% x, 0)
+}
+extern "C" fn g(x: u64) -> u64
+    ensures result == 0 || result == (double(x) + 1) % (1 << 64)
+    stack(64)
+{
+    let r: u64 = either_def(x)
+    return select(r == 0, 0, r +% 1)
+}
+"""
+        for name, src in (("ten", ten), ("index", idx), ("dead", dead), ("def", defs)):
+            for arch in TARGETS:
+                with self.subTest(case=name, arch=arch):
+                    self.assertEqual(_pack(src, arch)["verdict"], "shown")
+
+    def test_10b_disjunctive_promise_threads_state_to_later_promises(self):
+        # Found by hunt7: when a promise `A || B` introduces divisions or opens definitions in its chosen arm,
+        # ProveMain threads that state to the promises after it, matching `Core.establish`.
+        src = """
+spec fn dbl(x: nat) -> nat { 2 * x }
+spec fn low(x: nat) -> nat { x % 256 }
+fn hh(mut a: [2]u64, x: u64, y: u64 in 0..4294967296) -> u64
+    ensures result == x, a[0..1] == [x], a[1..2] == [x]
+    ensures result >= dbl(old(a)[0]) || x >= a[1], low(result) <= dbl(x) || old(a)[0] + a[1] <= a[0]
+    stack(64)
+{
+    a[0] := x
+    a[1] := x
+    return x
+}
+extern "C" fn h(x: u64, mut a: [2]u64, y: u64 in 0..4294967296) -> u64
+    ensures a[0..1] == [x], a[1..2] == [x]
+    ensures result >= dbl(old(a)[0]) || x >= a[1], low(result) <= dbl(x) || old(a)[0] + a[1] <= a[0]
+    stack(128)
+{
+    return hh(a, x, y)
+}
+"""
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                self.assertEqual(_pack(src, arch)["verdict"], "shown")
 
     def test_11_neg_non_scalar_postfact_and_collision_refused(self):
         # Case A: postfact naming a byte buffer arg (not scalar).

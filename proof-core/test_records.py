@@ -176,7 +176,8 @@ class Records:
         self.assertTrue(plain.startswith('need entail\n'), plain)
         self.assertEqual(prove.parse_reply(plain).at_pc, -1)
         self.assertEqual(prove.parse_reply(tagged).at_pc, pc)
-        self.assertEqual(tagged.replace(f'at {pc}\n', '', 1), plain)
+        import re as _re
+        self.assertEqual(_re.sub(r'^(?:before|thing) .*\n', '', tagged.replace(f'at {pc}\n', '', 1), flags=_re.M), plain)
 
     def test_result_interval_records(self):
         x = self.x
@@ -397,7 +398,7 @@ class Records:
         ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
         tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
         st = 'fn copy\n'+machine+ret+'stack 0\nfn '+x.name+'\n'+machine
-        for code, tag in [(ret, b't split\n'), (tail, b'')]:
+        for code, tag in [(ret, b't split\n'), (tail, b't at 0\n')]:
             job = (st+code+'stack 0\n').encode()
             prefix = b'for copy\n'+x.head
             def check(row, expected, detail=b''):
@@ -408,7 +409,7 @@ class Records:
                         self.assertIn(detail, msg, msg[:160])
             for row in ['0', '-0', '0xA', '0 0:1', '0 1:1', '0 2:1', str(2**150), f'0 {n-1}:1', '0 0:0x1']:
                 check(row, 0)
-            if tag:
+            if tag == b't split\n':
                 check('0 0:0xA 1:-0x2', 0)
             for row in ['0 0:0', '0 0:-0', '0 0:0x0', '0 0:-0x00', '0 1:1 2:0']:
                 check(row, 2, b'zero')
@@ -454,8 +455,8 @@ class Records:
                     self.assertNotEqual(rc, 0, (i, msg[:160]))
         # Unit-sum shorthand `q 0 1` equals explicit `q 0 1 | 0 1 1 1 1`.
         tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
-        p_unit = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nk 3\nq 0 1 2\nt next\n'
-        p_expl = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nk 3\nq 0 1 2 | 0 1 1 1 1 3 1 2 1 1\nt next\n'
+        p_unit = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nt at 0\nk 3\nq 0 1 2\nt next\n'
+        p_expl = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nt at 0\nk 3\nq 0 1 2 | 0 1 1 1 1 3 1 2 1 1\nt next\n'
         for proof in (p_unit, p_expl):
             for rc, msg in self.call_files(tail, steps=proof):
                 self.assertEqual(rc, 0, msg[:180])
@@ -476,13 +477,13 @@ class Records:
         # x + y >= 0 from two register bounds. The first two k records
         # need no evidence. The third must consume exactly one derivation.
         defs = 'd 0\nd 0 0:1\nd 0 0:1 1:1\nd 0 1:1\nd -1 0:-1 1:-1\n'
-        rows = 'k 0\nk 1\nk 2\n'
+        rows = 't at 0\nk 0\nt at 0\nk 1\nt at 0\nk 2\n'
         derivation = 'q 1 3 4\n'
-        spaced = 'd 0 0:1 2:1\nd 0 0:1\nd 0 2:1\nd -1 0:-1 2:-1\nk 0\nq 1 2 3\n'
+        spaced = 'd 0 0:1 2:1\nd 0 0:1\nd 0 2:1\nd -1 0:-1 2:-1\nt at 0\nk 0\nq 1 2 3\n'
         for proof, ok in [(defs+rows+derivation+'t next\n', True), (spaced, True),
-                          (defs+rows, False), ('d -1\nk 0\n', False),
+                          (defs+rows, False), ('d -1\nt at 0\nk 0\n', False),
                           (defs.replace('d 0 0:1\n', 'd -1 0:1\n', 1)+rows+derivation, False),
-                          (defs+'k 0\nt next\n'+derivation, False)]:
+                          (defs+'t at 0\nk 0\nt next\n'+derivation, False)]:
             with self.subTest(proof=proof):
                 for rc, msg in self.call_files(tail, steps=proof):
                     self.assertEqual(rc, 0 if ok else 1, msg[:180])

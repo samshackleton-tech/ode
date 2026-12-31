@@ -571,12 +571,6 @@ def Asserts (defs : List Def) (env : List (String × Val)) : SExpr → Prop
     else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
   | _ => False
 
-/-- Whether an assertion contains a disjunction `||`. -/
-def SExpr.hasOr : SExpr → Bool
-  | .bin "||" _ _ => true
-  | .bin "&&" a b => a.hasOr || b.hasOr
-  | _ => false
-
 /-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each` binders). -/
 def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool
   | .num _ | .nil => true

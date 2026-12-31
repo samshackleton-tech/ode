@@ -17,7 +17,7 @@ use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, S
 use crate::accord_read::parts;
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    sexpr_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
+    sexpr_num, Choice, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
     and_bit_known, in_range_fast, is_bit, known_bin, known_bin_eq, or_bit_known, product_ceiling, sym_and_scalar, sym_mul64_known,
@@ -2197,8 +2197,6 @@ fn assertion(
     }]))
 }
 
-pub const MAX_DISJ_BRANCHES: usize = 8;
-
 fn check_fact_atom(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
@@ -2219,14 +2217,22 @@ fn check_fact_atom(
     }
 }
 
+/// The two parts of an assertion that `&&` or `||` joins.
+fn joined(e: &SExpr) -> Option<(&str, &SExpr, &SExpr)> {
+    match e.as_list()? {
+        [bin, op, a, b] if bin.as_atom() == Some("bin") => op.as_atom().filter(|op| matches!(*op, "&&" | "||")).map(|op| (op, a, b)),
+        _ => None,
+    }
+}
+
 /// The comparisons of an assertion, from left to right.
 fn comparisons<'a>(e: &'a SExpr, out: &mut Vec<&'a SExpr>) {
-    match e.as_list() {
-        Some([_, op, a, b]) if matches!(op.as_atom(), Some("&&" | "||")) => {
+    match joined(e) {
+        Some((_, a, b)) => {
             comparisons(a, out);
             comparisons(b, out);
         }
-        _ => out.push(e),
+        None => out.push(e),
     }
 }
 
@@ -2247,58 +2253,77 @@ fn row_of(
     }
 }
 
+/// How many cases may lie within one another, for one thing to be shown.
 const CASES_DEPTH: usize = 8;
 
-fn check_fact_core(
-    ctx: &FnCtx<'_>,
-    fact: &SExpr,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-    promised: bool,
-    fuel: usize,
-) -> Result<(), String> {
-    if let Some([bin, op, a, b]) = fact.as_list() {
-        if bin.as_atom() == Some("bin") {
-            match op.as_atom() {
-                Some("&&") => {
-                    check_fact_core(ctx, a, env, st, stream, promised, fuel)?;
-                    return check_fact_core(ctx, b, env, st, stream, promised, fuel);
-                }
-                Some("||") => {
-                    let Some(ProofItem::Tag(name, k)) = stream.peek().cloned() else {
-                        return Err(if stream.peek().is_none() { "need disj\n" } else { "left, right, or cases is expected" }.to_string());
-                    };
-                    stream.pos += 1;
-                    if name == "left" {
-                        return check_fact_core(ctx, a, env, st, stream, promised, fuel);
-                    }
-                    if name == "right" {
-                        return check_fact_core(ctx, b, env, st, stream, promised, fuel);
-                    }
-                    if name != "cases" {
-                        return Err("left, right, or cases is expected".to_string());
-                    }
-                    if fuel == 0 {
-                        return Err("too many cases in one assertion".to_string());
-                    }
-                    // all of it is shown twice: where row `k` of it is no less than zero, and where it is less
-                    let row = row_of(ctx, fact, env, st, stream, k)?;
-                    for case in [row.clone(), r_sub(&r_const_i64(-1), &row)] {
-                        let mut st = st.clone();
-                        st.facts.push(case);
-                        check_fact_core(ctx, fact, env, &mut st, stream, promised, fuel - 1)?;
-                    }
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-    }
-    check_fact_atom(ctx, fact, env, st, stream, promised)
+/// Which two cases the proof makes: the two sides of a choice that is known; or that a row is no less than zero, or is less: row `k` of what is to be shown, or
+/// one that is written out.
+enum Cases {
+    Either(usize),
+    Row(usize),
+    Split(Row),
 }
 
-/// Show what an assertion says of `st`: one that a contract promises, or else one of a place. (`Core.establish`)
+/// The cases that the proof makes next, if it makes any. (`Core.popCases`)
+fn pop_cases(cases: bool, stream: &mut ProofStream<'_>) -> Result<Option<Cases>, String> {
+    let Some(ProofItem::Tag(name, k)) = stream.peek() else { return Ok(None) };
+    let cases = match name.as_str() {
+        "done" => {
+            stream.pos += 1;
+            return Ok(None);
+        }
+        "either" => Cases::Either(*k),
+        "cases" if cases => Cases::Row(*k),
+        "split" => {
+            stream.pos += 1;
+            let Some(ProofItem::Know(r)) = stream.peek() else { return Err("split expects a row (`k ...`)".to_string()) };
+            Cases::Split(r.clone())
+        }
+        _ => return Ok(None),
+    };
+    stream.pos += 1;
+    Ok(Some(cases))
+}
+
+/// What is to be shown of a state.
+type Goal<'g> = dyn Fn(&mut SymState, &mut ProofStream<'_>) -> Result<(), String> + 'g;
+/// The rows of what is to be shown, by their numbers.
+type RowOf<'g> = dyn Fn(&mut SymState, &mut ProofStream<'_>, usize) -> Result<Row, String> + 'g;
+
+/// Show something of the state `st` (`goal`), or show it in two cases, one after the other. Both begin with what is known in `st`; and only the thing shown is
+/// taken on from them. (`Core.byCases`)
+fn in_cases(ctx: &FnCtx<'_>, row: Option<&RowOf<'_>>, goal: &Goal<'_>, fuel: usize, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    let cases = if fuel == 0 { None } else { pop_cases(row.is_some(), stream)? };
+    let about = match cases {
+        None => return goal(st, stream),
+        Some(Cases::Either(k)) => {
+            let choice = st.choices.get(k).cloned().ok_or("no such choice is known")?;
+            for side in &choice.sides {
+                let mut st = st.clone();
+                suppose(ctx, side, &choice.env, &mut st, stream)?;
+                in_cases(ctx, row, goal, fuel - 1, &mut st, stream)?;
+            }
+            return Ok(());
+        }
+        Some(Cases::Row(k)) => row.unwrap()(st, stream, k)?,
+        Some(Cases::Split(r)) if r.max_var() <= st.nvars => r,
+        Some(Cases::Split(_)) => return Err("split row references an unknown variable".to_string()),
+    };
+    for case in [about.clone(), r_sub(&r_const_i64(-1), &about)] {
+        let mut st = st.clone();
+        st.facts.push(case);
+        in_cases(ctx, row, goal, fuel - 1, &mut st, stream)?;
+    }
+    Ok(())
+}
+
+/// Show something that has no rows of its own, in as many cases as the proof makes.
+pub fn by_cases(ctx: &FnCtx<'_>, goal: &Goal<'_>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    in_cases(ctx, None, goal, CASES_DEPTH, st, stream)
+}
+
+/// Show what an assertion says of `st`, of a part of it that is no `&&` in as many cases as the proof makes. Of `a || b` the proof says which is shown.
+/// `promised`: a contract promises it; or else it is one of a place. (`Core.establish`)
 pub fn check_fact(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
@@ -2307,94 +2332,65 @@ pub fn check_fact(
     stream: &mut ProofStream<'_>,
     promised: bool,
 ) -> Result<(), String> {
-    check_fact_core(ctx, fact, env, st, stream, promised, CASES_DEPTH)
+    let either = match joined(fact) {
+        Some(("&&", a, b)) => {
+            check_fact(ctx, a, env, st, stream, promised)?;
+            return check_fact(ctx, b, env, st, stream, promised);
+        }
+        Some((_, a, b)) => Some((a, b)),
+        None => None,
+    };
+    let Some((a, b)) = either else { return check_fact_atom(ctx, fact, env, st, stream, promised) };
+    let goal = |st: &mut SymState, stream: &mut ProofStream<'_>| {
+        let side = match stream.peek() {
+            Some(ProofItem::Tag(name, _)) if name == "left" => a,
+            Some(ProofItem::Tag(name, _)) if name == "right" => b,
+            Some(_) => return Err("left or right is expected".to_string()),
+            None => return Err("need disj\n".to_string()),
+        };
+        stream.pos += 1;
+        check_fact(ctx, side, env, st, stream, promised)
+    };
+    in_cases(ctx, Some(&|st, stream, k| row_of(ctx, fact, env, st, stream, k)), &goal, CASES_DEPTH, st, stream)
 }
 
-pub fn assume_fact(
+/// Show a list of assertions of `st`, in cases of what is known if need be. (`Core.establishAll`)
+pub fn check_facts(
+    ctx: &FnCtx<'_>,
+    facts: &[SExpr],
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+    promised: bool,
+) -> Result<(), String> {
+    by_cases(ctx, &|st, stream| facts.iter().try_for_each(|f| check_fact(ctx, f, env, st, stream, promised)), st, stream)
+}
+
+/// Take an assertion as known. A choice, `a || b`, is kept as it is said. The proof takes it apart where it uses it (`in_cases`). (`Core.suppose`)
+pub fn suppose(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    match assertion(ctx, fact, env, st, stream)? {
-        Assertion::Rows(rows) => st.facts.extend_rows(rows),
-        Assertion::Equation(x, y) => st.eqs.insert(0, (x, y)),
-    }
-    Ok(())
-}
-
-pub fn prune_branch(st: SymState) -> Result<Vec<SymState>, String> {
-    if st.facts.plain(&r_const_i64(-1)) {
-        return Ok(Vec::new());
-    }
-    Ok(vec![st])
-}
-
-pub fn assume_fact_list(
-    ctx: &FnCtx<'_>,
-    fact: &SExpr,
-    env: &HashMap<String, SpecVal>,
-    mut st: SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<SymState>, String> {
-    if let Some([bin, op, a, b]) = fact.as_list() {
-        if bin.as_atom() == Some("bin") {
-            match op.as_atom() {
-                Some("&&") => {
-                    let ga = assume_fact_list(ctx, a, env, st, stream)?;
-                    let mut out = Vec::new();
-                    for g in ga {
-                        let gb = assume_fact_list(ctx, b, env, g, stream)?;
-                        if out.len() + gb.len() > MAX_DISJ_BRANCHES {
-                            return Err(format!(
-                                "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
-                            ));
-                        }
-                        out.extend(gb);
-                    }
-                    return Ok(out);
-                }
-                Some("||") => {
-                    let mut ga = assume_fact_list(ctx, a, env, st.clone(), stream)?;
-                    let gb = assume_fact_list(ctx, b, env, st, stream)?;
-                    if ga.len() + gb.len() > MAX_DISJ_BRANCHES {
-                        return Err(format!(
-                            "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
-                        ));
-                    }
-                    ga.extend(gb);
-                    return Ok(ga);
-                }
-                _ => {}
+    match joined(fact) {
+        Some(("&&", a, b)) => {
+            suppose(ctx, a, env, st, stream)?;
+            suppose(ctx, b, env, st, stream)
+        }
+        Some((_, a, b)) => {
+            st.choices.push(Rc::new(Choice { env: env.clone(), sides: [a.clone(), b.clone()] }));
+            Ok(())
+        }
+        None => {
+            match assertion(ctx, fact, env, st, stream)? {
+                Assertion::Rows(rows) => st.facts.extend_rows(rows),
+                Assertion::Equation(x, y) => st.eqs.insert(0, (x, y)),
             }
+            Ok(())
         }
     }
-    assume_fact(ctx, fact, env, &mut st, stream)?;
-    prune_branch(st)
-}
-
-pub fn assume_facts_many(
-    ctx: &FnCtx<'_>,
-    facts: &[SExpr],
-    env: &HashMap<String, SpecVal>,
-    mut states: Vec<SymState>,
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<SymState>, String> {
-    for fact in facts {
-        let mut next = Vec::new();
-        for g in states {
-            let gs = assume_fact_list(ctx, fact, env, g, stream)?;
-            if next.len() + gs.len() > MAX_DISJ_BRANCHES {
-                return Err(format!(
-                    "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
-                ));
-            }
-            next.extend(gs);
-        }
-        states = next;
-    }
-    Ok(states)
 }
 
 pub fn sym_reveal_reg(
@@ -3406,26 +3402,37 @@ pub fn key_of(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<FlatKey> {
     })
 }
 
-pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -> Result<(), String> {
-    for _ in 0..limit {
-        match stream.peek() {
-            Some(ProofItem::Know(g)) => {
-                let g = g.clone();
-                stream.pos += 1;
-                if g.max_var() > st.nvars {
-                    return Err("`k` row speaks of an unknown variable not in use".to_string());
-                }
-                entail(&st.facts, &g, stream)?;
-                st.facts.push(g);
-            }
-            Some(ProofItem::Tag(t, _)) if t == "next" => {
-                stream.pos += 1;
-                break;
-            }
-            _ => break,
-        }
+/// How many things the proof may do at one point, at most.
+pub const KNOWN: usize = 200;
+
+/// A row that the proof gives is shown to follow from the facts, in cases if need be, and joins them. It speaks only of unknowns that are in use.
+pub fn with_row(ctx: &FnCtx<'_>, g: &Row, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    if g.max_var() > st.nvars {
+        return Err("a row the proof gives speaks of an unknown that is not in use".to_string());
+    }
+    by_cases(ctx, &|st, stream| entail(&st.facts, g, stream), st, stream)?;
+    st.facts.push(g.clone());
+    Ok(())
+}
+
+/// The rows that the proof gives here; `next` ends them.
+pub fn sym_know(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    for _ in 0..KNOWN {
+        let Some(ProofItem::Know(g)) = stream.peek() else {
+            pop_next(stream);
+            break;
+        };
+        stream.pos += 1;
+        with_row(ctx, g, st, stream)?;
     }
     Ok(())
+}
+
+/// `next`: what the proof does next is meant for a later point.
+pub fn pop_next(stream: &mut ProofStream<'_>) {
+    if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "next") {
+        stream.pos += 1;
+    }
 }
 
 pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {

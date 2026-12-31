@@ -279,7 +279,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                    have e : w = v := by omega
                    subst e; rw [hval]; unfold W32 W32i at *; omega
                  · exact H1.known k mk,
-             H1.pieces, H1.vecIntact⟩,
+             H1.pieces, H1.vecIntact, H1.choices⟩,
             ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.facts, W1.spans, W1.spec,
              W1.words.mono rfl rfl (Nat.le_refl _), fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
@@ -287,7 +287,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                · rcases List.mem_cons.mp mk with rfl | mk
                  · exact hv
                  · exact W1.known k mk,
-             W1.pieces⟩, S.ext⟩
+             W1.pieces, W1.choices⟩, S.ext⟩
         next => exact Carried.here H wf
 
 end

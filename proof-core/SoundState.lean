@@ -201,6 +201,8 @@ structure Piece.wf (n t : Nat) (p : Piece) : Prop where
   len : bounded n p.len
   says : ∀ x ∈ p.says, x.wf n t
 
+def EnvB (n : Nat) (env : List (String × SVal)) : Prop := ∀ nv ∈ env, nv.2.bounded n
+
 /-- The verifier's state speaks only of unknowns in use. (`ctx` is here for the count of the machine's
 registers alone.) -/
 structure WF (ctx : Ctx) (s : Sym) : Prop where
@@ -214,6 +216,7 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   words : WordsWF s
   known : ∀ k ∈ s.known, k.wf s.nvars s.terms.length
   pieces : ∀ p ∈ s.mem, p.wf s.nvars s.terms.length
+  choices : ∀ c ∈ s.choices, EnvB s.nvars c.env
 
 /-! ## What the verifier's state says -/
 
@@ -538,8 +541,6 @@ def Area.addr (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Nat := (a.base ctx
 noncomputable def semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : List (String × Val) :=
   env.map fun nv => (nv.1, semv ctx s0 ρ nv.2)
 
-def EnvB (n : Nat) (env : List (String × SVal)) : Prop := ∀ nv ∈ env, nv.2.bounded n
-
 def EnvV (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : Prop :=
   ∀ nv ∈ env, nv.2.valid ctx s0 ρ
 
@@ -713,6 +714,20 @@ theorem SpanSource.byte_lt {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {src : SV
     rw [getD_of_lt bs 0 hk']
     exact hlt _ (List.getElem_mem hk')
 
+/-- What a line of a place says: as an assertion of a contract (`Asserts`), but an equality `==` may also hold because
+neither side has a value. -/
+def LineSays (defs : List Def) (env : List (String × Val)) : SExpr → Prop
+  | .bin op a b =>
+    if op == "&&" then LineSays defs env a ∧ LineSays defs env b
+    else if op == "||" then LineSays defs env a ∨ LineSays defs env b
+    else if op == "==" then ∀ v, Value defs env a v ↔ Value defs env b v
+    else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
+  | _ => False
+
+/-- One of the two sides of a choice is so, of what its names stood for where it became known. -/
+def Choice.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : Choice) : Prop :=
+  EnvV ctx s0 ρ c.env ∧ (LineSays ctx.defs (semEnv ctx s0 ρ c.env) c.left ∨ LineSays ctx.defs (semEnv ctx s0 ρ c.env) c.right)
+
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
 structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop where
@@ -731,6 +746,7 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
   pieces : MemOk ctx s0 ρ s.terms s.mem st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
+  choices : ∀ c ∈ s.choices, c.holds ctx s0 ρ
 
 /-- The unknowns in use keep their values. -/
 def Agree (n : Nat) (ρ ρ' : Nat → Int) : Prop := ∀ k, k < n → ρ k = ρ' k
@@ -1047,6 +1063,9 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   entry r hr := (a r (Nat.lt_of_lt_of_le hr wf.regs)).symm.trans (h.entry r hr)
   reg r hr := (h.reg r hr).trans (ev_agree (wf.reg r hr) a)
   small := h.small
+  choices c m := by
+    obtain ⟨v, side⟩ := h.choices c m
+    exact ⟨v.agree (wf.choices c m) a, by rw [← semEnv_agree (wf.choices c m) a]; exact side⟩
   zf := Flag.holds_agree wf.zf a h.zf
   cf := Flag.holds_agree wf.cf a h.cf
   facts f m := by

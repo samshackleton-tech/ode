@@ -992,8 +992,8 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
     "both arms fill an array, each in its own way": (f"a: vartime u64, i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
         "var t: [8]vartime u32\n if a == 0 { eight(out t, k) } else { for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..8][0..i] { t[i] := 3 * i + k } }\n join invariant t == [nth(j, k) for j in 0..8]\n return t[i]",
         ("{ t[i] := 3 * i + k }", "{ t[i] := 3 * i + k + (i >> 2) }")),
-    "an either-or of what may show": ("k: vartime u64 in 1..3", "-> vartime u64 ensures result <= 2",
-        "frame(x86_64) var s: vartime u64 := k\n for i in 0..4 invariant s == 1 || s == 2 { s := 3 - s }\n return s", ("vartime ", "")),
+    "an either-or of what a loop changes": ("k: u64 in 1..3", "-> u64 ensures result <= 2",
+        "frame(x86_64) var s: u64 := k\n for i in 0..4 invariant s == 1 || s == 2 { s := 3 - s }\n return s", ("s := 3 - s", "s := 4 - s")),
 }
 MEMORY |= {  # Loops over arrays of words.
     "words added": by_loop(WORDS, "a[j] +% b[j]", "a[i] +% b[i]", "a[i] -% b[i]"),

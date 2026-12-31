@@ -484,31 +484,19 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (trunk : Bool) (base : Sym) (s
             match joinFirst ctx base next.1 p with
             | none => tagPc pc' trail (refuse (p.joinRefusal ctx.nreg base.nvars next.1))
             | some first => do
-              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first) []) then
-                tagPc pc' trail (refuse s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace")
-              else do
-                tagPc pc' trail (arriveJoin ctx p first next.1)
-                let gs ← tagPc pc' trail (generalizeJoin ctx p first)
-                let jdone' ← fold (fun jd g =>
-                  go false base seen (pc' :: jstack) jd (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' true] { g with q := first.q } pc'
-                ) jdone gs
-                pure (⟨p, first⟩ :: jdone')
+              tagPc pc' trail (arriveJoin ctx p first next.1)
+              let (_, g) ← tagPc pc' trail (buildGeneralPlace ctx "join place" p first)
+              let jdone' ← go false base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' true] { g with q := first.q } pc'
+              pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
         | some e => do tagPc pc' trail (arrive ctx e.place e.first e.d next.1); pure jdone
         | none => do
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq }
-          if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p { next.1 with q := q0, mem := p.remembers ctx next.1.facts next.1.mem }) []) then
-            tagPc pc' trail (refuse s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace")
-          else do
-            let (gds, first) ← tagPc pc' trail (generalize ctx p next.1)
-            each (fun gd => do
-              let g' := { gd.1 with q := q0 }
-              let _ ← go true g' (⟨p, gd.2, { first with q := q0 }⟩ :: seen)
-                           [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' false] g' pc'
-              pure ()
-            ) gds
-            pure jdone
+          let ((g, d), first) ← tagPc pc' trail (generalize ctx p next.1)
+          let g' := { g with q := q0 }
+          let _ ← go true g' (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' false] g' pc'
+          pure jdone
 
 def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
     (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry))
@@ -547,7 +535,7 @@ def exploreAt (ctx : Ctx) (livePrefix : Array Nat) : Nat → Bool → Sym → Li
     match ctx.found[pc]? with
     | none => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: no instruction at {pc}" trail}"
     | some i => do
-      let s ← tagPcSym ctx pc s trail (symClears ctx pc CLEARS s)
+      let s ← tagPcSym ctx pc s trail (symBefore ctx pc KNOWN s)
       tagPcSym ctx pc s trail (runChecks ctx pc s)
       let base' := if trunk && jdone.isEmpty then s else base
       let nexts ← tagPcSym ctx pc s trail (symNext ctx s i)

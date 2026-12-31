@@ -1259,7 +1259,7 @@ stack 0
         def of_join(row): return rows(".cmp 64 (.reg .rdi) (.imm 1)", ".jb 16", ".mov 64 (.reg .rax) (.imm 5)", ".jmp 20", row, ".ret")
         keep, both = "keep rsp rsi rdx rbx rbp r12 r13 r14 r15\n", "t live\nt live\n"
         def place(more="", at=4, also="", keep=keep): return f"for f\nplace {at}\nname k rdi\n{keep}{also}decreases (name k)\n{more or both}"
-        either = place("t left\n" + 2 * (both + "t left\n"), also="fact (bin || (bin == (name h) (name h)) (bin == (name h) (num 1)))\n")
+        either = place("t left\n" + both + "t left\n", also="fact (bin || (bin == (name h) (name h)) (bin == (name h) (num 1)))\n")
         two = "arg n number\narg h number\n"
         for name, stmt, proof, why in (
                 ("a vector register that is free", of_loop(".xloadu 2 .rsi 0") + "arg n number\narg a bytes 16\nkeepsvec xmm1\n", place(), None),
@@ -1267,7 +1267,7 @@ stack 0
                 ("the low byte of a register, set in the loop", low_byte(4) + two + "hidden h\n", place(also="marked rax\n"), None),
                 ("the low byte of a register, set before the loop", low_byte(8) + two + "hidden h\n", place(at=8, also="marked rax\n"), "on a flag that may depend"),
                 ("an either-or of a number that may show", of_loop() + two, either, None),
-                ("an either-or of a number that may not show", of_loop() + two + "hidden h\n", either, "a disjunctive invariant may only depend on values allowed in the trace"),
+                ("an either-or of a number that may not show", of_loop() + two + "hidden h\n", either, None),
                 ("a place that does not keep the stack pointer", of_loop() + "arg n number\n", place(keep="keep rbx rbp r12 r13 r14 r15\n"), "the stack pointer"),
                 ("a join of two paths with one value", of_join(".mov 64 (.reg .rax) (.imm 5)") + two, f"for f\njoin 20\n{keep[:-1]} rax\n{both}", None),
                 ("a join that keeps what one path has made", of_join(".and 64 (.reg .rax) (.reg .rsi)") + two, f"for f\njoin 20\n{keep[:-1]} rax\n{both}", "scope")):

@@ -234,7 +234,7 @@ pub fn check_ensures(
     let (run, lo, hi, value) = ensures;
     if pop_words(stream)? {
         st.touch_named(ctx, run);
-        sym_know(st, stream, 200)?;
+        sym_know(ctx, st, stream)?;
         let shown = check_ensure_bytes_w(ctx, st, ensures);
         return shown.then_some(()).ok_or_else(|| "an `ensures`: the words that the array holds are not seen to be the ones that it says".to_string());
     }

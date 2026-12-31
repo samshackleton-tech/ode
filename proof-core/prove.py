@@ -1115,6 +1115,8 @@ class Reply:
     at_pc: int = -1
     at_return: tuple = ()
     case_span: tuple = ()
+    thing: tuple = ()
+    before: tuple = ()
     count: int = 0
     opened: int = 0
     held: int = 0
@@ -1163,7 +1165,7 @@ def parse_reply(said):
         raw_facts = tuple(l[2:].strip() for l in lines[1:] if l.startswith("f "))
         raw_goals = tuple(l[2:].strip() for l in lines[1:] if l.startswith("g "))
     at_pc = -1
-    at_return = case_span = ()
+    at_return = case_span = thing = before = ()
     count = 0
     opened = 0
     held = 0
@@ -1185,6 +1187,10 @@ def parse_reply(said):
             at_return = tuple(map(int, l.split()[1:]))
         elif l.startswith('case-span '):
             case_span = tuple(map(int, l.split()[1:]))
+        elif l.startswith('thing '):
+            thing = tuple(map(int, l.split()[1:]))
+        elif l.startswith('before '):
+            before = tuple(map(int, l.split()[1:]))
         elif l.startswith("c "):
             count = int(l.split()[1])
         elif l.startswith("o "):
@@ -1222,6 +1228,8 @@ def parse_reply(said):
         at_pc=at_pc,
         at_return=at_return,
         case_span=case_span,
+        thing=thing,
+        before=before,
         count=count,
         opened=opened,
         held=held,
@@ -1458,7 +1466,7 @@ class SearchAttempt:
         if last.startswith(('Q ', 'q ')):
             last = 'arithmetic'
         elif last.startswith(('K ', 'k ')):
-            last = 't split' if len(proof) > 1 and proof[-2] == 't split' else 'k'
+            last = proof[-2] if len(proof) > 1 and (proof[-2] == 't split' or proof[-2].startswith('t at ')) else 'k'
         elif last.startswith('clear '):
             last = 'clear'
         first = reply.partition('\n')[0]
@@ -1591,6 +1599,37 @@ class Prover:
                 break
         return None
 
+    def _before_cut(self, proof, rep):
+        """Where `symBefore` of the instruction that asked `rep` ends in `proof`, and the choices known there."""
+        if not rep.before:
+            return None
+        pc, item, *choices = rep.before
+        cut = [0, *_item_ends(proof)][item]
+        return pc, cut, choices
+
+    def _try_choices(self, proof, rep, goal, allow_split, split_depth, in_spec):
+        """Take apart one of the choices known where `rep` began, newest first (`t either k`), or show `goal` before the instruction."""
+        cuts = [0, *_item_ends(proof)]
+        if rep.thing:
+            item, *choices = rep.thing
+            at, row, close = cuts[item], (), False
+        elif goal is not None and len(rep.before) > 2:
+            pc, item, *choices = rep.before
+            at, row, close = cuts[item], (f"t at {pc}", "K " + row_text(dict(goal.c), goal.k)), True
+        else:
+            return None
+        for k in reversed(choices):
+            base = proof[:at] + [*row, f"t either {k}"]
+            for cand in ((base + ["t done", "t done"], base) if close else (base,)):
+                ans = parse_reply(self.ask(cand))
+                if ans.raw != rep.raw and (ans.is_shown or ans.is_need()):
+                    with self.speculative(restore_diag=True) as ok:
+                        done = self._solve_from(cand, ans, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok[0] = True
+                            return done
+        return None
+
     def _try_return_split(self, proof, question, rows, allow_split, split_depth, in_spec):
         """Try one pending question at the return. A three-way comparison
         of d with zero uses d ≥ 0, then -d ≥ 0 in its first arm. That gives
@@ -1682,12 +1721,19 @@ class Prover:
         unless the caller sets `committed[0] = True` after finding a complete proof."""
         saved_furthest = self.furthest_root
         saved_hard = self.hard_refusal
-        saved_last = (self.last, self.last_proof, self.best_last, self.best_last_proof, self.best_last_in_spec)
+        saved_last = (
+            self.last, self.last_proof, self.best_last, self.best_last_proof,
+            self.best_last_in_spec, self.deepest_said, self.deepest_proof,
+        )
         saved_merge = self.merged_weighted
         self.merged_weighted = saved_merge or merge
         committed = [False]
+        gave_up = False
         try:
             yield committed
+        except GaveUp:
+            gave_up = True
+            raise
         except NeedSign:
             if not merge:
                 raise
@@ -1696,11 +1742,13 @@ class Prover:
             if not committed[0]:
                 self.furthest_root = saved_furthest
                 self.hard_refusal = saved_hard
-                if restore_diag:
-                    b_last, b_proof, b_best, b_best_p, b_in_spec = saved_last
-                    self.last, self.last_proof = (b_last, b_proof) if b_last else (fallback_last, fallback_proof)
-                    self.best_last, self.best_last_proof = (b_best, b_best_p) if b_best else (fallback_last, fallback_proof)
+                if restore_diag and not gave_up:
+                    b_last, b_proof, b_best, b_best_p, b_in_spec, b_deep, b_deep_p = saved_last
+                    fb_proof = fallback_proof if fallback_proof is not None else []
+                    self.last, self.last_proof = (b_last, b_proof) if b_last else (fallback_last or "", fb_proof)
+                    self.best_last, self.best_last_proof = (b_best, b_best_p) if b_best else (fallback_last, fb_proof)
                     self.best_last_in_spec = b_in_spec
+                    self.deepest_said, self.deepest_proof = b_deep, b_deep_p
 
     def finished(self, said):
         """The verifier has no more to ask of this function: all is shown, or it speaks of a later function."""
@@ -2053,6 +2101,9 @@ class Prover:
                                     break
                             if next_rep is not None:
                                 continue
+                    done_c = self._try_choices(proof, rep, goals[0] if what == "entail" else None, allow_split, split_depth, in_spec)
+                    if done_c is not None:
+                        return done_c
                     self.fail(proof, said, in_spec=in_spec); return None
                 if what == "entail" and fail_pc is not None and fail_pc in self.wrap_pcs:
                     last_entail_pc = fail_pc
@@ -2065,6 +2116,10 @@ class Prover:
                     split_depth = 0
             elif what == "branch":
                 p = refutation(facts, 0)                       # (the newest fact is first)
+                if p is None and len(rep.before) > 2 and facts:
+                    done_c = self._try_choices(proof, rep, negation(facts[0]), allow_split, split_depth, in_spec)
+                    if done_c is not None:
+                        return done_c
                 if p is None:
                     # Guard against a loop with no place spinning `t live` forever (REVIEW item 4):
                     lives = proof.count("t live")
@@ -2123,6 +2178,9 @@ class Prover:
                 if answer:
                     proof = proof + [answer]
                 else:
+                    done_c = self._try_choices(proof, rep, None, allow_split, split_depth, in_spec)
+                    if done_c is not None:
+                        return done_c
                     done_split = self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec)
                     if done_split is not None:
                         return done_split
@@ -2133,30 +2191,42 @@ class Prover:
                     self.fail(proof, said, in_spec=in_spec)
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
+                at_call = self._before_cut(proof, rep)
                 for g, raw_g in zip(goals, raw_goals):
                     if not g.c or any(f.c == g.c and f.k <= g.k for f in facts): continue        # (a fact says it at once)
-                    if refutation(facts + [negation(g)]) is None: continue
+                    if refutation(facts + [negation(g)]) is None and not (rep.thing or len(rep.before) > 2): continue
                     dense_row = row_text(dict(g.c), g.k)
-                    # The verifier takes rows at the first point it comes to after the lines so far, which may be
-                    # an earlier one than the point that lacks the row (a call before the return, where the call
-                    # lacks nothing). `t next` ends the rows of a point: as many as put the row where it is
-                    # lacked, which is where the verifier then needs the row's proof from these same facts.
+                    if at_call is not None:
+                        pc, cut, _ = at_call
+                        cand = proof[:cut] + [f"t at {pc}", "K " + dense_row]
+                        ans_rep = parse_reply(self.ask(cand))
+                        if ans_rep.is_need("entail"):
+                            with self.speculative(restore_diag=True) as ok:
+                                done = self._solve_from(cand + proof[cut:], None, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) if cut < len(proof) else None
+                                if done is None:
+                                    done = self._solve_from(cand, ans_rep, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                                if done is not None:
+                                    ok[0] = True
+                                    return done
+                        continue
+                    # Before an `ensures`: `t next` passes any earlier point that takes rows and lacks nothing.
                     for passed in range(9):
                         trial = proof + ["t next"] * passed + ["K " + dense_row]
                         ans_rep = parse_reply(self.ask(trial))
                         if ans_rep.is_need("entail") and raw_g in ans_rep.raw_goals and ans_rep.raw_facts == rep.raw_facts:
                             proof, next_rep = trial, ans_rep
                             break
-                    break
+                    if next_rep is not None:
+                        break
                 if next_rep is None:                           # none has: each can be a case of its own; or it is shown without (the bytes one by one)
-                    done = self._try_return_split(proof, rep, goals[:1], allow_split, split_depth, in_spec)
+                    done = None if at_call is not None else self._try_return_split(proof, rep, goals[:1], allow_split, split_depth, in_spec)
                     if done is None: done = self.solve(proof + ["t next"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is None: self.fail(proof, said)
                     return done
             elif what in ("words", "value"):                   # is an array worth knowing by its words here? (`Advice.words`)
                 proof = proof + ["t " + what]
             elif what == "either":                             # a promise that its words may show, or its value; parts of an array to be known by the one or the other
-                with self.speculative() as ok:
+                with self.speculative(restore_diag=True) as ok:
                     done = self.solve(proof + ["t words"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is not None:
                         ok[0] = True
@@ -2169,7 +2239,7 @@ class Prover:
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
             elif what == "mut_match":                          # mutable byte-list call: try congruence (`t held 0`), else unfold (`t open 0`)
-                with self.speculative() as ok:
+                with self.speculative(restore_diag=True) as ok:
                     done = self.solve(proof + ["t held 0"], allow_split=allow_split,
                                       split_depth=split_depth, in_spec=in_spec)
                     if done is not None:
@@ -2184,18 +2254,23 @@ class Prover:
                         if done is not None:
                             ok[0] = True
                             return done
-                for k in itertools.count():
+                for k in range(rep.count):
                     cases = proof + [f"t cases {k}"]
-                    rep = parse_reply(self.ask(cases))
-                    if rep.is_refused:                         # (an order has one row, an equation of numbers two, and one with a definition none)
-                        if "has no such comparison" in rep.raw: break
+                    ans = parse_reply(self.ask(cases))
+                    if ans.is_refused:                         # (an order has one row, an equation of numbers two, and one with a definition none)
                         continue
-                    if rep.is_need("disj"):
-                        row, *facts = (parse_row(f, rep.sparse_rows) for f in rep.raw_facts)
+                    if ans.is_need("disj"):
+                        row, *facts = (parse_row(f, ans.sparse_rows) for f in ans.raw_facts)
                         if refutation(facts + [row]) is not None or refutation(facts + [negation(row)]) is not None: continue
-                    done = self.solve(cases, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
-                    if done is not None: return done
+                    with self.speculative() as ok:
+                        done = self._solve_from(cases, ans, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok[0] = True
+                            return done
                     break
+                done_c = self._try_choices(proof, rep, None, allow_split, split_depth, in_spec)
+                if done_c is not None:
+                    return done_c
                 self.fail(proof, said, in_spec=in_spec)
                 return None
             elif what == "spec":
@@ -2579,6 +2654,10 @@ class Prover:
                         top_b = budgets[-1]
                         self.last = _spec_limit(top_b, meta_tail)
                         self.last_proof = self.spec_fuel_proof
+                if opened == 0 and not self.hard_refusal:
+                    done_c = self._try_choices(proof[:start_len], rep, None, allow_split, split_depth, False)
+                    if done_c is not None:
+                        return done_c
                 if (
                     opened == 0
                     and self.first_inner_arith_fail is not None
@@ -2938,7 +3017,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         if (
                             p.deepest_said is not None
                             and not p.hard_refusal
-                            and (p.best_last is None or len(p.deepest_proof) > len(fin_proof))
+                            and (p.best_last is None or (p.best_last_in_spec and len(p.deepest_proof) > len(fin_proof)))
                         ):
                             fin_last = p.deepest_said
                             fin_proof = p.deepest_proof

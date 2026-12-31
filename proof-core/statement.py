@@ -96,9 +96,9 @@ def encode_proof_lines(lines, init_dict=None):
     idx = 0
     while idx < len(seq):
         line = seq[idx]
-        if line == "t split" and idx + 1 < len(seq) and seq[idx + 1].startswith("K "):
+        if (line == "t split" or line.startswith("t at ")) and idx + 1 < len(seq) and seq[idx + 1].startswith("K "):
             rid = intern(seq[idx + 1][2:])
-            out.append("t split")
+            out.append(line)
             out.append(f"k {rid}")
             idx += 2
             continue

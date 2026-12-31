@@ -563,7 +563,7 @@ impl World<'_> {
         let SymState {
             nvars, opened, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
             spans, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, term_to_var, known_div_rem,
-            known_calls, trail: _,
+            known_calls, choices, trail: _,
         } = st;
         claim!(*opened == 0, "{opened} definitions are still open");
         let ev = |r: &Row| row(at, r).ok_or_else(|| format!("an unknown past the {nvars} in use"));
@@ -589,6 +589,10 @@ impl World<'_> {
         for (a, b) in eqs {
             let (x, y) = (self.value(at, a), self.value(at, b));
             claim!(x == y, "{a:?} is {x:?}, and {b:?} is {y:?}");
+        }
+        for c in choices {
+            let env: Vec<(String, Val)> = c.env.iter().filter_map(|(x, v)| Some((x.clone(), self.value(at, v)?))).collect();
+            claim!(c.sides.iter().any(|side| asserted(self.ctx.defs, &env, side)), "neither side of a choice is so: {:?}", c.sides);
         }
         for (v, most) in defined_nat {
             let is = self.value(at, v);

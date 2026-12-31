@@ -562,12 +562,12 @@ theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
       rw [den_ext wf.words.table e (by rw [eq]; exact lt _ (List.getElem_mem hk))]
       exact H.words.vec x ids hx k hk⟩,
    fun k m => Known.holds_mono (wf.known k m) (Agree.refl _ _) wf.words.table wf.words.atoms e (H.known k m),
-   H.pieces.mono wf.pieces (Agree.refl _ _) wf.words.table wf.words.atoms e, H.vecIntact⟩
+   H.pieces.mono wf.pieces (Agree.refl _ _) wf.words.table wf.words.atoms e, H.vecIntact, H.choices⟩
 
 theorem WF.terms {s : Sym} (wf : WF ctx s) {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : WF ctx { s with tab := t' } :=
   ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec,
    ⟨ok.wf, ok.atoms, fun x ids h => ⟨(wf.words.vec x ids h).1, fun i mi => Nat.lt_of_lt_of_le ((wf.words.vec x ids h).2 i mi) e.le⟩, ok.rotrs⟩,
-   fun k m => Known.wf_mono (Nat.le_refl _) e.le (wf.known k m), fun p hp => (wf.pieces p hp).wf_mono (Nat.le_refl _) e.le⟩
+   fun k m => Known.wf_mono (Nat.le_refl _) e.le (wf.known k m), fun p hp => (wf.pieces p hp).wf_mono (Nat.le_refl _) e.le, wf.choices⟩
 
 theorem Carried.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : Carried ctx s0 ρ s ρ { s with tab := t' } st :=
@@ -1811,7 +1811,7 @@ theorem rowOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
                have hv : v = s.nvars := by omega
                subst hv; rw [hnew]; unfold W32 W32i at *; omega
              · exact H'.known k mk,
-         H'.pieces, H'.vecIntact⟩
+         H'.pieces, H'.vecIntact, H'.choices⟩
       have wf1 : WF ctx { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } :=
         ⟨Nat.le_succ_of_le wf.regs, fun r hr => bounded_mono (Nat.le_succ _) (wf.reg r hr),
          Flag.bounded_mono (Nat.le_succ _) wf.zf, Flag.bounded_mono (Nat.le_succ _) wf.cf,
@@ -1825,7 +1825,7 @@ theorem rowOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
            · rcases List.mem_cons.mp mk with rfl | mk
              · exact Nat.le_refl _
              · exact Known.wf_mono (Nat.le_succ _) (Nat.le_refl _) (wf.known k mk),
-         fun p hp => (wf.pieces p hp).wf_mono (Nat.le_succ _) (Nat.le_refl _)⟩
+         fun p hp => (wf.pieces p hp).wf_mono (Nat.le_succ _) (Nat.le_refl _), fun x m => (wf.choices x m).mono (Nat.le_succ _)⟩
       refine ⟨ρ', ⟨ag, Nat.le_succ _, H1, wf1, Ext.refl _⟩, bounded_var (Nat.lt_succ_self _), ?_, ?_, ?_⟩
       · rw [ev_var, hnew]
       · rw [ev_var, hnew]; exact Int.natCast_nonneg _
