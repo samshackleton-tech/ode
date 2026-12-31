@@ -1,0 +1,15 @@
+accord 1
+
+definition Network = spec @network
+
+// Gives each connection a ticket of 8 bytes, and never gives two the same one.
+program spec
+    takes net: Network
+    never returns
+    may change net
+    may reveal everything
+    may use any stack
+    always every c in net.connections has len(c.sent) <= 8
+    always every i in 0..<len(net.connections) has every j in 0..<i has
+        if len(net.connections[i].sent) = 8 then net.connections[i].sent != net.connections[j].sent
+    leaves open net

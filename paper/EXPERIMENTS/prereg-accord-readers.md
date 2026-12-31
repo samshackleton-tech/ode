@@ -1,0 +1,12 @@
+# Can a reader who has never seen Accord say what a contract means?
+
+Registered before any model was asked. The contracts are in `paper/examples/accord-language/`; the questions and the right answers are in `accord_readers.py`.
+
+**Readers.** Five models, each in three roles: a security auditor, a person who wants to use a program, and a programmer new to specifications. They get nine contracts with their comments and no explanation of the language. Models know more programming languages than most people, so a line that they misread is a bad line, and a line that they read well is not yet a good one for people.
+
+**Comparison.** Half see `every i in 0..<index has a[i] != b`, and half see `a[i] != b for every i in 0..<index`, and likewise in the other contracts, one of them with two nested.
+
+**What decides.**
+- A question that fewer than 13 of the 15 readers of either group get right marks a construct to change or to explain in the report.
+- The order of `every`: the one with more right answers on `find_absent`, `find_first`, `two_right`, `tickets_same`, `editor_send` and `adler_wipe` together, if they differ by 4 or more of 90. Otherwise the order is chosen by how it reads, and the result is reported as no difference.
+- What readers call the hardest line is read by hand.

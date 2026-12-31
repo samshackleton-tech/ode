@@ -1,0 +1,47 @@
+accord 1
+
+definition Connection = { host: []u8, received: []u8, sent: []u8 }
+
+definition opened(before: []Connection, after: []Connection, number: i64) =
+    if number = -1 then after = before
+    else number = n and len(after) = n + 1 and after[0..<n] = before
+        and after[n].received = [] and after[n].sent = []
+    where n = len(before)
+
+definition with_sent(k: Connection, data: []u8) =
+    { host = k.host, received = k.received, sent = k.sent ++ data }
+
+object spec
+    state connections: []Connection
+    storage 8 bytes aligned 8
+
+// Waits for somebody to connect. Returns the connection's number, or -1.
+procedure accept
+    returns number: i64
+    may change connections
+    may reveal everything
+    may use 256 bytes of stack
+    ensures opened(old connections, connections, number)
+    leaves open connections, number
+
+procedure connect
+    takes host: []u8
+    returns number: i64
+    may change connections
+    may reveal everything
+    may use 256 bytes of stack
+    ensures opened(old connections, connections, number)
+    ensures if number >= 0 then connections[number].host = host
+    leaves open number
+
+procedure send
+    takes c: u64, data: []u8
+    returns count: i64
+    may change connections
+    may reveal everything
+    may use 256 bytes of stack
+    requires c < len(connections)
+    ensures -1 <= count <= len(data)
+    ensures connections = (list i in 0..<len(old connections) of
+        if i = c and count > 0 then with_sent(old connections[i], data[0..<count]) else old connections[i])
+    leaves open count

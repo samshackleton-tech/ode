@@ -1,0 +1,23 @@
+accord 1
+
+definition File = { path: []u8, content: []u8 }
+
+definition saved(files: []File, new: File) =
+    if some file in files has file.path = new.path
+    then list file in files of if file.path = new.path then new else file
+    else files ++ [new]
+
+object spec
+    state files: []File
+    storage 8 bytes aligned 8
+
+// Saves the whole file, or changes nothing and returns false.
+procedure save
+    takes path: []u8, content: []u8
+    returns done: bool
+    may change files
+    others may use files
+    may reveal everything
+    may use 4096 bytes of stack
+    ensures files = (if done then saved(old files, { path = path, content = content }) else old files)
+    leaves open done
