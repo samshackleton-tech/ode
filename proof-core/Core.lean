@@ -743,8 +743,20 @@ structure Advice where
 /-- How many definitions deep a text is looked at. -/
 def DEEP : Nat := 8
 
+/-- The instructions by their places, so that the one at a place is found at once. -/
+def indexed (code : List (Nat × Instr)) : Std.HashMap Nat Instr := code.foldr (fun p m => m.insert p.1 p.2) ∅
+
+theorem indexed_eq (pc : Nat) : ∀ code : List (Nat × Instr), (indexed code)[pc]? = code.lookup pc
+  | [] => by simp [indexed]
+  | (k, i) :: more => by
+    show ((indexed more).insert k i)[pc]? = _
+    rw [Std.HashMap.getElem?_insert, List.lookup_cons, indexed_eq pc more, Bool.beq_comm]
+    cases pc == k <;> rfl
+
 structure Ctx where
   code : List (Nat × Instr)
+  found : Std.HashMap Nat Instr := indexed code
+  same : ∀ pc, found[pc]? = code.lookup pc := by exact fun pc => indexed_eq pc _
   contract : Contract
   defs : List Def
   places : List Place := []                     -- the maker's: where the paths of loops are cut
@@ -754,7 +766,8 @@ structure Ctx where
   advice : Advice := {}                         -- a prover's helper's; the verifier's program leaves it empty
   features : List (String × List String) := []  -- declared processor feature order from the instruction table
   resultPass : Bool := false                    -- true during the second pass for `result depends on`
-  deriving Inhabited
+
+instance : Inhabited Ctx := ⟨{ code := [], contract := default, defs := [] }⟩
 
 /-- Does this function contain any conditional select (`cmov*` / `csel`) instruction? -/
 def hasSelect (code : List (Nat × Instr)) : Bool :=
@@ -1387,7 +1400,7 @@ def dropRems (known : List Known) : List Known → Row → Row
   | [], r => r
   | .div x m q :: more, r =>
     let c := r.coeff.getD (q + 1) 0
-    dropRems known more (if (knownVarTerm (q + 1) known).isNone && decide (0 < m) && m % W32i == 0 && c % W32i != 0 then Lin.add r (Lin.scale c (Lin.sub x (Lin.var (q + 1)))) else r)
+    dropRems known more (if c % W32i != 0 && decide (0 < m) && m % W32i == 0 && (knownVarTerm (q + 1) known).isNone then Lin.add r (Lin.scale c (Lin.sub x (Lin.var (q + 1)))) else r)
   | _ :: more, r => dropRems known more r
 
 /-- Pull out variables `v` that have a `Known.termVal v id` in `known` (with `id < t.arr.size`)
@@ -8184,20 +8197,30 @@ def runCheck (ctx : Ctx) (s : Sym) (c : Check) : V Unit :=
 def runChecks (ctx : Ctx) (pc : Nat) (s : Sym) : V Unit :=
   each (runCheck ctx s) (ctx.checks.filter fun c => c.pc == pc)
 
+/-- An instruction after which there is one way on: no jump, call or return, and no choice of a value. -/
+def Instr.straight (i : Instr) : Bool :=
+  (callTarget i).isNone && (tailTarget i).isNone && match shape i.effect with | .plain => true | _ => false
+
 /-- Every path from `pc`: each to the function's return, a previously verified join place, or an enclosing
 loop place. Returns the updated list of join places verified in the current scope `base`. The first number is
 how many instructions the path may still take (`Ctx.steps`). -/
 def explore (ctx : Ctx) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry)
   | 0, _, _, _, _, _, _, pc => refuse s!"a loop with no place, at {pc}"
   | fuel + 1, trunk, base, seen, jstack, jdone, s, pc =>
-    match ctx.code.lookup pc with
+    match ctx.found[pc]? with
     | none => refuse s!"no instruction at {pc}"
     | some i => do
       let s ← symClears ctx pc CLEARS s
       runChecks ctx pc s
-      let base' := if trunk && jdone.isEmpty then s else base
-      let nexts ← symNext ctx s i
-      exploreNexts ctx (explore ctx fuel) trunk base' seen jstack jdone nexts
+      -- (the state before is then not needed again: what it holds is changed where it is, and not copied)
+      if trunk && jdone.isEmpty && i.straight then
+        match ← symNext ctx s i with
+        | [next] => onward ctx true next.1 seen jstack (explore ctx fuel) [] next
+        | _ => refuse s!"there is no one way on from {pc}"
+      else
+        let base' := if trunk && jdone.isEmpty then s else base
+        let nexts ← symNext ctx s i
+        exploreNexts ctx (explore ctx fuel) trunk base' seen jstack jdone nexts
 
 /-- How many instructions a path can take. Where every loop has a place, a path is at no instruction twice between
 one first coming to a place and the next. (And one more, which finds out where the path leaves the code.) -/

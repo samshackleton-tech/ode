@@ -176,7 +176,7 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
   pure (out, curIt)
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
-def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (arr : Array Item) : StepOut :=
+def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
   match st.stack with
   | [] => .done
   | task :: tail =>
@@ -193,7 +193,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       .next { st with jdone := saved, stack := tail }
     | .instr fuel trunk base seen jstack s pc =>
       if fuel == 0 then .err s!"a loop with no place, at {pc}"
-      else match codeMap.get? pc with
+      else match ctx.found[pc]? with
       | none => .err s!"no instruction at {pc}"
       | some i =>
         match symClears ctx pc CLEARS s it with
@@ -613,11 +613,11 @@ private def questionPc (direct : Option Nat) : List StepTask → Option Nat
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
 `next` strictly advances or 32 straight-line steps elapse while staying strictly below `arr.size`
 (so every `items.line` read hit a present item and never observed end-of-proof). -/
-partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) (ckpts : Array DriverState)
+partial def advance (ctx : Ctx) (arr : Array Item) (ckpts : Array DriverState)
     (withPc : Bool := false) : Except String Unit × Array DriverState :=
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
     let mpc := curPc cur
-    match stepOnce ctx codeMap cur arr with
+    match stepOnce ctx cur arr with
     | .done => (.ok (), cs)
     | .err msg _ =>
       let msg' :=
@@ -776,11 +776,11 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
 
 /-- Replay a failed proof once via `stepOnce` to capture the exact failing message and top `StepTask`
 (used only by `odeprove --locate`; never relied on by `accord-verify-lean`). -/
-partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) :
+partial def locateStep (ctx : Ctx) (arr : Array Item) :
     Option (String × Option String) :=
   let s0 := entrySym ctx
   let rec go (cur : DriverState) (notes : FrameNotes) (forks : List (Nat × FrameNotes)) : Option (String × Option String) :=
-    match stepOnce ctx codeMap cur arr with
+    match stepOnce ctx cur arr with
     | .done => none
     | .err msg site =>
       let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
@@ -817,10 +817,8 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
             let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
             let selfName := if f.contract.decreases.isSome then some f.name else none
             let fctx : Ctx := {
-              ctx with
-              code := f.code, contract := f.contract, places := f.places, checks := f.checks,
-              callees := callees, selfName := selfName, features := f.features,
-              advice := {}
+              code := f.code, contract := f.contract, defs := ctx.defs, places := f.places, checks := f.checks,
+              callees := callees, selfName := selfName, features := f.features
             }
             match verdict fctx f.proof with
             | some why => s!"{why}\nin {f.name}"
@@ -880,9 +878,8 @@ private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option 
       | _ => throw "focus is not an arithmetic item"
   let initial := rows.filterMap fun (r, k) =>
     if s0.facts.list.any (· == r) then some s!"entry {k} {showRowSparse r}" else none
-  let codeMap := ctx.code.foldl (fun m (pc, i) => m.insert pc i) ({} : Std.HashMap Nat Instr)
   let rec go (cur : DriverState) (sites : List String) (splitEnds : List Nat) (out : Array String) : Except String (Array String) := do
-    match stepOnce ctx codeMap cur arr with
+    match stepOnce ctx cur arr with
     | .done => return out
     | .err msg _ => throw msg
     | .next nxt =>
@@ -951,8 +948,7 @@ def main (args : List String) : IO UInt32 := do
           | .error msg => IO.println s!"outline replay: {msg}"; return 1
         match locateRefusal ctx f.proof with
         | some why =>
-          let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
-          let stepRes := locateStep ctx codeMap f.proof.toArray
+          let stepRes := locateStep ctx f.proof.toArray
           let why' :=
             match stepRes with
             | some (w2, _) =>
@@ -1042,7 +1038,6 @@ def main (args : List String) : IO UInt32 := do
 
     let some ctx := targetCtx | return 2
     let some tf := targetFn | return 2
-    let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
     let doneAfter := (tf.name, tf.contract) :: done
 
     let s0 := entrySym ctx
@@ -1053,7 +1048,7 @@ def main (args : List String) : IO UInt32 := do
     let mut batches : Array (Nat × Nat × Nat) := #[]
 
     let evalCurrent (curItems : Array Item) (curCkpts : Array DriverState) : (String × Bool × Array DriverState) :=
-      let (res, ckpts') := advance ctx codeMap curItems curCkpts withPc
+      let (res, ckpts') := advance ctx curItems curCkpts withPc
       match res with
       | .error why => (s!"{why}\nin {name}", true, ckpts')
       | .ok () =>

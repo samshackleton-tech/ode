@@ -95,6 +95,11 @@ theorem V.bind_ok {x : V α} {f : α → V β} {items : Items} {r : β × Items}
   next a rest hx => exact ⟨a, rest, hx, h⟩
   next => contradiction
 
+theorem V.bind_of {x : V α} {f : α → V β} {items rest : Items} {a : α} {r : Except String (β × Items)}
+    (hx : x items = .ok (a, rest)) (hf : f a rest = r) : (x >>= f) items = r := by
+  change V.bind x f items = r
+  unfold V.bind; rw [hx]; exact hf
+
 theorem V.pure_ok {a : α} {items : Items} {r : α × Items}
     (h : (Pure.pure a : V α) items = .ok r) : r = (a, items) := by
   change V.pure a items = .ok r at h

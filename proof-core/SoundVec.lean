@@ -220,7 +220,7 @@ theorem dropRems_sound {ρ : Nat → Int} {nv : Nat} (all : List Known) : ∀ (k
       split
       next hc =>
         simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq] at hc
-        obtain ⟨⟨⟨_, hm0⟩, hm⟩, hc⟩ := hc
+        obtain ⟨⟨⟨hc, hm0⟩, hm⟩, _⟩ := hc
         obtain ⟨hbx, hq⟩ := hdiv x m q hm0 hm (List.mem_cons_self ..)
         have hlt : q + 1 < r.coeff.length := by
           rcases Nat.lt_or_ge (q + 1) r.coeff.length with h | h

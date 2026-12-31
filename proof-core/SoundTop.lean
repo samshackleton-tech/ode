@@ -2025,6 +2025,31 @@ theorem exploreNexts_prop {ctx : Ctx}
     | head => exact Or.inl ⟨jd, mid, items, r1, hp, h1⟩
     | tail _ m => exact hmem z m
 
+/-- One instruction of a path, whether or not the state before it is kept. -/
+theorem explore_some {ctx : Ctx} {fuel : Nat} {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone : List JoinEntry} {s : Sym} {pc : Nat}
+    {items : Items} {r : List JoinEntry × Items} {i : Instr} (hl : ctx.code.lookup pc = some i)
+    (h : explore ctx (fuel + 1) trunk base seen jstack jdone s pc items = .ok r) :
+    (do let s ← symClears ctx pc CLEARS s
+        runChecks ctx pc s
+        let nexts ← symNext ctx s i
+        exploreNexts ctx (explore ctx fuel) trunk (if trunk && jdone.isEmpty then s else base) seen jstack jdone nexts : V (List JoinEntry)) items = .ok r := by
+  simp only [explore, ctx.same, hl] at h
+  obtain ⟨_, _, hc, h1⟩ := V.bind_ok h
+  obtain ⟨_, _, hk, h2⟩ := V.bind_ok h1
+  refine V.bind_of hc (V.bind_of hk ?_)
+  split at h2
+  next c =>
+    simp only [Bool.and_eq_true] at c
+    obtain ⟨_, _, e, h3⟩ := V.bind_ok h2
+    refine V.bind_of e ?_
+    split at h3
+    next =>
+      rw [exploreNexts, c.1.1, c.1.2]
+      have none : jdone = [] := by simpa using c.1.2
+      subst none; exact h3
+    next => exact (refuse_ok h3).elim
+  next => exact h2
+
 /-- The paths from a state of which what the verifier holds is so: the machine runs to the function's
 return and leaves what the contract promises, and every join place added to `jdone'` in the scope `base`
 is sound for every concrete state arriving there (when `trunk = false`). -/
@@ -2046,9 +2071,9 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
     exact (refuse_ok h).elim
   | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
     cases hl : ctx.code.lookup pc with
-    | none => simp only [explore, hl] at h; exact (refuse_ok h).elim
+    | none => simp only [explore, ctx.same, hl] at h; exact (refuse_ok h).elim
     | some i =>
-      simp only [explore, hl] at h
+      replace h := explore_some hl h
       obtain ⟨sc, r0, hc, h⟩ := V.bind_ok h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h
       obtain ⟨nexts, r1, e1, h⟩ := V.bind_ok h
@@ -4366,9 +4391,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
     simp only [explore] at h; exact (refuse_ok h).elim
   | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρab, ρbb, stab, stbb, h, Hab, Hbb, wfb, Tb, Jb => by
     cases hl : ctx.code.lookup pc with
-    | none => simp only [explore, hl] at h; exact (refuse_ok h).elim
+    | none => simp only [explore, ctx.same, hl] at h; exact (refuse_ok h).elim
     | some i =>
-      simp only [explore, hl] at h
+      replace h := explore_some hl h
       obtain ⟨sc, r0, hc, h⟩ := V.bind_ok h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h
       obtain ⟨nexts, r1, e1, h⟩ := V.bind_ok h
@@ -5244,11 +5269,10 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
       RunsT world ctx p s0 st
   | 0, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _ => by simp [explore] at h; exact (refuse_ok h).elim
   | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
-    simp only [explore] at h
     cases hl : ctx.code.lookup pc with
-    | none => simp only [hl] at h; exact (refuse_ok h).elim
+    | none => simp only [explore, ctx.same, hl] at h; exact (refuse_ok h).elim
     | some i =>
-      simp only [hl] at h
+      replace h := explore_some hl h
       obtain ⟨sc, r0, hc, h⟩ := V.bind_ok h
       have hsc := symClears_empty he CLEARS hc; rw [hsc] at h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h

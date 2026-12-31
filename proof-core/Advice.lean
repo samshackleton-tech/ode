@@ -541,21 +541,20 @@ def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
     let jdone1 ← onwardAt ctx livePrefix false base seen jstack visited trail' go jdone nx
     exploreNextsAt ctx livePrefix go trunk base seen jstack visited trail fromPc fallPc sBefore branchKind jdone1 more
 
-def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array Nat) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry)
+def exploreAt (ctx : Ctx) (livePrefix : Array Nat) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry)
   | 0, _, _, _, _, _, _, trail, _, pc => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: a loop with no place, at {pc}" trail}"
   | fuel + 1, trunk, base, seen, jstack, jdone, visited, trail, s, pc =>
-    match codeMap.get? pc with
+    match ctx.found[pc]? with
     | none => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: no instruction at {pc}" trail}"
     | some i => do
       let s ← tagPcSym ctx pc s trail (symClears ctx pc CLEARS s)
       tagPcSym ctx pc s trail (runChecks ctx pc s)
       let base' := if trunk && jdone.isEmpty then s else base
       let nexts ← tagPcSym ctx pc s trail (symNext ctx s i)
-      exploreNextsAt ctx livePrefix (exploreAt ctx codeMap livePrefix fuel) trunk base' seen jstack visited trail pc i.next s (isBranchShape i) jdone nexts
+      exploreNextsAt ctx livePrefix (exploreAt ctx livePrefix fuel) trunk base' seen jstack visited trail pc i.next s (isBranchShape i) jdone nexts
 
 /-- Diagnostic run of `verify` on one function: `none` if shown, else `at +PC\nWHY`. -/
 def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
-  let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
   let livePrefix := Id.run do
     let mut arr := Array.mkEmpty (proof.length + 1)
     let mut acc : Nat := 0
@@ -568,7 +567,7 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
     if let some why := passIssue c then some why else
     let s0 := entrySym c
     let act : V Unit := do
-      let _ ← exploreAt c codeMap livePrefix c.steps true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
+      let _ ← exploreAt c livePrefix c.steps true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
       if ← finished then pure () else refuse "the proof says more than is asked of it"
     match act (Items.ofList proof) with
     | .ok _ => none
