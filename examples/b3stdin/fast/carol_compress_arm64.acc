@@ -61,5 +61,5 @@ spec fn f5(a0: [8]u32, a1: [64]u8, a2: u64, a3: nat, a4: nat) -> [8]u32
 
 contract (a0: [64]u8, a1: u64, mut a2: [8]u32, a3: u64, a4: u64 in 0..4294967296) {
     ensures a2 == f5(old(a2), a0, a3, a4 >> 24, a4 & 255)
-    stack(0)
+    stack(80)
 }

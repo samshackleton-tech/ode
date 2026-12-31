@@ -21,7 +21,7 @@ import ode_audit
 import ode_canon
 import receipt
 
-CONTRACT_ID = "nyyuuu6vsxfvlqxsnxkeojpicplwbm6ftgzeevxcsepasil2bina"
+CONTRACT_ID = "v4qq3jjvb7ox5ichekruyzh5fgjzvibkbx56pv6ygdtxtpbbpf7q"
 
 
 class TestCompress(unittest.TestCase):
