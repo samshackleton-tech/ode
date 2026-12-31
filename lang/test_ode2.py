@@ -637,7 +637,7 @@ fn f(a: [4]u8, out b: [4]u8) requires disjoint(a, b, 3) ensures b == a stack(0) 
                 with self.assertRaises((ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode2_acc.AccErr, ode_unified.UnifiedErr)):
                     ode_unified.parse_unified(src, src=f"bad_{label}.ode")
 
-        # 6. u16 self-update evaluates RHS once into a temporary before low/high byte stores
+        # 6. A `u16` that is changed where it is: one load and one store, as for any other width
         u16_src = """
 fn bump(mut dst: [2]u16)
     ensures dst == [u16(0) for i in 0..2]
@@ -649,9 +649,8 @@ fn bump(mut dst: [2]u16)
         low = ode2_lower.lower_ode2_source(u16_src, src="u16_bump.ode")
         stmts = low["fns"][0]["impls"]["x86_64"]["stmts"]
         self.assertEqual(len(stmts), 1)
-        self.assertIsInstance(stmts[0], hl_ast.BlockStmt)
-        self.assertIsInstance(stmts[0].body[0], hl_ast.LetStmt)
-        self.assertTrue(stmts[0].body[0].name.startswith("__u16v_"))
+        self.assertIsInstance(stmts[0], hl_ast.StoreStmt)
+        self.assertEqual(stmts[0].width, "u16")
 
     def test_10_crucible19_dogfooding_fixes(self):
         """Causal regression tests for the 6 dogfooding fixes landed for Crucible 19."""

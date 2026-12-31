@@ -876,7 +876,7 @@ if_stmt      ::= 'if' expr '{' stmt* '}' ('else' (if_stmt | '{' stmt* '}'))?
 case_stmt    ::= 'case' IDENT '{' (case_labels '=>' '{' stmt* '}')+ 'else' '{' stmt* '}' '}'
 case_labels  ::= (INT | IDENT) (',' (INT | IDENT))*
 lvalue       ::= IDENT | lvalue '[' expr ']' | lvalue '.' IDENT | IDENT '.' width_m '(' expr ')'
-width_m      ::= 'u32' | 'u64' | 'u32x4' | 'u32x16'
+width_m      ::= 'u16' | 'u32' | 'u64' | 'u32x4' | 'u32x16'
 loop_clause  ::= 'invariant' expr_list | 'decreases' expr
 
 expr         ::= INT | 'true' | 'false' | qident

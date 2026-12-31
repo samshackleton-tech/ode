@@ -7,7 +7,7 @@ A row is NAME | ASM | ROW | EFFECT, and under it the ways its instances are writ
 of x86.tab). `read` gives the rows; `find` the row a decoded instruction is an instance of, with what its
 placeholders are. An EFFECT is statements, run left to right, over primitives:
 
-    PLACE = EXPRESSION          a register, a flag (zf, cf) or bytes of memory (mem8/mem32/mem64/mem128/mem512(base, displacement[, index]))
+    PLACE = EXPRESSION          a register, a flag (zf, cf) or bytes of memory (mem8/mem16/mem32/mem64/mem128/mem512(base, displacement[, index]))
     jump TARGET [if [not] FLAG] the next instruction is at TARGET (if the flag says so)
     call TARGET                 a call of the function there; the address to come back to is put below the stack pointer
     call TARGET link REGISTER   a call of the function there; the address to come back to is put in the register
@@ -37,7 +37,7 @@ MOVES = {
     "quarters": lambda a, b, i: a[4 * (i % 4):][:4] + a[4 * (i // 4 % 4):][:4] + b[4 * (i // 16 % 4):][:4] + b[4 * (i // 64 % 4):][:4],
 }
 # bytes of memory at base + displacement (+ index). mem128a/mem512a: 16/64 bytes, written, on a 16/64-byte boundary (fault elsewhere)
-SIZES = {"mem8": 1, "mem32": 4, "mem64": 8, "mem128": 16, "mem128a": 16, "mem512": 64, "mem512a": 64}
+SIZES = {"mem8": 1, "mem16": 2, "mem32": 4, "mem64": 8, "mem128": 16, "mem128a": 16, "mem512": 64, "mem512a": 64}
 
 
 def parse_row(text):

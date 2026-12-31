@@ -72,7 +72,7 @@
   },
   "frontend": {
     "files": 13,
-    "lines": 9760
+    "lines": 9761
   },
   "lean": {
     "core_lines": 8338,
@@ -90,10 +90,10 @@
     "lines": 20241
   },
   "tables": {
-    "arm64_rows": 84,
-    "arm64_rows_proved_agree": 84,
-    "arm64_rows_run_on_a_processor": 74,
-    "x86_rows": 120,
-    "x86_rows_run_on_a_processor": 117
+    "arm64_rows": 86,
+    "arm64_rows_proved_agree": 86,
+    "arm64_rows_run_on_a_processor": 76,
+    "x86_rows": 122,
+    "x86_rows_run_on_a_processor": 119
   }
 }

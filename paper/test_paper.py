@@ -401,7 +401,7 @@ class PaperTests(unittest.TestCase):
     def test_quickstart_std_modules_exist(self):
         self.assertIn("calling { preserves_all }", read("std", "xxh64.ode"))
         self.assertIn("inline fn rotr32(", read("std", "vec.ode"))
-        self.assertIn("inline fn load_u16_le(", read("std", "bytes.ode"))
+        self.assertIn("inline fn load_u16_be(", read("std", "bytes.ode"))
         self.assertIn("inline fn clamp_u64(", read("std", "int.ode"))
 
     @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core accord-verify-lean) is not built here")

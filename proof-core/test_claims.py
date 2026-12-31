@@ -324,7 +324,7 @@ class Lines:
             place = AT[arm][(1 if stored else 0) if n > 1 else (3 if stored else 2)] if rng.randrange(2) or "a" in name[3:] or wide and stored and rng.randrange(2) else None
             size, step = (256 if n > 1 else 64), (n if "a" in name[3:] else 4 if n >= 4 and not arm else n)
             if place is None:                                                              # the frame: where a number, a byte, words are
-                base = {1: 48, 4: 64, 8: 8 * rng.randrange(4), 16: 64 + 16 * rng.randrange(2), 64: 128}[n]
+                base = {1: 48, 2: 2 * rng.randrange(16), 4: 64, 8: 8 * rng.randrange(4), 16: 64 + 16 * rng.randrange(2), 64: 128}[n]
                 base = base if not stored else step * rng.randrange((FRAME[arm] - total) // step)
                 place, at = (FRAME_AT if arm else "rsp"), base + self.pushed
             else: at = step * rng.randrange((size - total) // step + 1) if "N" in bind or not arm else 0
@@ -403,12 +403,12 @@ def of_memory(job):
     cross, needs = _others(arm)
     of_size = {(size, stored): [r for rs in rows(arm).values() for r in rs if r.effect[0][0] == "set" and {"B", "N"} <= set(table.tokens(r.row)) and "S64 +" not in r.asm
                                 and [(name, st) for name, st in _memory(r.effect)] == [(f"mem{8 * size}", stored)] and "cmp" not in r.name]
-               for size in (1, 4, 8, 16) for stored in (False, True)}
+               for size in (1, 2, 4, 8, 16) for stored in (False, True)}
     for _ in range(40):
         lines = Lines(arm, rng, [a.replace("a1 out", "a1 inout") for a in ARRAYS] + [f"hidden {rng.choice(('a0', 'a2'))}"])
         place, base = (FRAME_AT if arm else "rsp", rng.choice((0, 64))) if rng.randrange(2) else (AT[arm][1], 0)
         for k in range(16):
-            size = rng.choice((1, 4, 8, 16))
+            size = rng.choice((1, 2, 4, 8, 16))
             row = rng.choice(of_size[size, rng.randrange(5) < 2])
             bind = dict(cross.instance(row, rng)[0], B=place, N=base + (size if arm else min(size, 4)) * rng.randrange((32 - size) // (size if arm else min(size, 4)) + 1))
             for h in "DS": bind.update({h: rng.choice(HELD[arm])} if h in bind else {})

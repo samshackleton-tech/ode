@@ -102,20 +102,8 @@ class TestCrucible26Fixes(unittest.TestCase):
         )
         self.assertEqual(run_suite.classify_failure("pack", place_diag, 2), "place_error")
 
-    def test_03_runtime_u16_local_prefix_and_return_depth_diagnostics(self):
-        """Runtime `.u16`, local-buffer prefix RHS, `||` invariant, and return-site depth hint."""
-        src_u16 = """extern "C" fn rd16(src: [4]u8) -> u64
-    ensures result == src[0] + src[1] * 256
-    stack(0)
-{
-    return src.u16(0)
-}
-"""
-        with self.assertRaises(ode_unified.UnifiedErr) as c1:
-            ode_unified.parse_unified(src_u16, "<u16>", target="x86_64")
-        self.assertIn("load_u16_le", str(c1.exception))
-        self.assertIn("std/bytes.ode", str(c1.exception))
-
+    def test_03_local_prefix_and_return_depth_diagnostics(self):
+        """Local-buffer prefix RHS, `||` invariant, and return-site depth hint."""
         src_lp = """spec fn id4(a: [4]u8) -> [4]u8 { [a[i] for i in 0..4] }
 extern "C" fn cp(out dst: [4]u8, src: [4]u8)
     ensures dst == id4(src)

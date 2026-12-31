@@ -42,6 +42,8 @@ THEOREMS = [
     "ArmAgree.agree_str64",
     "ArmAgree.agree_ldr32",
     "ArmAgree.agree_str32",
+    "ArmAgree.agree_ldrh",
+    "ArmAgree.agree_strh",
     "ArmAgree.agree_str64_sp_fault",
     "ArmAgree.agree_str64_sp",
     "ArmAgree.agree_bl",

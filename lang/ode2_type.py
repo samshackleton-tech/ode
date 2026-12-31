@@ -23,6 +23,7 @@ class Ode2TypeErr(ValueError):
 
 INT_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 INT_BYTES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8}
+VIEWS = ("u16", "u32", "u64", "u32x4", "u32x16")      # `b.u16(o)`: what lies at byte `o` of an array, read or written by one instruction
 
 
 # --- What kind of value an expression has ---
@@ -505,7 +506,7 @@ def _first_real_call(expr):
                 if hit is not None:
                     return hit
             return None
-        if isinstance(expr.callee, FieldExpr) and expr.callee.field in ("u32", "u64", "u32x4", "u32x16"):
+        if isinstance(expr.callee, FieldExpr) and expr.callee.field in VIEWS:
             hit = _first_real_call(expr.callee.base)
             if hit is not None:
                 return hit
@@ -557,7 +558,7 @@ def _oblivious_names(expr, clean_vars, structs, fn_trace_ret):
         if isinstance(e, SliceExpr):
             walk(e.base); walk(e.lo); walk(e.hi); return
         if isinstance(e, CallExpr):
-            if isinstance(e.callee, FieldExpr) and e.callee.field in ("u32", "u64", "u32x4", "u32x16"):
+            if isinstance(e.callee, FieldExpr) and e.callee.field in VIEWS:
                 walk(e.callee.base)
             for a in e.args:
                 if isinstance(a, RefExpr) and a.mode == "out":
@@ -647,17 +648,17 @@ def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret, mut_writes=Non
             and _expr_is_trace_clean(expr.hi, clean_vars, structs, fn_trace_ret, mut_writes, consts, env_types)
         )
     if isinstance(expr, CallExpr):
-        if isinstance(expr.callee, FieldExpr) and expr.callee.field in ("u32", "u64", "u32x4", "u32x16"):
+        if isinstance(expr.callee, FieldExpr) and expr.callee.field in VIEWS:
             if not all(_expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret, mut_writes, consts, env_types) for a in expr.args):
                 return False
             if (
                 mut_writes is not None
-                and expr.callee.field in ("u32", "u64")
+                and expr.callee.field in INT_BYTES
                 and len(expr.args) == 1
                 and isinstance(expr.callee.base, IdentExpr)
                 and expr.callee.base.name in mut_writes
             ):
-                width = 4 if expr.callee.field == "u32" else 8
+                width = INT_BYTES[expr.callee.field]
                 ok = _idx_key(expr.args[0], consts)
                 if ok[0] == "c":
                     return all(_mut_slot_clean(expr.callee.base.name, ("c", ok[1] + b), clean_vars, mut_writes) for b in range(width))
@@ -1169,7 +1170,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
         if expr is None:
             return
         if isinstance(expr, CallExpr):
-            if isinstance(expr.callee, FieldExpr) and expr.callee.field in ("u32", "u64", "u32x4", "u32x16") and len(expr.args) == 1:
+            if isinstance(expr.callee, FieldExpr) and expr.callee.field in VIEWS and len(expr.args) == 1:
                 _check_call_aliasing(expr, src)
                 root = expr.callee.base
                 while isinstance(root, (FieldExpr, IndexExpr)):
@@ -1421,7 +1422,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 root = st.target
                 is_wide_store = (
                     isinstance(root, CallExpr) and isinstance(root.callee, FieldExpr)
-                    and root.callee.field in ("u32", "u64", "u32x4", "u32x16") and len(root.args) == 1
+                    and root.callee.field in VIEWS and len(root.args) == 1
                 )
                 if is_wide_store:
                     if not has_reveal and not _expr_is_trace_clean(root.args[0], cur_cl, tm.structs, tm.fn_trace_ret, cur_mw, tm.consts, cur_env):
@@ -1464,8 +1465,8 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                         cur_cl.discard(st.target.name)
                 elif is_wide_store and isinstance(st.target.callee.base, IdentExpr) and st.target.callee.base.name in cur_mw:
                     bnm = st.target.callee.base.name
-                    if st.target.callee.field in ("u32", "u64"):
-                        width = 4 if st.target.callee.field == "u32" else 8
+                    if st.target.callee.field in INT_BYTES:
+                        width = INT_BYTES[st.target.callee.field]
                         ok = _idx_key(st.target.args[0], tm.consts)
                         if ok[0] == "c":
                             for b in range(width):

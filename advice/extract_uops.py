@@ -14,8 +14,8 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHS = ("ZEN5", "ZEN4", "ZEN3", "ICL", "EMR", "ADL-P")
 
-# Table row -> ordered candidate instruction strings. Without a matching
-# measurement the simulator uses a class estimate.
+# Table row -> the names that uops.info has for it, the first that was measured on a processor taken. Each name
+# has to be in its file. Without a measurement the simulator uses a class estimate.
 ROW_TO_UOPS = {
     "add64_rr":      ["ADD_01 (R64, R64)"],
     "add64_ri":      ["ADD (R64, I8)", "ADD (R64, I32)"],
@@ -41,12 +41,12 @@ ROW_TO_UOPS = {
     "mov64_ri":      ["MOV (R64, I32)", "MOV (R64, I64)"],
     "mov64_rm":      ["MOV (R64, M64)"],
     "mov64_mr":      ["MOV (M64, R64)"],
-    "cmove64_rr":    ["CMOVZ (R64, R64)", "CMOVE (R64, R64)", "CMOVcc (R64, R64)"],
-    "cmovne64_rr":   ["CMOVNZ (R64, R64)", "CMOVNE (R64, R64)", "CMOVcc (R64, R64)"],
-    "cmovb64_rr":    ["CMOVB (R64, R64)", "CMOVcc (R64, R64)"],
-    "cmovae64_rr":   ["CMOVNB (R64, R64)", "CMOVAE (R64, R64)", "CMOVcc (R64, R64)"],
-    "cmova64_rr":    ["CMOVNBE (R64, R64)", "CMOVA (R64, R64)", "CMOVA/BE (R64, R64)"],
-    "cmovbe64_rr":   ["CMOVBE (R64, R64)", "CMOVA/BE (R64, R64)"],
+    "cmove64_rr":    ["CMOVZ (R64, R64)"],
+    "cmovne64_rr":   ["CMOVNZ (R64, R64)"],
+    "cmovb64_rr":    ["CMOVB (R64, R64)"],
+    "cmovae64_rr":   ["CMOVNB (R64, R64)"],
+    "cmova64_rr":    ["CMOVNBE (R64, R64)"],
+    "cmovbe64_rr":   ["CMOVBE (R64, R64)"],
     "lea":           ["LEA_B_D8 (R64)", "LEA_B (R64)"],
     "lea_idx":       ["LEA_B_I (R64)", "LEA_B_IS (R64)"],
     "mov32_rr":      ["MOV_89 (R32, R32)"],
@@ -66,6 +66,8 @@ ROW_TO_UOPS = {
     "dec32":         ["DEC (R32)"],
     "test32_same":   ["TEST (R32, R32)"],
     "movzx8_rm":     ["MOVZX (R32, M8)"],
+    "movzx16_rm":    ["MOVZX (R32, M16)"],
+    "mov16_mr":      ["MOV (M16, R16)"],
     "movzx8_rr":     ["MOVZX (R32, R8l)"],
     "mov8_al_i":     ["MOV (R8l, I8)"],
     "mov8_mr":       ["MOV (M8, R8l)"],
@@ -99,7 +101,7 @@ ROW_TO_UOPS = {
     "palignr12":     ["VPALIGNR (XMM, XMM, XMM, I8)"],
     "sha256msg1":    ["SHA256MSG1 (XMM, XMM)"],
     "sha256msg2":    ["SHA256MSG2 (XMM, XMM)"],
-    "sha256rnds2":   ["SHA256RNDS2 (XMM, XMM, XMM0)"],
+    "sha256rnds2":   ["SHA256RNDS2 (XMM, XMM)"],
     "pshufb128":     ["PSHUFB (XMM, XMM)", "VPSHUFB (XMM, XMM, XMM)"],
     "pshufd128":     ["PSHUFD (XMM, XMM, I8)", "VPSHUFD (XMM, XMM, I8)"],
     "shufps128":     ["VSHUFPS (XMM, XMM, XMM, I8)", "SHUFPS (XMM, XMM, I8)"],
@@ -117,7 +119,7 @@ ROW_TO_UOPS = {
     "store512":      ["VMOVDQU32 (M512, ZMM)"],
     "paddd512m":     ["VPADDD (ZMM, ZMM, M512)"],
     "pcmpud512":     ["VPCMPUD (K, ZMM, ZMM, I8)"],
-    "paddd512k":     ["VPADDD (ZMM{K}, ZMM, ZMM)", "VPADDD (ZMM, ZMM, ZMM)"],
+    "paddd512k":     ["VPADDD (ZMM, ZMM, ZMM)"],
     "paddd512":      ["VPADDD (ZMM, ZMM, ZMM)"],
     "pxord512_same": ["VPXORD (ZMM, ZMM, ZMM)"],
     "pxord512":      ["VPXORD (ZMM, ZMM, ZMM)"],
@@ -173,11 +175,11 @@ def main():
                                 mem_lats.append(float(v))
                             except ValueError:
                                 pass
-                tp_s = m.get("TP_unrolled") or m.get("TP_loop")
+                rates = [float(m.get(way)) for way in ("TP_unrolled", "TP_loop") if m.get(way)]      # (both are measured; the best of them is what the processor can do)
                 rec = {
                     "uops": int(m.get("uops")) if m.get("uops") else 1,
                     "ports_raw": m.get("ports") or "",
-                    "tp": float(tp_s) if tp_s else None,
+                    "tp": min(rates, default=None),
                     "lat": max(reg_lats) if reg_lats else (max(mem_lats) if mem_lats else 1.0),
                     "mem_lat": max(mem_lats) if mem_lats else None,
                 }
@@ -188,6 +190,8 @@ def main():
                     by_arch[an] = rec
         elem.clear()
 
+    unknown = sorted(want_strings - set(found))
+    if unknown: raise SystemExit(f"extract_uops: {xml_path} has no instruction {', '.join(unknown)}")
     # Keep only the original port masks. The scheduler decodes them once.
     table_out = {}
     missing = []

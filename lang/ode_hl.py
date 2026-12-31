@@ -825,6 +825,12 @@ class HLLower:
                 self.emit(line, f"mov byte ptr [{base}{d_str}], {X86_REG8[val_r]}")
             else:
                 self.emit(line, f"strb {_arm_w(val_r)}, [{base}, {disp}]")
+        elif width == "u16":
+            if self.arch == "x86_64":
+                d_str = f" + {disp}" if disp else ""
+                self.emit(line, f"mov word ptr [{base}{d_str}], {X86_REG16[val_r]}")
+            else:
+                self.emit(line, f"strh {_arm_w(val_r)}, [{base}, {disp}]")
         elif width == "u32":
             if self.arch == "x86_64":
                 d_str = f" + {disp}" if disp else ""
@@ -968,15 +974,9 @@ class HLLower:
             self._load_var(e.line, e.name, dst)
             return
         if isinstance(e, IndexLoad):
-            if e.width == "u16":
-                raise HLErr(
-                    f"{self.src}: line {e.line}: `{e.buf}.u16(...)` is not a single-instruction load: "
-                    f"write `{e.buf}[off] + ({e.buf}[off + 1] << 8)` explicitly, "
-                    f"or import `load_u16_le(buf, off)` from `std/bytes.ode`"
-                )
-            reuse = dst if e.width in ("u8", "u32", "u64") else None
+            reuse = dst if e.width in ("u8", "u16", "u32", "u64") else None
             allow_sp = (self.arch != "arm64" or e.width == "u64")
-            align_req = {"u32": 4, "u64": 8}.get(e.width, 1)
+            align_req = {"u16": 2, "u32": 4, "u64": 8}.get(e.width, 1)
             with self._emit_addr_held(e.line, e.buf, e.idx, reuse_dst=reuse, allow_sp=allow_sp, align_req=align_req) as (base, disp):
                 if e.width == "u8":
                     if self.arch == "x86_64":
@@ -984,6 +984,12 @@ class HLLower:
                         self.emit(e.line, f"movzx {X86_REG32[dst]}, byte ptr [{base}{d_str}]")
                     else:
                         self.emit(e.line, f"ldrb {_arm_w(dst)}, [{base}, {disp}]")
+                elif e.width == "u16":
+                    if self.arch == "x86_64":
+                        d_str = f" + {disp}" if disp else ""
+                        self.emit(e.line, f"movzx {X86_REG32[dst]}, word ptr [{base}{d_str}]")
+                    else:
+                        self.emit(e.line, f"ldrh {_arm_w(dst)}, [{base}, {disp}]")
                 elif e.width == "u32":
                     if self.arch == "x86_64":
                         d_str = f" + {disp}" if disp else ""
@@ -2453,7 +2459,7 @@ class HLLower:
                 return
             # Fixed deterministic store order: evaluate value first, then address, then store.
             allow_sp = (self.arch != "arm64" or st.width == "u64")
-            align_req = {"u32": 4, "u64": 8}.get(st.width, 1)
+            align_req = {"u16": 2, "u32": 4, "u64": 8}.get(st.width, 1)
             with self._hold_expr(st.expr, why=f"value `{_expr_brief(st.expr)}` for store to `{st.buf}`") as val_r:
                 with self._emit_addr_held(st.line, st.buf, st.idx, allow_sp=allow_sp, align_req=align_req) as (base, disp):
                     self._emit_scalar_store(st.line, st.width, base, disp, val_r)

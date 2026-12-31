@@ -38,10 +38,10 @@
 # set that the line does not name. The reader of code takes bytes for an instance only if this writes those
 # very bytes for it (decode.py): so nothing is read that is not written here.
 #
-# In ASM and ROW: D, S, B are general registers (D64 its 64-bit name, D32, D8); P is one that is not the
+# In ASM and ROW: D, S, B are general registers (D64 its 64-bit name, D32, D16, D8); P is one that is not the
 # stack pointer; X, Y, Z are vector register numbers; I is a number; N a displacement.
 # In EFFECT: D, S, B, P are those registers' 64 bits; X, Y, Z the low 128 bits of the vector registers as
-# four 32-bit lanes (of the bits above them a row that writes X says nothing); mem8/mem32/mem64/mem128(b, n)
+# four 32-bit lanes (of the bits above them a row that writes X says nothing); mem8/mem16/mem32/mem64/mem128(b, n)
 # the bytes at b + n; zf, cf two of the flags. The other flags are not in this account: no row reads them.
 #
 # What a processor may lack, by the word a contract says after `needs`. A word covers those after its `:`
@@ -197,6 +197,12 @@ mov8_mr      | mov byte ptr [B64 + N], S8 | .mov 8 (.mem .B N) (.reg .S) | mem8(
              = 88 /r ; reg8=S mem=B+N
 mov8_mi      | mov byte ptr [B64 + N], I | .mov 8 (.mem .B N) (.imm I) | mem8(B, N) = I
              = C6 /0 ib ; mem=B+N imm=I
+
+# -- two bytes
+movzx16_rm   | movzx D32, word ptr [B64 + N] | .movzx16 .D (.mem .B N) | D = mem16(B, N)
+             = 0F B7 /r ; reg=D mem=B+N
+mov16_mr     | mov word ptr [B64 + N], S16 | .mov 16 (.mem .B N) (.reg .S) | mem16(B, N) = and64(S, 65535)
+             = 66 89 /r ; reg=S mem=B+N
 dec8_al      | dec al                  | .decb .rax                    | rax = setlow8(rax, sub8(low8(rax), 1)); zf = equal(low8(rax), 0); cf = unknown
              = FE /1 ; rm=rax
 

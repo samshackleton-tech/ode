@@ -1411,7 +1411,7 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self
                          else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
                 clob |= (def_c - saved - (self_pres if cn == self_name else set()))
             continue
-        if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
+        if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "strh ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov word ptr", "mov dword ptr", "mov qword ptr")):
             continue
         # x86-64 one-operand multiply/divide writes implicit `rdx:rax` (or `ax` for 8-bit operands),
         # never its explicit source operand (whether register or memory).

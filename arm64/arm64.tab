@@ -111,6 +111,10 @@ ldrb         | ldrb D32, [B64, N]           | .ldrb .D .B N        | D = mem8(B,
              = 00 111 0 01 01 NNNNNNNNNNNN BBBBB DDDDD
 strb         | strb S32, [B64, N]           | .strb .S .B N        | mem8(B, N) = low8(S)
              = 00 111 0 01 00 NNNNNNNNNNNN BBBBB SSSSS
+ldrh         | ldrh D32, [B64, N]           | .ldrh .D .B N        | D = mem16(B, N)
+             = 01 111 0 01 01 nnnnnnnnnnnn BBBBB DDDDD ; N=n*2
+strh         | strh S32, [B64, N]           | .strh .S .B N        | mem16(B, N) = and64(S, 65535)
+             = 01 111 0 01 00 nnnnnnnnnnnn BBBBB SSSSS ; N=n*2
 prfm_l1      | prfm pldl1keep, [B64, N]     | .prfm_l1 .B N        | touch(B, N)
              = 11 111 0 01 10 nnnnnnnnnnnn BBBBB 00000 ; N=n*8
 prfm_strm    | prfm pldl1strm, [B64, N]     | .prfm_strm .B N      | touch(B, N)

@@ -144,7 +144,7 @@ extern "C" fn f_rotr_avx512(out dst: [4]u32, src: [4]u32)
         self.assertIn("vprord ", asm_512)
         _pack_and_verify(src_avx512, "f_rotr_avx512", "x86_64", dual=False)
 
-    def test_02_std_bytes_u16_le_and_be(self):
+    def test_02_std_bytes_u16_be(self):
         h_bytes = ode_unified.module_hash_file(os.path.join(HERE, "bytes.ode"))
         src = ("""\
 use b = "__H_BYTES__"
@@ -158,7 +158,7 @@ extern "C" fn f_bytes(buf: []u8) -> u64
     ensures result == sum_u16s(buf)
     stack(0)
 {
-    let lo: u64 = b.load_u16_le(buf, 0)
+    let lo: u64 = buf.u16(0)
     let hi: u64 = b.load_u16_be(buf, 2)
     return lo + hi
 }

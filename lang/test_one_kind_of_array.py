@@ -79,7 +79,6 @@ def turns(b):
 
 def bounds(b):
     """A bound on one element: of an array that the caller gives, of one that is written, and one that a called function asks for."""
-    if b == 16: return      # (no instruction of the tables reads a `u16`: it is read as two bytes, and no rule says what a bound on both says of each)
     T = f"u{b}"
     text = (f"fn third(a: [4]{T}) -> u64 in 0..9\n    requires a[3] < 9\n    ensures result == u64(a[3])\n    stack(0)\n{{\n    return u64(a[3])\n}}\n"
             f'extern "C" fn f(out o: [2]{T}, a: [4]{T}) -> u64 in 0..9\n    requires a[3] < 9\n    ensures o == [a[3], a[0]], o[0] < 9, result == u64(a[3])\n    stack(64)\n'

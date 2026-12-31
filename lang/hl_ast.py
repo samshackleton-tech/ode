@@ -211,7 +211,7 @@ class AssignStmt:
 class StoreStmt:
     buf: str
     idx: object
-    width: str   # "u8", "u32", "u64", "u32x4", "u32x16"
+    width: str   # "u8", "u16", "u32", "u64", "u32x4", "u32x16"
     expr: object
     line: int
 
@@ -674,6 +674,12 @@ X86_REG32 = {
     "r8": "r8d", "r9": "r9d", "r10": "r10d", "r11": "r11d",
     "r12": "r12d", "r13": "r13d", "r14": "r14d", "r15": "r15d",
 }
+X86_REG16 = {
+    "rax": "ax", "rcx": "cx", "rdx": "dx", "rbx": "bx",
+    "rsp": "sp", "rbp": "bp", "rsi": "si", "rdi": "di",
+    "r8": "r8w", "r9": "r9w", "r10": "r10w", "r11": "r11w",
+    "r12": "r12w", "r13": "r13w", "r14": "r14w", "r15": "r15w",
+}
 X86_REG8 = {
     "rax": "al", "rcx": "cl", "rdx": "dl", "rbx": "bl",
     "rsp": "spl", "rbp": "bpl", "rsi": "sil", "rdi": "dil",
@@ -875,7 +881,7 @@ def _clobber_sensitive_vars(e, is_vec=False):
     if isinstance(e, IndexLoad):
         if e.width in ("u32x4", "u32x16"):
             return set()
-        if e.width in ("u8", "u32", "u64") and isinstance(e.idx, (Num, Var)):
+        if e.width in ("u8", "u16", "u32", "u64") and isinstance(e.idx, (Num, Var)):
             return set()
     if isinstance(e, Select):
         u = _used_vars_expr(e)

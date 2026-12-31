@@ -16,7 +16,7 @@ from ode2_parse import (
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
-    INT_BITS, INT_BYTES, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
+    INT_BITS, INT_BYTES, VIEWS, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
 from ode2_acc import Terms, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
 
@@ -308,63 +308,25 @@ class DirectLowerer:
         go(blk, {})
         return taken
 
+    def _ir_width(self, eb, ln):
+        if eb not in (1, 2, 4, 8): raise Ode2LowerErr(f"{self.src}: line {ln}: no instruction loads or stores a number of {eb} bytes")
+        return f"u{8 * eb}"
+
     def _ir_off_load(self, buf_nm, off_e, eb, ln):
-        if eb == 1: return H.IndexLoad(buf_nm, off_e, "u8", ln)
-        if eb == 2:
-            b0 = H.IndexLoad(buf_nm, off_e, "u8", ln)
-            b1 = H.IndexLoad(buf_nm, H.BinOp("+", off_e, H.Num(1, ln), ln), "u8", ln)
-            return H.BinOp("+", b0, H.BinOp("<<", b1, H.Num(8, ln), ln), ln)
-        if eb == 4: return H.IndexLoad(buf_nm, off_e, "u32", ln)
-        if eb == 8: return H.IndexLoad(buf_nm, off_e, "u64", ln)
-        raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported scalar load width {eb}")
+        return H.IndexLoad(buf_nm, off_e, self._ir_width(eb, ln), ln)
 
     def _ir_strided_load(self, buf_nm, idx_e, eb, ln):
-        if eb == 1: return H.IndexLoad(buf_nm, idx_e, "u8", ln)
-        if eb == 2:
-            sh = H.BinOp("<<", idx_e, H.Num(1, ln), ln)
-            b0 = H.IndexLoad(buf_nm, sh, "u8", ln)
-            b1 = H.IndexLoad(buf_nm, H.BinOp("+", sh, H.Num(1, ln), ln), "u8", ln)
-            return H.BinOp("+", b0, H.BinOp("<<", b1, H.Num(8, ln), ln), ln)
-        if eb == 4: return H.IndexLoad(buf_nm, H.BinOp("<<", idx_e, H.Num(2, ln), ln), "u32", ln)
-        if eb == 8: return H.IndexLoad(buf_nm, H.BinOp("<<", idx_e, H.Num(3, ln), ln), "u64", ln)
-        raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported strided load width {eb}")
+        return self._ir_off_load(buf_nm, self._ir_stride(idx_e, eb, ln), eb, ln)
 
     def _ir_off_store(self, buf_nm, off_e, val_e, eb, ln, out):
-        if eb == 1:
-            out.append(H.StoreStmt(buf_nm, off_e, "u8", val_e, ln))
-        elif eb == 2:
-            # Evaluate val_e once into a block-scoped temp so `a[i] := a[i] + 1` never re-reads the low byte.
-            self._comp_seq += 1
-            tv = f"__u16v_{self._comp_seq}"
-            blk_stmts = [H.LetStmt(tv, "u64", val_e, False, ln)]
-            vref = H.Var(tv, ln)
-            if isinstance(off_e, (H.Num, H.Var)):
-                oref = off_e
-            else:
-                to = f"__u16o_{self._comp_seq}"
-                blk_stmts.append(H.LetStmt(to, "u64", off_e, False, ln))
-                oref = H.Var(to, ln)
-            blk_stmts.append(H.StoreStmt(buf_nm, oref, "u8", H.BinOp("&", vref, H.Num(255, ln), ln), ln))
-            blk_stmts.append(H.StoreStmt(buf_nm, H.BinOp("+", oref, H.Num(1, ln), ln), "u8", H.BinOp("&", H.BinOp(">>", vref, H.Num(8, ln), ln), H.Num(255, ln), ln), ln))
-            out.append(H.BlockStmt(blk_stmts, ln))
-        elif eb == 4:
-            out.append(H.StoreStmt(buf_nm, off_e, "u32", val_e, ln))
-        elif eb == 8:
-            out.append(H.StoreStmt(buf_nm, off_e, "u64", val_e, ln))
-        else:
-            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported scalar store width {eb}")
+        out.append(H.StoreStmt(buf_nm, off_e, self._ir_width(eb, ln), val_e, ln))
 
     def _ir_strided_store(self, buf_nm, idx_e, val_e, eb, ln, out):
-        if eb == 1:
-            out.append(H.StoreStmt(buf_nm, idx_e, "u8", val_e, ln))
-        elif eb == 2:
-            self._ir_off_store(buf_nm, H.BinOp("<<", idx_e, H.Num(1, ln), ln), val_e, 2, ln, out)
-        elif eb == 4:
-            out.append(H.StoreStmt(buf_nm, H.BinOp("<<", idx_e, H.Num(2, ln), ln), "u32", val_e, ln))
-        elif eb == 8:
-            out.append(H.StoreStmt(buf_nm, H.BinOp("<<", idx_e, H.Num(3, ln), ln), "u64", val_e, ln))
-        else:
-            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported strided store width {eb}")
+        self._ir_off_store(buf_nm, self._ir_stride(idx_e, eb, ln), val_e, eb, ln, out)
+
+    def _ir_stride(self, idx_e, eb, ln):
+        """At which byte element `idx_e` lies, where each has `eb` of them: 1, 2, 4 or 8."""
+        return idx_e if eb == 1 else H.BinOp("<<", idx_e, H.Num(eb.bit_length() - 1, ln), ln)
 
     def _lower_cond_ir(self, expr, ctx):
         ln = getattr(expr, "line", 1)
@@ -451,14 +413,7 @@ class DirectLowerer:
                     raise Ode2LowerErr(
                         f"{self.src}: line {ln}: use byte indexing `{bnm}[{format_expr(expr.args[0])}]` instead of `{bnm}.u8(...)`"
                     )
-                if fld == "u16" and len(expr.args) == 1:
-                    idx_s = format_expr(expr.args[0])
-                    raise Ode2LowerErr(
-                        f"{self.src}: line {ln}: runtime `{bnm}.u16({idx_s})` is not a 1-instruction load in Ode "
-                        f"(use `load_u16_le({bnm}, {idx_s})` from `std/bytes.ode`, or explicit "
-                        f"`{bnm}[{idx_s}] + {bnm}[{idx_s} + 1] * 256`)"
-                    )
-                if fld in ("u32", "u64", "u32x4", "u32x16") and len(expr.args) == 1:
+                if fld in VIEWS and len(expr.args) == 1:
                     return H.IndexLoad(bnm, self._lower_expr_ir(expr.args[0], ctx), fld, ln)
                 if bnm in self.tm.use_aliases:
                     return H.Call(f"{bnm}.{fld}", self._lower_call_args(expr.args, ctx, f"{bnm}.{fld}"), ln)
@@ -858,7 +813,7 @@ class DirectLowerer:
                 tgt = st.target
                 if isinstance(tgt, IdentExpr):
                     out.append(H.AssignStmt(tgt.name, ":=", val_ir, ln))
-                elif isinstance(tgt, CallExpr) and isinstance(tgt.callee, FieldExpr) and isinstance(tgt.callee.base, IdentExpr) and tgt.callee.field in ("u32", "u64", "u32x4", "u32x16") and len(tgt.args) == 1:
+                elif isinstance(tgt, CallExpr) and isinstance(tgt.callee, FieldExpr) and isinstance(tgt.callee.base, IdentExpr) and tgt.callee.field in VIEWS and len(tgt.args) == 1:
                     out.append(H.StoreStmt(tgt.callee.base.name, self._lower_expr_ir(tgt.args[0], ctx), tgt.callee.field, val_ir, ln))
                 elif isinstance(tgt, FieldExpr):
                     base = tgt.base

@@ -49,8 +49,8 @@ def main (args : List String) : IO Unit := do
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
   -- 1. Check that every row of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 84 then
-    throw (IO.userError s!"expected 84 rows in arm64.tab, found {table.size}")
+  if table.size != 86 then
+    throw (IO.userError s!"expected 86 rows in arm64.tab, found {table.size}")
   checkRow table "svc0" ArmAgree.effectSvc0
   checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "mul_rrr" ArmAgree.effectMulRrr
@@ -66,6 +66,8 @@ def main (args : List String) : IO Unit := do
   checkRow table "eor_v" ArmAgree.effectEorV
   checkRow table "rev32_8h" ArmAgree.effectRev32
   checkRow table "ldrb" ArmAgree.effectLdrb
+  checkRow table "ldrh" ArmAgree.effectLdrh
+  checkRow table "strh" ArmAgree.effectStrh
   checkRow table "cmp_rr" ArmAgree.effectCmpRr
   checkRow table "b_hs" ArmAgree.effectBHs
   checkRow table "b_lo" ArmAgree.effectBLo
@@ -414,6 +416,20 @@ def main (args : List String) : IO Unit := do
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 4 : Int)
           | none => false)
+        let insLh := s!"(.ldrh .x{i} .x{b} {imm * 2})"
+        checkInstance table "ldrh" insLh (fun bd =>
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
+          match bd.find? (fun kv => kv.1 == "N") with
+          | some (_, v) => Ode.readInt v == some (imm * 2 : Int)
+          | none => false)
+        let insSh := s!"(.strh .x{i} .x{b} {imm * 2})"
+        checkInstance table "strh" insSh (fun bd =>
+          Ode.regOf bd "S" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
+          match bd.find? (fun kv => kv.1 == "N") with
+          | some (_, v) => Ode.readInt v == some (imm * 2 : Int)
+          | none => false)
         let insS64Sp := s!"(.str64_sp .x{i} {imm * 8})"
         checkInstance table "str64_sp" insS64Sp (fun bd =>
           Ode.regOf bd "S" == expectedReg i &&
@@ -428,6 +444,8 @@ def main (args : List String) : IO Unit := do
               IO.println s!"str64 {hex32 (ArmAgree.encodeStr64 ⟨i, hi⟩ ⟨b, Nat.mod_lt _ (by decide)⟩ ⟨imm, himm⟩)} {insS64}"
               IO.println s!"ldr32 {hex32 (ArmAgree.encodeLdr32 ⟨i, hi⟩ ⟨b, Nat.mod_lt _ (by decide)⟩ ⟨imm, himm⟩)} {insL32}"
               IO.println s!"str32 {hex32 (ArmAgree.encodeStr32 ⟨i, hi⟩ ⟨b, Nat.mod_lt _ (by decide)⟩ ⟨imm, himm⟩)} {insS32}"
+              IO.println s!"ldrh {hex32 (ArmAgree.encodeLdrh ⟨i, hi⟩ ⟨b, Nat.mod_lt _ (by decide)⟩ ⟨imm, himm⟩)} {insLh}"
+              IO.println s!"strh {hex32 (ArmAgree.encodeStrh ⟨i, hi⟩ ⟨b, Nat.mod_lt _ (by decide)⟩ ⟨imm, himm⟩)} {insSh}"
               IO.println s!"str64_sp {hex32 (ArmAgree.encodeStr64Sp ⟨i, hi⟩ ⟨imm, himm⟩)} {insS64Sp}"
 
   checkInstance table "ret" "(.ret)" (fun _ => true)

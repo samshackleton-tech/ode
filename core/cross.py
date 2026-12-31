@@ -18,6 +18,7 @@ import os, random, re, struct, subprocess, sys, tempfile
 import conc, encode, table
 
 G64 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+G16 = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w".split()
 G32 = "eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d".split()
 G8 = "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b".split()
 SCRATCH, ROOM = 0x60000000, 1024
@@ -122,7 +123,7 @@ def instance(row, rng):
     asm, bind, fixed = row.asm, {}, {}
     index = "S" if re.search(r"\[B64 \+ S64", asm) else None
     for h in ("B", "D", "S", "P"):
-        if re.search(rf"\b{h}(64|32|8)\b", asm):
+        if re.search(rf"\b{h}(64|32|16|8)\b", asm):
             bind[h] = rng.choice([r for r in G64 if not (r == "rsp" and (h == "P" or h == index)) and not (h == index and r == bind.get("B"))])
     for h in table.VECTORS:
         if re.search(rf"mm{h}\b", asm): bind[h] = rng.randrange(32 if "zmm" + h in asm else 16)
@@ -143,7 +144,7 @@ def instance(row, rng):
     for h in table.REGISTERS:
         if h in bind:
             i = G64.index(bind[h])
-            text = re.sub(rf"\b{h}64\b", G64[i], text); text = re.sub(rf"\b{h}32\b", G32[i], text); text = re.sub(rf"\b{h}8\b", G8[i], text)
+            text = re.sub(rf"\b{h}64\b", G64[i], text); text = re.sub(rf"\b{h}32\b", G32[i], text); text = re.sub(rf"\b{h}16\b", G16[i], text); text = re.sub(rf"\b{h}8\b", G8[i], text)
     for h in table.VECTORS:
         if h in bind: text = re.sub(rf"mm{h}\b", f"mm{bind[h]}", text)
     if "M" in bind: text = re.sub(r"\bkM\b", f"k{bind['M']}", text)

@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ode_audit
 import ode_tool
+import ode_unified
 
 DEFINITIONS = """\
 spec fn rd16(b: []u8, o: nat) -> nat { b[o] + 256 * b[o + 1] }
@@ -24,6 +25,10 @@ READS = (
     ("a word, spelled out in the contract", "(b: [8]u8) -> u64", "b[2] + 256 * b[3] + 65536 * b[4] + 16777216 * b[5]", "return u64(b.u32(2))", "return u64(b.u32(3))"),
     ("the same by definitions of definitions", "(b: [16]u8) -> u64", "rd64(b, 4)", "return b.u64(4)", "return b.u64(3)"),
     ("the same at a place that is given", "(b: [64]u8, i: vartime u64 in 0..8) -> u64", "rd32(b, 8 * i)", "return u64(b.u32(8 * i))", "return u64(b.u32(8 * i + 4))"),
+    ("two bytes at once, spelled out in the contract", "(b: [8]u8) -> u64", "b[3] + 256 * b[4]", "return b.u16(3)", "return b.u16(4)"),
+    ("two bytes at once, at a place that is given", "(b: [64]u8, i: vartime u64 in 0..8) -> u64", "rd16(b, 3 * i)", "return b.u16(3 * i)", "return b.u16(3 * i + 1)"),
+    ("a word from its halves of two bytes", "(b: [8]u8) -> u64", "b.u32(1)", "return b.u16(1) + (b.u16(3) << 16)", "return b.u16(1) + (b.u16(2) << 16)"),
+    ("one byte of two that are read at once", "(b: [8]u8) -> u64", "b[5]", "return b.u16(4) >> 8", "return b.u16(4) & 255"),
     ("a word whose bytes the program puts together", "(b: [8]u8) -> u64", "b.u32(1)",
      "return u64(b[1]) | (u64(b[2]) << 8) | (u64(b[3]) << 16) | (u64(b[4]) << 24)", "return u64(b[1]) | (u64(b[2]) << 8) | (u64(b[3]) << 16) | (u64(b[3]) << 24)"),
     ("a word from its halves", "(b: [8]u8) -> u64", "b.u64(0)", "return u64(b.u32(0)) + (u64(b.u32(4)) << 32)", "return u64(b.u32(4)) + (u64(b.u32(0)) << 32)"),
@@ -53,6 +58,36 @@ class Reads(unittest.TestCase):
                             except SystemExit as exc: said = str(exc)[:300]
                             if name == "right": self.assertEqual(said, "shown")
                             else: self.assertNotEqual(said, "shown")
+
+    def test_one_instruction_reads_or_writes_each_width(self):
+        """An element of an array, a field of a record and a view of bytes: one instruction of the access's own width, wherever it lies."""
+        source = """\
+record Mixed { a: u8, b: u8, w: WIDTH, z: WIDTH }
+fn go(mut r: [8]WIDTH, s: [8]WIDTH, m: Mixed, v: [64]u8, i: vartime u64 in 0..8) -> u64
+    ensures result == 0
+    stack(256)
+{
+    var t: [8]WIDTH
+    LINE
+    return 0
+}
+"""
+        lines = {"an element": "r[3] := s[5]", "a place that is given": "r[i] := s[i]", "a field": "r[0] := m.z", "the frame": "t[2] := s[1]\n    r[1] := t[2]",
+                 "bytes": "r[0] := v.VIEW(8)", "bytes at an odd place": "r[0] := v.VIEW(9)", "bytes at a place that is given": "r[0] := v.VIEW(i)"}
+        word = {1: "byte ptr", 2: "word ptr", 4: "dword ptr", 8: "qword ptr"}
+        for size in (1, 2, 4, 8):
+            for what, line in lines.items():
+                if size == 1 and "VIEW" in line: line = line.replace("v.VIEW(", "v[").replace(")", "]")
+                text = source.replace("LINE", line).replace("WIDTH", f"u{8 * size}").replace("VIEW", f"u{8 * size}")
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(what, size=size, arch=arch):
+                        code = ode_unified.parse_unified(text, "<width>", target=arch)["fns_by_name"]["go"]["impls"][arch]["lines"]
+                        used = [l.split("#")[0].split("//")[0].strip() for l in code]
+                        used = [l for l in used if "[" in l and not l.startswith("lea")]
+                        self.assertEqual(len(used), 4 if what == "the frame" else 2, used)
+                        for l in used:
+                            if arch == "x86_64": self.assertRegex(l, rf"(?<!\w){word[size]}")
+                            else: self.assertEqual({"ldrb": 1, "strb": 1, "ldrh": 2, "strh": 2}.get(l.split()[0]) or (4 if " w" in l.split(",")[0] else 8), size, l)
 
 
 if __name__ == "__main__":

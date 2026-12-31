@@ -18,7 +18,7 @@ def _extract_conjuncts(c):
 
 
 def _pure_to_spec(e, bytes_params=()):
-    """Convert a pure scalar expression (linear ops, power-of-two bitops, read-only `buf[idx]`/`.u32`/`.u64`) to `(spec_str, vars_used)`, or None."""
+    """Convert a pure scalar expression (linear ops, power-of-two bitops, read-only `buf[idx]`/`.u16`/`.u32`/`.u64`) to `(spec_str, vars_used)`, or None."""
     if isinstance(e, Num):
         return str(e.val), set()
     if isinstance(e, Var):
@@ -29,8 +29,8 @@ def _pure_to_spec(e, bytes_params=()):
             if sub is not None:
                 return f"{e.buf}[{sub[0]}]", ({e.buf} | sub[1])
             return None
-        if e.width in ("u32", "u64"):
-            nbytes = 4 if e.width == "u32" else 8
+        if e.width in ("u16", "u32", "u64"):
+            nbytes = int(e.width[1:]) // 8
             if isinstance(e.idx, Num):
                 k = e.idx.val
                 terms = [

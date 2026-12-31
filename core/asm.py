@@ -22,7 +22,8 @@ import encode, table
 G64 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 G32 = "eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d".split()
 G8  = "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b".split()
-G16 = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w ah ch dh bh".split()         # (no row has one: they are named to be refused)
+G16 = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w".split()
+HIGH8 = "ah ch dh bh".split()         # (no row has one: they are named to be refused)
 
 ROWS = {r.name: (r, [encode.Way(r, t) for t in r.bytes]) for r in table.read()}
 NOPS = {len(w.literal): w.literal for w in ROWS["nop"][1] if w.literal is not None and w.literal != b"\xf3\x0f\x1e\xfa"}
@@ -50,9 +51,9 @@ VEC512 = {
 
 # What an operand is, in words; the size word of the memory that a row moves to or from a register of a class;
 # and the old two-operand forms of the rows that the table writes with three (the first operand is both).
-CLASS = {"r64": "a register of 64 bits", "r32": "a register of 32 bits", "r8": "a register of 8 bits", "al": "al", "xmm0": "xmm0", "xmm": "an xmm register",
+CLASS = {"r64": "a register of 64 bits", "r32": "a register of 32 bits", "r16": "a register of 16 bits", "r8": "a register of 8 bits", "al": "al", "xmm0": "xmm0", "xmm": "an xmm register",
          "zmm": "a zmm register", "zmm{k}": "a zmm register under a mask", "k": "a mask register", "number": "a number", "memory": "memory"}
-MOVED = {"r64": "qword", "r32": "dword", "r8": "byte", "xmm": "xmmword", "zmm": "zmmword", "zmm{k}": "zmmword"}
+MOVED = {"r64": "qword", "r32": "dword", "r16": "word", "r8": "byte", "xmm": "xmmword", "zmm": "zmmword", "zmm{k}": "zmmword"}
 TWO = {m for m, (_, k) in VEC128.items() if k == "L"} | {"shufps", "pslld", "psrld"}
 WORD = r"(?:(byte|word|dword|qword|xmmword|ymmword|zmmword)\s+ptr\s*)?"
 PICKED = [None]                    # the row that pick() last took
@@ -72,7 +73,7 @@ def operand(text):
     t = text.strip()
     m = re.fullmatch(WORD + r"\[.*\]", t, flags=re.I)
     if m: return "memory", (m.group(1).lower() if m.group(1) else None)
-    for names, cls in ((G64, "r64"), (G32, "r32"), (G8, "r8"), (G16, "r16")):
+    for names, cls in ((G64, "r64"), (G32, "r32"), (G8, "r8"), (G16, "r16"), (HIGH8, "high8")):
         if t in names: return cls, None
     m = re.fullmatch(r"([xyz]mm)\d+", t)
     if m: return m.group(1), None
@@ -90,7 +91,7 @@ def template(row, mn):
     for t in [x.strip() for x in row.asm.partition(" ")[2].split(",") if x.strip()]:
         m = re.fullmatch(WORD + r"\[.*\]", t)
         if m: out.append(("memory", m.group(1))); continue
-        cls = ("al" if t == "al" else "xmm0" if t == "xmm0" else "r64" if re.fullmatch(r"[A-Z]64", t) else "r32" if re.fullmatch(r"[A-Z]32", t) else "r8" if re.fullmatch(r"[A-Z]8", t)
+        cls = ("al" if t == "al" else "xmm0" if t == "xmm0" else "r64" if re.fullmatch(r"[A-Z]64", t) else "r32" if re.fullmatch(r"[A-Z]32", t) else "r16" if re.fullmatch(r"[A-Z]16", t) else "r8" if re.fullmatch(r"[A-Z]8", t)
                else "xmm" if re.fullmatch(r"xmm[A-Z]", t) else "zmm" if re.fullmatch(r"zmm[A-Z]", t) else "zmm{k}" if re.fullmatch(r"zmm[A-Z]\{kM\}", t)
                else "k" if t == "kM" else "number" if t == "I" or t.isdigit() else None)
         if cls is None: raise ValueError(f"x86.tab: the operand `{t}` of `{row.asm}` is not read")
@@ -288,10 +289,10 @@ def write(line, mn, ops):
     if mn == "movzx":
         d = G32.index(ops[0]) if ops[0] in G32 else G64.index(ops[0])
         if ops[1] in G8: return ("fixed", pick("movzx8_rr", {"D": d, "S": G8.index(ops[1])}))
-        if operand(ops[1]) == ("memory", None): raise ValueError("movzx from memory needs the size word of what it reads: `byte ptr [...]`")
+        if operand(ops[1]) == ("memory", None): raise ValueError("movzx from memory needs the size word of what it reads: `byte ptr [...]` or `word ptr [...]`")
         b, idx, disp = parse_mem(ops[1])
         if idx is not None: raise ValueError(f"indexed movzx not in x86.tab: {line}")
-        return ("fixed", pick("movzx8_rm", {"D": d, "B": b, "N": disp}))
+        return ("fixed", pick("movzx16_rm" if operand(ops[1])[1] == "word" else "movzx8_rm", {"D": d, "B": b, "N": disp}))
     if mn in CMOVS:
         if len(ops) != 2 or ops[0] not in G64 or ops[1] not in G64:
             raise ValueError(f"{mn} takes two 64-bit registers: {line}")
@@ -319,9 +320,10 @@ def write(line, mn, ops):
         b, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed store not in x86.tab: {line}")
         if ops[1] in G8: return ("fixed", pick("mov8_mr", {"B": b, "N": disp, "S": G8.index(ops[1])}))
+        if ops[1] in G16: return ("fixed", pick("mov16_mr", {"B": b, "N": disp, "S": G16.index(ops[1])}))
         if ops[1] in G32: return ("fixed", pick("mov32_mr", {"B": b, "N": disp, "S": G32.index(ops[1])}))
         if ops[1] in G64: return ("fixed", pick("mov64_mr", {"B": b, "N": disp, "S": G64.index(ops[1])}))
-        if operand(ops[1])[0] != "number": raise ValueError(f"x86.tab has a store of an 8-, 32-, or 64-bit register, and of an 8-bit number: not of {ops[1]}")
+        if operand(ops[1])[0] != "number": raise ValueError(f"x86.tab has a store of an 8-, 16-, 32- or 64-bit register, and of an 8-bit number: not of {ops[1]}")
         if operand(ops[0])[1] != "byte": raise ValueError("x86.tab has a store of a number for one byte only, written `mov byte ptr [...], N`")
         return ("fixed", pick("mov8_mi", {"B": b, "N": disp, "I": imm(ops[1], 8)}))
     if mn in ("movq", "vmovq"):
