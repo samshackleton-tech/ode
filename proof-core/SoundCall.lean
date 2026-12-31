@@ -856,6 +856,15 @@ theorem calleeEnv_cons {ctx : Ctx} {c : Contract} {alloc : Bool} {s' : Sym} {α 
   injection h with h1 h2; subst h1 h2
   exact ⟨a, s1, env', hf, he, rfl⟩
 
+theorem changedArg_false_eq {ctx : Ctx} {s s' : Sym} {r n : Nat} {v : SVal} (h : changedArg ctx s r n false = some (v, s')) : s' = s := by
+  unfold changedArg at h
+  split at h
+  · injection h with h; injection h with _ h; exact h.symm
+  · split at h
+    · exact frameArg_false_eq h
+    · cases h
+  · cases h
+
 theorem calleeEnv_false_eq {ctx : Ctx} {c : Contract} :
     ∀ (s : Sym) (args : List (String × Kind)) (regs : List Nat) {env : List (String × SVal)} {s' : Sym},
       calleeEnv ctx c false s args regs = some (env, s') → s' = s
@@ -865,8 +874,8 @@ theorem calleeEnv_false_eq {ctx : Ctx} {c : Contract} :
   | s, (_, .number) :: args, _ :: regs, _, _, h => by
     obtain ⟨⟨_, _⟩, he, h⟩ := Option.map_eq_some_iff.mp h; injection h with _ h; subst h; exact calleeEnv_false_eq s args regs he
   | s, (_, .inout _) :: args, _ :: regs, _, _, h => by
-    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨⟨_, _⟩, he, h⟩ := Option.map_eq_some_iff.mp h; injection h with _ h; subst h; exact calleeEnv_false_eq s args regs he
+    obtain ⟨_, s1, _, hr, he, _⟩ := calleeEnv_cons (g := fun v => (_, v)) h
+    have hs1 := changedArg_false_eq hr; rw [hs1] at he; exact calleeEnv_false_eq s args regs he
   | s, (_, .bytesConst _) :: args, _ :: regs, _, _, h => by
     obtain ⟨_, s1, _, hr, he, _⟩ := calleeEnv_cons (g := fun v => (_, v)) h
     have hs1 := readArg_false_eq hr; rw [hs1] at he; exact calleeEnv_false_eq s args regs he
@@ -1000,13 +1009,30 @@ theorem calleeEnv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       · injection m' with m1 m2; subst m1 m2; exact hpl
       · exact hreg2 r' l' m'
     | inout n =>
-      obtain ⟨⟨a, o, v, q⟩, hm, h⟩ := Option.bind_eq_some_iff.mp h
-      obtain ⟨⟨env', s2⟩, he, h⟩ := Option.map_eq_some_iff.mp h
-      injection h with h1 h2; subst h1 h2
-      obtain ⟨hv, ha, low⟩ := callerMutAt_spec hm
-      have nv := N.value E H wf hr0 hv (ha H.entry) fun hf sp hsp => by
-        subst hf; obtain ⟨_, _, sp', hsp', h1, _⟩ := low; rw [hsp] at hsp'; injection hsp' with hsp'; omega
-      exact step rfl rfl rfl (Carried.here H wf) nv.1 nv.2.1 nv.2.2 he
+      obtain ⟨v, s1', env', hc, he, rfl⟩ := calleeEnv_cons (g := fun v => (x, v)) h
+      unfold changedArg at hc
+      cases hm : callerMutAt ctx s r n with
+      | some m =>
+        obtain ⟨a, o, v', q⟩ := m
+        simp only [hm] at hc
+        injection hc with hc; injection hc with h1 h2; subst h1 h2
+        obtain ⟨hv, ha, low⟩ := callerMutAt_spec hm
+        have nv := N.value E H wf hr0 hv (ha H.entry) fun hf sp hsp => by
+          subst hf; obtain ⟨_, _, sp', hsp', h1, _⟩ := low; rw [hsp] at hsp'; injection hsp' with hsp'; omega
+        exact step rfl rfl rfl (Carried.here H wf) nv.1 nv.2.1 nv.2.2 he
+      | none =>
+        cases hfa : frameAt s r with
+        | none => simp [hm, hfa] at hc
+        | some cw =>
+          cases hsp : s.sp with
+          | none => simp [hm, hfa, hsp] at hc
+          | some sp =>
+            simp only [hm, hfa, hsp] at hc
+            split at hc
+            · next hin =>
+              obtain ⟨hr1, hm1, hs1, ρ1, c1, vb1, vv1, vs1⟩ := frameArg_sound E N H wf hr0 hsp hin.1 hin.2.1 hin.2.2 hfa hc
+              exact step hr1 hm1 hs1 c1 vb1 vv1 vs1 he
+            · cases hc
     | bytes len =>
       simp only [calleeEnv] at h
       simp only [envIn, regionsIn]
@@ -2214,12 +2240,11 @@ theorem listsBy_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {g : String} {
 
 /-- What a called function's contract says of the bytes that it has written is so of them. (`before` is the memory as it was before the call.) -/
 theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {a : Area} {lo : Int} {n : Nat}
-    {bounds : List (Int × Nat × Nat)} {quiet : Bool} {items rest : Items} {ρ : Nat → Int} {st : State} {before : Nat → Byte}
-    (h : promised ctx env s e a lo n bounds quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s { st with mem := before }) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env)
+    {quiet : Bool} {items rest : Items} {ρ : Nat → Int} {st : State} {before : Nat → Byte}
+    (h : promised ctx env s e a lo n quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s { st with mem := before }) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env)
     (hin : ∀ k : Nat, k < n → a.inside ctx s0 (lo + k)) (add : ∀ k : Nat, a.addr ctx s0 (lo + k) = a.addr ctx s0 lo + k)
     (val : Value ctx.defs (semEnv ctx s0 ρ env) e (.bytes ((List.range n).map fun k => (st.mem (a.addr ctx s0 lo + k)).val)))
-    (other : ∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → st.mem y = before y)
-    (below : ∀ o m b, (o, m, b) ∈ bounds → load st.mem (a.addr ctx s0 o) m < b) :
+    (other : ∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → st.mem y = before y) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
       (quiet = true → ∀ k : Nat, k < n → m' (a.addr ctx s0 (lo + k)) = false) →
       (∀ ρ' : Nat → Int, Agree s.nvars ρ ρ' → ∀ t : Sym, t.shape = s.shape → MemMarksOk ctx s0 ρ' t.mem m) → MemMarksOk ctx s0 ρ' s'.mem m' := by
@@ -2237,19 +2262,19 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       subst ei
       have := nth i hk; rw [hc] at this; injection this with this; exact this.symm⟩
   -- a piece that says what is so
-  have written : ∀ {ρ1 : Nat → Int} {s1 : Sym} {l : List Says} {items : Items}, (pure (s1.write ⟨a, Lin.const lo, Lin.const (n : Int), l, bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
+  have written : ∀ {ρ1 : Nat → Int} {s1 : Sym} {l : List Says} {items : Items}, (pure (s1.write ⟨a, Lin.const lo, Lin.const (n : Int), l, [], quiet⟩) : V Sym) items = .ok (s', rest) →
       Carried ctx s0 ρ s ρ1 s1 { st with mem := before } → s1.shape = s.shape →
       (∀ y ∈ l, y.wf s1.nvars s1.terms.length ∧ y.good ctx s0 ρ1 lo (lo + n) ∧ ∀ k : Nat, k < n → y.so ctx s0 ρ1 s1.terms lo (lo + k) (st.mem (a.addr ctx s0 (lo + k)))) →
       ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
         (quiet = true → ∀ k : Nat, k < n → m' (a.addr ctx s0 (lo + k)) = false) →
         (∀ ρ' : Nat → Int, Agree s.nvars ρ ρ' → ∀ t : Sym, t.shape = s.shape → MemMarksOk ctx s0 ρ' t.mem m) → MemMarksOk ctx s0 ρ' s'.mem m' := fun {ρ1 s1 l items} h c1 shape hy => by
     have := V.pure_ok h; injection this with h2 _; subst h2
-    obtain ⟨final, wf2, marks⟩ := wrote_piece E (bounds := bounds) (quiet := quiet) c1.holds c1.wf hin other below hy
+    obtain ⟨final, wf2, marks⟩ := wrote_piece E (bounds := []) (quiet := quiet) c1.holds c1.wf hin other nofun hy
     exact ⟨ρ1, ⟨c1.agree, c1.mono, final, wf2, c1.ext⟩, fun m m' ho hq Mm => marks m m' ho hq (Mm ρ1 c1.agree s1 shape)⟩
   -- the list that the expression gives
   have list : ∀ {env : List (String × SVal)} {s1 : Sym} {e : SExpr} {items : Items} {ρ1 : Nat → Int},
       (do let (l, by_, s) ← eachOf ctx NO_LIST LIST 1 env s1 e
-          pure (s.write ⟨a, Lin.const lo, Lin.const (n : Int), [l.says ctx by_ (Lin.const lo)], bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
+          pure (s.write ⟨a, Lin.const lo, Lin.const (n : Int), [l.says ctx by_ (Lin.const lo)], [], quiet⟩) : V Sym) items = .ok (s', rest) →
       Carried ctx s0 ρ s ρ1 s1 { st with mem := before } → s1.shape = s.shape → EnvB s1.nvars env → EnvV ctx s0 ρ1 env → Value ctx.defs (semEnv ctx s0 ρ1 env) e (.bytes la) →
       ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
         (quiet = true → ∀ k : Nat, k < n → m' (a.addr ctx s0 (lo + k)) = false) →
@@ -2285,7 +2310,7 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     | inl v =>
     obtain ⟨bv, vv, hlv, post⟩ := is
     have sv : semv ctx s0 ρ1 v = .bytes la := Value.unique post val1
-    have one : ∀ {items : Items}, (pure (s1.write ⟨a, Lin.const lo, Lin.const (n : Int), [.value v (Lin.const lo)], bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
+    have one : ∀ {items : Items}, (pure (s1.write ⟨a, Lin.const lo, Lin.const (n : Int), [.value v (Lin.const lo)], [], quiet⟩) : V Sym) items = .ok (s', rest) →
         ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
           (quiet = true → ∀ k : Nat, k < n → m' (a.addr ctx s0 (lo + k)) = false) →
           (∀ ρ' : Nat → Int, Agree s.nvars ρ ρ' → ∀ t : Sym, t.shape = s.shape → MemMarksOk ctx s0 ρ' t.mem m) → MemMarksOk ctx s0 ρ' s'.mem m' := fun h =>
@@ -2327,11 +2352,10 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     | _ => exact one h
 
 /-- The same of each of the parts of an array that is written already. -/
-theorem promisedParts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {c : Contract} {env : List (String × SVal)} {a : Area} {lo : Int} {n : Nat} {quiet : Bool} {st : State}
-    (hin : ∀ k : Nat, k < n → a.inside ctx s0 (lo + k)) (add : ∀ k : Nat, a.addr ctx s0 (lo + k) = a.addr ctx s0 lo + k)
-    (below : ∀ o m b, (o, m, b) ∈ c.boundsAt lo → load st.mem (a.addr ctx s0 o) m < b) :
+theorem promisedParts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {a : Area} {lo : Int} {n : Nat} {quiet : Bool} {st : State}
+    (hin : ∀ k : Nat, k < n → a.inside ctx s0 (lo + k)) (add : ∀ k : Nat, a.addr ctx s0 (lo + k) = a.addr ctx s0 lo + k) :
     ∀ (ps : List (Nat × Nat × Ensure)) {t t' : Sym} {items rest : Items} {ρ : Nat → Int},
-    promisedParts ctx c env t a lo quiet ps items = .ok (t', rest) → Holds ctx s0 ρ t st → WF ctx t → EnvB t.nvars env → EnvV ctx s0 ρ env →
+    promisedParts ctx env t a lo quiet ps items = .ok (t', rest) → Holds ctx s0 ρ t st → WF ctx t → EnvB t.nvars env → EnvV ctx s0 ρ env →
     (∀ o m e, (o, m, e) ∈ ps → o + m ≤ n ∧ Value ctx.defs (semEnv ctx s0 ρ env) e.value (.bytes ((List.range m).map fun k => (st.mem (a.addr ctx s0 lo + o + k)).val))) →
     ∃ ρ', Carried ctx s0 ρ t ρ' t' st ∧ ∀ mk : Nat → Bool, (quiet = true → ∀ k : Nat, k < n → mk (a.addr ctx s0 (lo + k)) = false) →
       MemMarksOk ctx s0 ρ t.mem mk → MemMarksOk ctx s0 ρ' t'.mem mk
@@ -2346,8 +2370,8 @@ theorem promisedParts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     obtain ⟨fit, val⟩ := hp o m e (List.mem_cons_self ..)
     have shift : ∀ k : Nat, lo + (o : Int) + (k : Int) = lo + ((o + k : Nat) : Int) := fun k => by omega
     obtain ⟨ρ1, c1, marks⟩ := promised_sound E h1 (st := st) (before := st.mem) H wf hb hv (fun k hk => by rw [shift]; exact hin (o + k) (by omega)) (fun k => by rw [shift, add, add, Nat.add_assoc])
-      (by rw [add o]; exact val) (fun _ _ => rfl) (fun o' m' b hm => below o' m' b (List.mem_filter.mp hm).1)
-    obtain ⟨ρ2, c2, rest_⟩ := promisedParts_sound E hin add below more h c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
+      (by rw [add o]; exact val) (fun _ _ => rfl)
+    obtain ⟨ρ2, c2, rest_⟩ := promisedParts_sound E hin add more h c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
       (fun o' m' e' mm => by obtain ⟨f, v⟩ := hp o' m' e' (List.mem_cons_of_mem _ mm); exact ⟨f, by rw [← semEnv_agree hb c1.agree]; exact v⟩)
     exact ⟨ρ2, c1.then c2, fun mk hq Mm => rest_ mk hq (marks mk mk (fun _ _ => rfl) (fun q k hk => by rw [shift]; exact hq q (o + k) (by omega)) fun ρ' ag t2 ht => Mm.carry ht wf ag)⟩
 
@@ -2548,34 +2572,16 @@ def Contract.leaves (c : Contract) (defs : List Def) (s s' : State) (top : Nat) 
   (∀ e ∈ c.ensures, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   c.retRange.contains (s'.reg c.retReg) ∧
-  (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
-    ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b) ∧
   (∀ e ∈ c.postFacts, Asserts defs (c.postEnv s s') e)
-
-/-- A bound that a called function's contract states of its array, placed where the array lies, is so of what the called function leaves there. -/
-theorem Contract.leaves.boundsAt {c : Contract} {defs : List Def} {s s' : State} {top : Nat} (h : c.leaves defs s s' top) {run : String} {r n : Nat} (ho : c.outs = [(run, r, n)])
-    {lo o : Int} {m b : Nat} (hb : (o, m, b) ∈ c.boundsAt lo) : ∃ k : Nat, o = lo + k ∧ load s'.mem (s.reg r + k) m < b := by
-  unfold Contract.boundsAt at hb
-  rw [ho] at hb
-  dsimp only at hb
-  obtain ⟨⟨x, k, size, bd⟩, hb', e⟩ := List.mem_filterMap.mp hb
-  dsimp only at e
-  split at e
-  · next hk =>
-    injection e with e; injection e with e1 e; injection e with e2 e3; subst e1 e2 e3
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hk
-    obtain ⟨rfl, fit⟩ := hk
-    exact ⟨k, rfl, h.2.2.2.2.2.2.2.2.2.1 x k size bd hb' r n (by rw [ho]; exact List.mem_cons_self ..) fit⟩
-  · cases e
 
 theorem Contract.leaves_of_post {c : Contract} {defs : List Def} {s s' : State} (h : c.post defs s s') {top : Nat} (ht : s.reg RSP + c.slot = top) : c.leaves defs s s' top := ht ▸ h
 
 theorem Contract.leaves_at {c : Contract} {defs : List Def} {s s' : State} (h : c.post defs s s') {top : Nat} (ht : top < M64) : c.leaves defs s (setReg s' RSP top) top := by
-  obtain ⟨h1, _, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  obtain ⟨h1, _, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
   have ret : (setReg s' RSP top).reg c.retReg = s'.reg c.retReg := ite_eq_right (retReg_spec c).2.1
   have env : c.envAfter s (setReg s' RSP top) = c.envAfter s s' := by unfold Contract.envAfter; rw [ret]
-  have envP : c.postEnv s (setReg s' RSP top) = c.postEnv s s' := by unfold Contract.postEnv; rw [ret]
-  refine ⟨h1, ?_, fun r hr => ?_, h4, fun e he => by rw [ret]; exact h5 e he, fun r => ?_, fun e he => ?_, h8, by rw [ret]; exact h9, h10, by rw [envP]; exact h11⟩
+  have envP : c.postEnv s (setReg s' RSP top) = c.postEnv s s' := by unfold Contract.postEnv; rw [ret]; rfl
+  refine ⟨h1, ?_, fun r hr => ?_, h4, fun e he => by rw [ret]; exact h5 e he, fun r => ?_, fun e he => ?_, h8, by rw [ret]; exact h9, by rw [envP]; exact h10⟩
   · show (if RSP = RSP then top % M64 else s'.reg RSP) = top
     rw [ite_eq_left rfl, Nat.mod_eq_of_lt ht]
   · rw [← h3 r hr]; exact ite_eq_right (keeps_spec hr).2.1
@@ -2630,6 +2636,36 @@ theorem CallTaken.before {ctx : Ctx} {q : Program} {s0 : State} {ρ ρ1 : Nat �
   refine ⟨g1, g2, g3, g4, g5, fun s2 post => ?_⟩
   obtain ⟨ρ', C', marks⟩ := g6 s2 post
   exact ⟨ρ', C.then C', fun m m' hm hq Mm => marks m m' hm hq (MemMarksOk.carry hs wf C.agree Mm)⟩
+
+/-- What a called function was given stands for its names, where what it promises beside equations is asked for. -/
+def GivenAt (ctx : Ctx) (s0 : State) (c : Contract) (entry : State) (ρ : Nat → Int) (n : Nat) (given : List (String × SVal)) : Prop :=
+  c.postFacts ≠ [] → EnvB n given ∧ EnvV ctx s0 ρ given ∧ semEnv ctx s0 ρ given = c.env entry
+
+theorem GivenAt.carry {ctx : Ctx} {s0 : State} {c : Contract} {entry : State} {ρ ρ' : Nat → Int} {n m : Nat} {given : List (String × SVal)}
+    (g : GivenAt ctx s0 c entry ρ n given) (le : n ≤ m) (ag : Agree n ρ ρ') : GivenAt ctx s0 c entry ρ' m given := fun some_ =>
+  let ⟨b, v, e⟩ := g some_
+  ⟨b.mono le, v.agree b ag, by rw [← semEnv_agree b ag]; exact e⟩
+
+theorem givenAtCall_sound {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {s s1 : Sym} {c : Contract} {given : List (String × SVal)}
+    {items rest : Items} {ρ : Nat → Int} {st : State} (h : givenAtCall ctx s c items = .ok ((given, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
+    ∃ ρ1, Carried ctx s0 ρ s ρ1 s1 st ∧ s1.shape = s.shape ∧ GivenAt ctx s0 c entry ρ1 s1.nvars given := by
+  unfold givenAtCall at h
+  split at h
+  · next none_ =>
+    cases V.pure_ok h
+    exact ⟨ρ, Carried.here H wf, rfl, fun some_ => absurd (List.isEmpty_iff.mp none_) some_⟩
+  · cases hsp : s.sp with
+    | none => simp only [hsp] at h; exact (refuse_ok h).elim
+    | some sp =>
+      simp only [hsp] at h
+      cases henv : calleeEnv ctx c true s c.args c.argRegs with
+      | none => simp only [henv] at h; exact (refuse_ok h).elim
+      | some r =>
+        simp only [henv] at h
+        cases V.pure_ok h
+        obtain ⟨_, _, hs, _, ρ1, C, b, v, e⟩ := calleeEnv_sound E c.args c.argRegs (atCall E H hsp W X).entered H wf (fun _ m => m) henv
+        exact ⟨ρ1, C, hs, fun _ => ⟨b, v, e⟩⟩
 
 /-- **A call that writes nothing.** If the verifier has gone through such a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's
@@ -2908,8 +2944,6 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             have := (E.outAt (List.mem_of_getElem? hw')).2; omega)
     refine ⟨A.slot, A.writeSlot E, pre, read, write, fun s2 post => ?_⟩
     have Hafter := A.after E c0.holds c0.wf post
-    have below : ∀ o m b, (o, m, b) ∈ c.boundsAt lo → load s2.mem (a.addr ctx s0 o) m < b := fun o m b hb => by
-      obtain ⟨k, rfl, lt⟩ := post.boundsAt ho hb; rw [add, ← hro_eq]; exact lt
     obtain ⟨_, _, _, _, pret, _, written, _, pretb, _⟩ := post
     obtain ⟨ρ1, c1, _⟩ := assumeCallRet_sound E hret' c0.holds c0.wf A.entered
       (fun _ he => by injection he with he; subst he; exact ⟨eb0, ev0, es0⟩)
@@ -2932,13 +2966,13 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     | some e =>
       simp only [hall] at hprom
       have := (says 0 n e (by rw [ofAll_spec hall]; exact List.mem_singleton_self _)).2
-      obtain ⟨ρ2, c2, marks⟩ := promised_sound E hprom c1.holds c1.wf eb1 hv1 hin add this (fun y hy => by simp [outside hy]) below
+      obtain ⟨ρ2, c2, marks⟩ := promised_sound E hprom c1.holds c1.wf eb1 hv1 hin add this (fun y hy => by simp [outside hy])
       exact ⟨ρ2, (c0.then c1).then c2, fun m m' hm hc Mm => marks _ m' (fun y hy => by simp [outside hy]) (low (m := m) hc) (before hm Mm)⟩
     | none =>
       simp only [hall] at hprom
-      obtain ⟨final, wf2, marks0⟩ := wrote_piece E (st := s2) (says := []) (bounds := c.boundsAt lo) (quiet := false) c1.holds c1.wf hin (fun y hy => by simp [beforeWrites, outside hy]) below nofun
-      obtain ⟨ρ2, c2, marks⟩ := promisedParts_sound E hin add below parts hprom final wf2 eb1 hv1 says
-      have ch : Carried ctx s0 ρ0 s1 ρ1 (t.hide c a lo n) s2 := ⟨c1.agree, c1.mono, final, wf2, c1.ext⟩
+      obtain ⟨final, wf2, marks0⟩ := wrote_piece E (st := s2) (says := []) (bounds := []) (quiet := false) c1.holds c1.wf hin (fun y hy => by simp [beforeWrites, outside hy]) nofun nofun
+      obtain ⟨ρ2, c2, marks⟩ := promisedParts_sound E hin add parts hprom final wf2 eb1 hv1 says
+      have ch : Carried ctx s0 ρ0 s1 ρ1 (t.hide a lo n) s2 := ⟨c1.agree, c1.mono, final, wf2, c1.ext⟩
       refine ⟨ρ2, (c0.then ch).then c2, fun m m' hm hc Mm => ?_⟩
       exact marks m' (low (m := m) hc) (marks0 _ m' (fun y hy => by simp [outside hy]) nofun (before hm Mm ρ1 (Agree.refl _ _) t rfl))
 

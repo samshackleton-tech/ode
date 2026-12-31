@@ -12,7 +12,7 @@ from ode2_parse import (
     parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
     ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
-    CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
+    CompExpr, ListExpr, WithExpr, RefExpr, OldExpr, names_in, rebuilt,
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
@@ -508,6 +508,38 @@ def negate_prop_expr(e, bool_names=(), err_cls=AccErr, src="<acc>"):
     raise err_cls(f"{src}: line {ln}: cannot negate `{format_expr(e)}` as a boolean assertion")
 
 
+def place_in(e, arrays, consts):
+    """`a.u64(8)`, `a[3]`: the array, the first byte that is read, and how many; None where that is no number. `arrays`: the bytes of an element of each array, and of
+    all of it."""
+    view = isinstance(e, CallExpr) and isinstance(e.callee, FieldExpr) and e.callee.field in ("u16", "u32", "u64") and len(e.args) == 1
+    a = e.callee.base if view else e.base if isinstance(e, IndexExpr) else None
+    if not isinstance(a, IdentExpr) or a.name not in arrays or view and arrays[a.name][0] != 1:
+        return None
+    if (k := eval_const_int(e.args[0] if view else e.idx, consts)) is None:
+        return None
+    unit, all_ = arrays[a.name]
+    size = INT_BYTES[e.callee.field] if view else unit
+    if k < 0 or k * unit + size > all_:
+        raise AccErr(f"`{format_expr(e)}` at byte +{k * unit} ({size} B) exceeds buffer size {all_} B")
+    return a.name, k * unit, size
+
+
+def named(e, arrays, consts, places):
+    """A promise with a name for each element, at a number, of an array that is written: `d[3]` is the number that is left there. What `old(...)` has in it is of
+    the entry, and stays; and where a name is bound, it is that array no more. The names are added to `places`."""
+    def go(e, arrays):
+        if isinstance(e, OldExpr):
+            return e
+        if (at := place_in(e, arrays, consts)) is not None:
+            x = ".".join(map(str, at))
+            if (x, *at) not in places: places.append((x, *at))
+            return IdentExpr(x, line=e.line)
+        if isinstance(e, IdentExpr) and e.name in arrays:
+            raise AccErr(f"in a promise, `{e.name}`, which is written, is named by its elements at numbers (`{e.name}[3]`), and what it held is `old({e.name})`; of an `out` array that is not known")
+        return rebuilt(e, go, arrays, lambda arrays, x, _: {a: n for a, n in arrays.items() if a != x})
+    return go(e, arrays)
+
+
 def _within(e):
     """An expression and all that is in it, from left to right."""
     return [e, *(x for part in e for x in _within(part))] if isinstance(e, (tuple, list)) else []
@@ -534,10 +566,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     ref_params = []
     out_caps = set()
     mut_caps = set()
-    at_entry, at_return = set(), set()     # the arrays of which a bound may be said there
+    at_entry, at_return = {}, {}           # the arrays of which something may be said there: the bytes of an element, and of all
     cap_byte_lens = {}
     cap_elem_bytes = {}
-    out_bounds = []
+    places = []
     reg_bounds = []
 
     for p in cd.params:
@@ -572,9 +604,9 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 cap_byte_lens[p.name] = n * eb
                 cap_elem_bytes[p.name] = eb
                 if b.mode != "out":
-                    at_entry.add(p.name)
+                    at_entry[p.name] = eb, n * eb
                 if b.mode != "ref":
-                    at_return.add(p.name)
+                    at_return[p.name] = eb, n * eb
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
@@ -609,44 +641,15 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     if cd.ret is not None and isinstance(cd.ret.base, PrimType) and cd.ret.base.name == "bool":
         bool_names.add("result")
 
-    def _extract_acc_buf_bound(e, caps, kw):
-        if not (isinstance(e, BinExpr) and e.op in ("<", "<=")):
+    def _extract_acc_buf_bound(e):
+        """`a[3] < N`: the array, the first byte, how many, and the first number too great."""
+        if not (isinstance(e, BinExpr) and e.op in ("<", "<=")) or (at := place_in(e.lhs, at_entry, consts)) is None:
             return None
-        lhs = e.lhs
-        nm = None
-        off_v = None
-        sz_v = None
-        if (
-            isinstance(lhs, CallExpr)
-            and isinstance(lhs.callee, FieldExpr)
-            and isinstance(lhs.callee.base, IdentExpr)
-            and lhs.callee.base.name in caps
-            and cap_elem_bytes.get(lhs.callee.base.name, 1) == 1
-            and lhs.callee.field in ("u16", "u32", "u64")
-            and len(lhs.args) == 1
-        ):
-            nm = lhs.callee.base.name
-            off_v = eval_const_int(lhs.args[0], consts)
-            sz_v = {"u16": 2, "u32": 4, "u64": 8}[lhs.callee.field]
-        elif isinstance(lhs, IndexExpr) and isinstance(lhs.base, IdentExpr) and lhs.base.name in caps:
-            nm = lhs.base.name
-            idx_v = eval_const_int(lhs.idx, consts)
-            eb_v = cap_elem_bytes.get(nm, 1)
-            if idx_v is not None:
-                off_v = idx_v * eb_v
-                sz_v = eb_v
-        if nm is None:
-            return None
-        bd_v = eval_const_int(e.rhs, consts)
-        if bd_v is None or off_v is None or sz_v not in (1, 2, 4, 8):
-            raise AccErr(f"`{kw}` buffer bound on `{nm}` requires constant offset and bound")
-        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
-        if eff_bd <= 0:
-            raise AccErr(f"`{kw}` buffer bound on `{nm}` must have a positive exclusive upper bound")
-        total_b = cap_byte_lens.get(nm, 0)
-        if off_v < 0 or off_v + sz_v > total_b:
-            raise AccErr(f"`{kw}` buffer bound `{nm}` at byte +{off_v} ({sz_v} B) exceeds buffer size {total_b} B")
-        return (nm, off_v, sz_v, eff_bd)
+        if (n := eval_const_int(e.rhs, consts)) is None:
+            raise AccErr(f"`requires` buffer bound on `{at[0]}` requires constant offset and bound")
+        if (n := n + (e.op == "<=")) <= 0:
+            raise AccErr(f"`requires` buffer bound on `{at[0]}` must have a positive exclusive upper bound")
+        return (*at, n)
 
     for cl in cd.contracts:
         if cl.kind == "requires":
@@ -666,7 +669,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                rb = _extract_acc_buf_bound(e, at_entry, "requires")
+                rb = _extract_acc_buf_bound(e)
                 if rb is not None:
                     if rb not in reg_bounds:
                         reg_bounds.append(rb)
@@ -674,17 +677,9 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 asks.append(plain.fact(e, env))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
-                ob = _extract_acc_buf_bound(e, at_return, "ensures")
-                if ob is not None:
-                    if ob not in out_bounds:
-                        out_bounds.append(ob)
-                    continue
                 part = promised_part(e)
                 if isinstance(e, BinExpr) and e.op == "==" and (part or isinstance(e.lhs, IdentExpr)):
                     ln = part[0] if part else e.lhs.name
-                    if ln == "result" and cd.ret is not None and returns is None:
-                        returns = terms.lower(e.rhs, env)
-                        continue
                     if ln in out_caps or ln in mut_caps:
                         t = env[ln][0]
                         want = (*t[:2], part[2] - part[1]) if part else t
@@ -693,10 +688,14 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         bounds = (("num", k * part[1]), ("num", k * part[2])) if part else None      # (from which byte to before which)
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
+                e = named(e, at_return, consts, places)
+                left = {x: (8 * n, None) for x, _, _, n in places}
+                if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr) and e.lhs.name == "result" and cd.ret is not None and returns is None and not left.keys() & names_in(e.rhs):
+                    returns = terms.lower(e.rhs, env)
+                    continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
                 rt = value_type(cd.ret, consts) if cd.ret else None
-                pf_tup = plain.fact(pf_ast, {**env, "result": (rt, None)})
-                post_facts.append(pf_tup)
+                post_facts.append(terms.fact(pf_ast, {**env, "result": (rt, None), **left}))
         elif cl.kind == "reveal":
             for e in cl.items:
                 t = plain.lower(e, env)
@@ -754,7 +753,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     return dict(
         args=args, ref_modes=dict(ref_params), elem_bytes=cap_elem_bytes, asks=asks, leaves=leaves,
         returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
-        out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
+        places=places, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
         calling=calling, result_def=result_def,

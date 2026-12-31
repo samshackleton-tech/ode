@@ -689,9 +689,7 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
       rcases List.mem_cons.mp hy with rfl | hy
       · exact words_so n4 (fun k hk => by rw [hden k hk, getD_of_lt _ _ (by simp; omega), List.getElem_map, List.getElem_range]) t.o hk
       · exact Says.so_mono (hsays y hy).1 ag wf.words.table wf.words.atoms ext ((hsays y hy).2.2 k hk)
-    · change _ ∈ c.boundsAt t.o at hb
-      obtain ⟨k, rfl, lt⟩ := post.boundsAt houts hb
-      rw [add]; exact lt
+    · cases hb
   · exact W1.write ⟨bounded_const .., bounded_const .., fun y hy => by
       rcases List.mem_cons.mp hy with rfl | hy
       · exact lt
@@ -1306,16 +1304,35 @@ theorem symCallWrites_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
 
 /-- A call, by one of the rules (`symCall'`): see `symCall_sound`. -/
 theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCall' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c quiet d entry s' := by
+    {given : List (String × SVal)} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : symCall' ctx s c quiet items = .ok ((given, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
+    d ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - d) d = true ∧
+    c.pre q entry ∧
+    (∀ a, (c.perm entry).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm entry).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.leaves ctx.defs entry s2 (st.reg RSP) → ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c quiet entry ρ s ρ' s' ∧
+      GivenAt ctx s0 c entry ρ' s'.nvars given := by
   unfold symCall' at h
-  split at h
-  · next plain =>
-    simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
-    have none_ : c.inouts = [] := List.sublist_nil.mp (plain.1 ▸ inoutsIn_sublist c.args c.argRegs)
-    exact symCallPlain_sound E h H wf none_ plain.1 hq W X
-  · exact symCallWrites_sound E h H wf hq W X
+  obtain ⟨⟨given1, s1⟩, _, hg, h⟩ := V.bind_ok h
+  obtain ⟨t, _, hc, h⟩ := V.bind_ok h
+  have := V.pure_ok h
+  injection this with e _
+  injection e with e1 e2
+  subst e1 e2
+  obtain ⟨ρ1, C, hs, G⟩ := givenAtCall_sound E hg H wf W X
+  have T : CallTaken ctx q s0 ρ1 s1 st c quiet d entry s' := by
+    unfold symCallRule at hc
+    split at hc
+    · next plain =>
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
+      have none_ : c.inouts = [] := List.sublist_nil.mp (plain.1 ▸ inoutsIn_sublist c.args c.argRegs)
+      exact symCallPlain_sound E hc C.holds C.wf none_ plain.1 hq W X
+    · exact symCallWrites_sound E hc C.holds C.wf hq W X
+  obtain ⟨g1, g2, g3, g4, g5, g6⟩ := T
+  refine ⟨g1, g2, g3, g4, g5, fun s2 post => ?_⟩
+  obtain ⟨ρ', C', marks⟩ := g6 s2 post
+  exact ⟨ρ', C.then C', fun m m' hm hq Mm => marks m m' hm hq (MemMarksOk.carry hs wf C.agree Mm), G.carry C'.mono C'.agree⟩
 
 /-- **A call, by contract.** If the verifier has gone through a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's
@@ -1323,8 +1340,8 @@ caller has seen to; what the called function may touch, this function may touch;
 contract lets it return in, what the verifier holds after the call is so, at the next instruction. (The
 rows the proof file gives before the rule, `symKnow`, are shown, and only add to the facts.) -/
 theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {name : String} {c : Contract}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCall ctx s name c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {given : List (String × SVal)} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : symCall ctx s name c items = .ok ((given, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) :
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
@@ -1332,13 +1349,14 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
     (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.rip = p.base + i.next ∧
-      ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (callWritesClean ctx s c) (afterCall p q i st) ρ s ρ' s' := by
+      ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (callWritesClean ctx s c) (afterCall p q i st) ρ s ρ' s' ∧
+        GivenAt ctx s0 c (afterCall p q i st) ρ' s'.nvars given := by
   unfold symCall at h
   obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-  obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
+  obtain ⟨⟨given1, s1⟩, r3, e3, h⟩ := V.bind_ok h
   obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
   simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  rcases h with ⟨rfl, _⟩
+  rcases h with ⟨⟨rfl, rfl⟩, _⟩
   obtain ⟨hex, hdec⟩ := callPreOk_sound E F H wf e2 e4
   obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf hq (.call F H.small) hex
   exact ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 post => ⟨post.1.trans (afterCall_back F.link hret h8), hpost s2 (Contract.leaves_of_post post (by rw [afterCall_rsp F.link]; omega))⟩⟩

@@ -1332,7 +1332,6 @@ fn step_call(
         && c.atleast.is_empty()
         && c.scale.is_none()
         && !has_inouts
-        && c.post_facts.is_empty()
         && distinct_args
         && bounds_on_nums
         && res_disj)

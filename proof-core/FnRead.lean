@@ -333,29 +333,63 @@ where
     let sure := SExpr.bin "==" (.num 0) (.num 0)
     if x == sure then y else if y == sure then x else .bin "&&" x y
 
+/-- `a.u64(8)`, `a[3]`: the array, the number there, of how many bytes that is a multiple, and how many bytes are read. -/
+def placeIn (arrays : List Param) : OExpr → Option (Param × OExpr × Nat × Nat)
+  | .call f [.ident a, i] => (arrays.find? (·.name == a)).bind fun p =>
+    if viewWidth f != 0 && p.ty.value matches .arr (.int 8) _ then some (p, i, 1, viewWidth f) else none
+  | .index (.ident a) i => match arrays.find? (·.name == a) with
+    | some p => match p.ty with
+      | .array (.prim t) _ => let k := (bitsOf t).getD 0 / 8; some (p, i, k, k)
+      | _ => none
+    | none => none
+  | _ => none
+
+abbrev Places := List (String × String × Nat × Nat)
+
+mutual
+/-- A promise with a name for each element, at a number, of an array that is written: `d[3]` is the number that is left there. What `old(...)` has in it is
+of the entry, and stays; and where a name is bound, it is that array no more. -/
+def named (arrays : List Param) (e : OExpr) : StateT Places (Except String) OExpr := do
+  if let some (p, i, unit, size) := placeIn arrays e then
+    if let some i := constOf i then
+      if i * unit + size > p.size then throw s!"contract: no such place in `{p.name}`"
+      let x := s!"{p.name}.{i * unit}.{size}"
+      modify fun l => if l.any (·.1 == x) then l else l ++ [(x, p.name, i * unit, size)]
+      return .ident x
+  match e with
+  | .num _ | .bool _ | .ident _ | .const _ _ | .call "old" _ => return e
+  | .un op a => return .un op (← named arrays a)
+  | .bin op a b => return .bin op (← named arrays a) (← named arrays b)
+  | .field a f => return .field (← named arrays a) f
+  | .index a b => return .index (← named arrays a) (← named arrays b)
+  | .slice a b c => return .slice (← named arrays a) (← named arrays b) (← named arrays c)
+  | .call f es => return .call f (← namedAll arrays es)
+  | .list es => return .list (← namedAll arrays es)
+  | .withx a es => return .withx (← named arrays a) (← namedAll arrays es)
+  | .comp a x b c => return .comp (← named (arrays.filter (·.name != x)) a) x (← named arrays b) (← named arrays c)
+  | .ifx a b c => return .ifx (← named arrays a) (← named arrays b) (← named arrays c)
+  | .letx x t a b => return .letx x t (← named arrays a) (← named (arrays.filter (·.name != x)) b)
+
+def namedAll (arrays : List Param) : List OExpr → StateT Places (Except String) (List OExpr)
+  | [] => return []
+  | e :: es => return (← named arrays e) :: (← namedAll arrays es)
+end
+
 /-- `a.u64(8) < N`, `a[3] <= N`: the place in `a` as (its first byte, how many bytes), and the first number too great. -/
 def fieldBound (arrays : List Param) (e : OExpr) : Except String (Option (String × Nat × Nat × Nat)) := do
   let .bin op place n := e | return none
   if op != "<" && op != "<=" then return none
-  let found : Option (Param × OExpr × Nat × Nat) := match place with
-    | .call f [.ident a, i] => (arrays.find? (·.name == a)).bind fun p =>
-      if viewWidth f != 0 && p.ty.value matches .arr (.int 8) _ then some (p, i, 1, viewWidth f) else none
-    | .index (.ident a) i => match arrays.find? (·.name == a) with
-      | some p => match p.ty with
-        | .array (.prim t) _ => let k := (bitsOf t).getD 0 / 8; some (p, i, k, k)
-        | _ => none
-      | none => none
-    | _ => none
-  let some (p, i, unit, size) := found | return none
+  let some (p, i, unit, size) := placeIn arrays place | return none
   let (some i, some n) := (constOf i, constOf n) | throw s!"contract: a bound in `{p.name}` that is no number"
   let n := if op == "<=" then n + 1 else n
   if n == 0 || i * unit + size > p.size then throw s!"contract: no such bound in `{p.name}`"
   return some (p.name, i * unit, size, n)
 
+def ENTRY : String := "contract: in a promise, an array that is written is named by its elements at numbers (`d[3]`), and what it held is `old(d)`; of an `out` array that is not known"
+
 /-! ## The contract -/
 
-/-- In a promise, `old(a)` is what `a` held; `a` alone would be what it holds then, which is not read. And nothing is
-said of what an `out` array held. -/
+/-- In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). And nothing is said of what an `out` array held. -/
 def entryOnly (c : OContract) (promised : Bool) (e : OExpr) : Bool :=
   let all := nodes e
   let uses (a : String) (es : List OExpr) := (es.filter fun | .ident x => x == a | _ => false).length
@@ -404,7 +438,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   let scope : Scope := c.params.flatMap fun p =>
     (match p.ty with | .slice _ => [(p.name ++ ".len", Ty.nat)] | _ => []) ++ [(p.name, p.ty.value)]
   let of (promised : Bool) (e : OExpr) (read : OExpr → Except String SExpr) : Except String SExpr := do
-    if !entryOnly c promised e then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
+    if !entryOnly c promised e then throw ENTRY
     read e
   let number (sc : Scope) (promised : Bool) (e : OExpr) := of promised e (lower ds sc none)
   let args := c.params.flatMap Param.args
@@ -478,7 +512,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     match ← promise written e with
     | some (a, part, v) =>
       let some p := c.params.find? (·.name == a) | throw "contract: a promise about what is no parameter"
-      if !entryOnly c true v then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
+      if !entryOnly c true v then throw ENTRY
       let .array t n := p.ty | throw "contract: a promise about what is no array"
       let each := p.size / max n 1
       let n := match part with | some (l, h) => h - l | none => n
@@ -487,19 +521,18 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       let (l, h) := part.getD (0, p.size / max each 1)
       k := { k with ensures := k.ensures ++ [⟨a, .num (each * l), .num (each * h), x⟩] }
     | none =>
-      match ← fieldBound (arrays.filter (·.mode != "")) e with
-      | some b => k := { k with outBounds := k.outBounds ++ [b] }
+      let (e, places) ← (named written e).run k.places
+      let isPlace := fun x => places.any (·.1 == x)
+      let given := match e with
+        | .bin "==" (.ident "result") v => if c.ret.isSome && k.returns.isNone && !(nodes v).any (fun | .ident x => isPlace x | _ => false) then some v else none
+        | _ => none
+      match given with
+      | some v =>
+        k := { k with returns := some (← number scope true v) }
+        value ← lower ds scope none v
       | none =>
-        let given := match e with | .bin "==" (.ident "result") v => (if c.ret.isSome && k.returns.isNone then some v else none) | _ => none
-        match given with
-        | some v =>
-          k := { k with returns := some (← number scope true v) }
-          value ← lower ds scope none v
-        | none =>
-          let fact ← factOf (number withResult true) bools false e
-          let isNumber := fun x => (c.ret.isSome && x == "result") || k.args.any fun | (n, .number) => n == x | _ => false
-          if !fact.isAssertOk isNumber then throw "contract: a promise that gives no whole value (`x == ...`) can speak of `result`, of numbers and of lengths, and of nothing in an array"
-          k := { k with postFacts := k.postFacts ++ [fact] }
+        let fact ← factOf (number (places.map (fun (x, _, _, n) => (x, Ty.int (8 * n))) ++ withResult) true) bools false e
+        k := { k with places := places, postFacts := k.postFacts ++ [fact] }
   if let some r := c.ret then
     if k.returns.isNone then
       if !says.any (fun e => (nodes e).any fun | .ident "result" => true | _ => false) then throw "contract: nothing is said of the result"

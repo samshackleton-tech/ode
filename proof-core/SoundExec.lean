@@ -3649,7 +3649,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
   simp only [hclT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   unfold callClausesOk at hclT
   simp only [Bool.and_eq_true] at hclT
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hregBds0, hpreLines0⟩, hatLeast0⟩, _hpostFacts0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
+  obtain ⟨⟨⟨⟨⟨⟨⟨hregBds0, hpreLines0⟩, hatLeast0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
   have hregBds : c.regBounds = [] := List.isEmpty_iff.mp hregBds0
   have hpreLines : c.preLines = [] := List.isEmpty_iff.mp hpreLines0
   have hatLeast : c.atLeast = [] := List.isEmpty_iff.mp hatLeast0

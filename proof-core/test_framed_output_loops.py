@@ -617,6 +617,11 @@ extern "C" fn leak(mut s: [8]vartime u8, k: vartime u64 in 0..256) -> vartime u6
 FRAME = r"(\.rsp |_sp \.(?!x30)x\d+ )(0x\w+)"
 
 
+def below(run, off, size, n):
+    """The lines of a statement that promise: this number in what is written is below `n`."""
+    return [f"left {run}.{off}.{size} {run} {off} {size}", f"postfact (bin < (name {run}.{off}.{size}) (num {n}))"]
+
+
 def _program(args, ensures, body):
     result = " -> u64" if "result" in ensures else ""
     nds = "\n    needs(x86_64: avx)" if "u32x4" in body else ""
@@ -771,29 +776,29 @@ class TestArraysStayKnown(unittest.TestCase):
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 lines, proof = _statement_and_proof(PAIR, "both", arch)
-                k = lines.index("outbelow o 0 8 16")
-                for changed in ([], ["outbelow o 0 8 17"], ["outbelow o 8 8 16"], ["outbelow o 0 4 16"]):
-                    self.says([*lines[:k], *changed, *lines[k + 1:]], proof, "proof ended early|need ")
+                k = lines.index(below("o", 0, 8, 16)[1])
+                for changed in ([], below("o", 0, 8, 17)[1:], below("o", 8, 8, 16), below("o", 0, 4, 16)):
+                    self.says([*lines[:k], *changed, *lines[k + 1:]], proof, "proof ended early|need |refused")
 
                 # A bound on one byte is none on eight, nor on a larger byte beside it.
                 step = "out r: [8]u8", "r == [i for i in 0..8]", "step8(r)"
                 lines, proof = _statement_and_proof(_program(*step), "both", arch)
                 k = lines.index("arg o out 8") + 1
-                lines = [*lines[:k], "outbelow o 0 1 1", *lines[k:]]
+                lines = [*lines[:k], *below("o", 0, 1, 1), *lines[k:]]
                 k = lines.index("arg a0 out 8") + 1
-                self.says([*lines[:k], "outbelow a0 0 1 1", *lines[k:]], proof, "shown")
-                self.says([*lines[:k], "outbelow a0 0 8 1", *lines[k:]], proof, "proof ended early|need ")
-                self.says([*lines[:k], "outbelow a0 1 1 1", *lines[k:]], proof, "proof ended early|need ")
-                # Where the list itself says what every byte is, a bound that follows from it is shown without `outbelow`.
+                self.says([*lines[:k], *below("a0", 0, 1, 1), *lines[k:]], proof, "shown")
+                self.says([*lines[:k], *below("a0", 0, 8, 1), *lines[k:]], proof, "proof ended early|need ")
+                self.says([*lines[:k], *below("a0", 1, 1, 1), *lines[k:]], proof, "proof ended early|need ")
+                # Where the list itself says what every byte is, a bound that follows from it is shown without a promise of it.
                 eights = "out r: [8]u8", "r == eights()", "eight(r)"
                 lines, proof = _statement_and_proof(_program(*eights), "both", arch)
                 k = lines.index("arg a0 out 8") + 1
-                self.says([*lines[:k], "outbelow a0 1 1 9", *lines[k:]], proof, "shown")
+                self.says([*lines[:k], *below("a0", 1, 1, 9), *lines[k:]], proof, "shown")
 
                 # The bytes are known as words, and of these no bound is.
                 lines, proof = _statement_and_proof(_program(*GOOD["the arms make the same words"]), "both", arch)
                 k = lines.index("arg a0 out 16") + 1
-                self.says([*lines[:k], "outbelow a0 0 4 9", *lines[k:]], proof, "proof ended early|need ")
+                self.says([*lines[:k], *below("a0", 0, 4, 9), *lines[k:]], proof, "proof ended early|need ")
 
     def test_a_kept_byte_stays_out_of_the_trace(self):
         for arch in ARCHES:

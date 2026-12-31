@@ -12,13 +12,13 @@ from ode2_parse import (
     PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt, BreakStmt,
     ContinueStmt, ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr,
     IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, rebuilt,
-    renamed,
+    names_in, renamed,
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
     INT_BITS, INT_BYTES, VIEWS, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
-from ode2_acc import Terms, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
+from ode2_acc import AccErr, Terms, named, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
 
 
 class Ode2LowerErr(Exception):
@@ -972,7 +972,7 @@ class DirectLowerer:
         }
         ret_var = "result"
         ret_eq_line = None
-        has_ret_postfact = has_fact = False      # (what is said of the result other than an equation; anything of that kind, of the result or not)
+        has_ret_postfact = False                 # (what is said of the result other than an equation)
         ret_below_from_ensures = None
         bool_param_names = {
             p.name for p in fn.params
@@ -1075,7 +1075,7 @@ class DirectLowerer:
                     return n_el * eb, eb
             return None, None
 
-        def _try_lower_buf_bound(e, caps, kw):
+        def _try_lower_buf_bound(e, caps):
             if not (isinstance(e, BinExpr) and e.op in ("<", "<=")):
                 return None
             nm = off_v = sz_v = None
@@ -1109,67 +1109,22 @@ class DirectLowerer:
                 return None
             bd_v = eval_const_int(e.rhs, self.tm.consts, self.src)
             if bd_v is None:
-                if kw == 'ensures':
-                    raise Ode2LowerErr(
-                        f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
-                        f"the upper bound for `{format_expr(lhs)}` must be a compile-time integer. "
-                        f"A constant cap does not establish this relation to `{format_expr(e.rhs)}`."
-                    )
                 return None
             eff_bd = bd_v + 1 if e.op == "<=" else bd_v
             if eff_bd <= 0:
                 raise Ode2LowerErr(
-                    f"{self.src}: line {e.line}: `{kw} {format_expr(e)}` in `fn {fn.name}` must have a positive exclusive upper bound"
+                    f"{self.src}: line {e.line}: `requires {format_expr(e)}` in `fn {fn.name}` must have a positive exclusive upper bound"
                 )
             total_b, _ = _cap_total_and_elem(nm)
             if off_v is None or off_v < 0 or (total_b is not None and off_v + sz_v > total_b):
                 raise Ode2LowerErr(
-                    f"{self.src}: line {e.line}: `{kw} {format_expr(e)}` in `fn {fn.name}` accesses byte +{off_v} ({sz_v} B) "
+                    f"{self.src}: line {e.line}: `requires {format_expr(e)}` in `fn {fn.name}` accesses byte +{off_v} ({sz_v} B) "
                     f"outside `{nm}` ({total_b} B)"
                 )
-            return _fmt_buf_bound(kw, nm, off_v, sz_v, eff_bd)
+            return _fmt_buf_bound('requires', nm, off_v, sz_v, eff_bd)
 
-        def _is_scalar_postfact_term(ex, bound):
-            if isinstance(ex, (IntLit, BoolLit)):
-                return True
-            if isinstance(ex, IdentExpr):
-                if ex.name in bound or ex.name in self.tm.consts:
-                    return True
-                if fn.ret is not None and ex.name in (ret_var, "result"):
-                    return True
-                if ex.name in env_types:
-                    return not isinstance(env_types[ex.name].base, RefType)
-                return False
-            if isinstance(ex, FieldExpr):
-                if ex.field == "len" and isinstance(ex.base, IdentExpr) and ex.base.name in env_types:
-                    bt = env_types[ex.base.name].base
-                    if isinstance(bt, RefType) and isinstance(bt.inner.base, (SliceType, ArrayType)):
-                        return True
-                return False
-            if isinstance(ex, UnaryExpr):
-                return ex.op in ("-", "!", "~") and _is_scalar_postfact_term(ex.expr, bound)
-            if isinstance(ex, BinExpr):
-                return _is_scalar_postfact_term(ex.lhs, bound) and _is_scalar_postfact_term(ex.rhs, bound)
-            if isinstance(ex, CallExpr):
-                return all(_is_scalar_postfact_term(a, bound) for a in ex.args)
-            if isinstance(ex, IfExpr):
-                if not _is_scalar_postfact_term(ex.cond, bound):
-                    return False
-                if not (isinstance(ex.then_blk, Block) and not ex.then_blk.stmts and ex.then_blk.tail_expr is not None):
-                    return False
-                if not _is_scalar_postfact_term(ex.then_blk.tail_expr, bound):
-                    return False
-                if ex.else_blk is None:
-                    return True
-                if isinstance(ex.else_blk, IfExpr):
-                    return _is_scalar_postfact_term(ex.else_blk, bound)
-                return (
-                    isinstance(ex.else_blk, Block)
-                    and not ex.else_blk.stmts
-                    and ex.else_blk.tail_expr is not None
-                    and _is_scalar_postfact_term(ex.else_blk.tail_expr, bound)
-                )
-            return False
+        def speaks_of_arrays(e):
+            return any(isinstance(env_types[x].base, RefType) for x in names_in(e) & env_types.keys())
 
         def _extract_cond_eq(ex, target_var):
             """Rewrite `if C { target == A } else { target == B }` into `if C { A } else { B }`."""
@@ -1201,7 +1156,7 @@ class DirectLowerer:
         for cl in fn.contracts:
             if cl.kind == "requires":
                 for e in split_conj_clauses(cl.items):
-                    cl_b = _try_lower_buf_bound(e, ro_fixed_caps | mut_caps, "requires")
+                    cl_b = _try_lower_buf_bound(e, ro_fixed_caps | mut_caps)
                     if cl_b is not None:
                         if cl_b not in acc_clauses:
                             acc_clauses.append(cl_b)
@@ -1224,7 +1179,7 @@ class DirectLowerer:
                 acc_clauses.append(f"needs({', '.join(cl.items)})")
             elif cl.kind == "ensures":
                 for e in split_conj_clauses(cl.items):
-                    if fn.ret is not None and ret_eq_line is None and isinstance(e, IfExpr) and not _is_scalar_postfact_term(e, set()):
+                    if fn.ret is not None and ret_eq_line is None and isinstance(e, IfExpr) and speaks_of_arrays(e):
                         cond_rhs = _extract_cond_eq(e, ret_var)
                         if cond_rhs is not None:
                             e = BinExpr(op="==", lhs=IdentExpr(name=ret_var, line=e.line), rhs=cond_rhs, line=e.line)
@@ -1321,11 +1276,6 @@ class DirectLowerer:
                         if lnm in out_caps or lnm in mut_caps:
                             acc_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
                             continue
-                    cl_b = _try_lower_buf_bound(e, out_caps | mut_caps, "ensures")
-                    if cl_b is not None:
-                        if cl_b not in acc_clauses:
-                            acc_clauses.append(cl_b)
-                        continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr):
                         snm = e.lhs.base.name
                         if snm in out_caps or snm in mut_caps:
@@ -1339,21 +1289,17 @@ class DirectLowerer:
                             grp[e.lhs.field] = e.rhs
                             sf_lines[(snm, e.lhs.field)] = e.line
                             continue
-                    if _is_scalar_postfact_term(e, set()):
-                        e_rw = self._rw_spec_expr(e, env_types, fold_consts=True)
-                        pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, err_cls=Ode2LowerErr, src=self.src)
-                        for part in split_conj_clauses([pf_e]):
-                            acc_clauses.append(f"ensures {format_expr(part)}")
-                            has_fact = True
-                            if fn.ret is not None and ("result" in self._free_vars(part, set())):
-                                has_ret_postfact = True
-                        continue
-                    raise Ode2LowerErr(
-                        f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
-                        f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`), "
-                        f"constant output field upper bounds (`out.field < B` / `out.u64(off) < B`), "
-                        f"or scalar relational/conditional postconditions over scalar parameters, `.len`, and `{ret_var}`."
-                    )
+                    e_rw = self._rw_spec_expr(e, env_types, fold_consts=True)
+                    try:
+                        named(e_rw, {nm: _cap_total_and_elem(nm)[::-1] for nm in out_caps | mut_caps}, self.tm.consts, [])
+                        pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, src=self.src)
+                    except AccErr as x:
+                        raise Ode2LowerErr(f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: {x}") from None
+                    for part in split_conj_clauses([pf_e]):
+                        if (says := f"ensures {format_expr(part)}") not in acc_clauses:
+                            acc_clauses.append(says)
+                        if fn.ret is not None and "result" in names_in(part):
+                            has_ret_postfact = True
 
         # The range of a field, in the type of a record, is asked for where the function is given one (`requires`), and promised where it
         # leaves one (`ensures`): of a `mut` record both.
@@ -1386,7 +1332,7 @@ class DirectLowerer:
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact and ret_below_from_ensures is not None:
             acc_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")
-            has_ret_postfact = has_fact = True
+            has_ret_postfact = True
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact:
             raise Ode2LowerErr(
@@ -1518,7 +1464,6 @@ class DirectLowerer:
             "acc_ret": acc_ret,
             "ret_interval": ret_interval,
             "acc_clauses": acc_clauses,
-            "ensures_fact": has_fact,
             "explicit_stack": explicit_stack,
             "stack_budget": stack_budget,
             "base_needs": base_needs,

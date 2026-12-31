@@ -80,23 +80,6 @@ instructions that it finds there.
 -/
 open Ode Ode.Arithmetic
 
-partial def shown : SExpr → String
-  | .num n => s!"(num {n})"
-  | .name x => s!"(name {x})"
-  | .bin op a b => s!"(bin {op} {shown a} {shown b})"
-  | .ifx c a b => s!"(ifx {shown c} {shown a} {shown b})"
-  | .index a i => s!"(index {shown a} {shown i})"
-  | .slice a lo hi => s!"(slice {shown a} {shown lo} {shown hi})"
-  | .each e x a b => s!"(each {shown e} {x} {shown a} {shown b})"
-  | .letx x e rest => s!"(let {x} {shown e} {shown rest})"
-  | .call f args => s!"(call {f}{items args})"
-  | .list args => s!"(list{items args})"
-  | .withx a puts => s!"(with {shown a}{items puts})"
-  | e => s!"(other {repr e})"
-where items : SExpr → String
-  | .cons a rest => " " ++ shown a ++ items rest
-  | _ => ""
-
 /-- The contract of a function, in the lines that say the same in a statement. -/
 def linesOf (c : Contract) : List String :=
   let line (ws : List String) := " ".intercalate ws
@@ -113,7 +96,7 @@ def linesOf (c : Contract) : List String :=
   c.resultHidden.toList.map (fun xs => line ("resultdep" :: xs)) ++ c.result.toList.map (fun x => line ["result", x]) ++
   c.returns.toList.map (fun e => line ["returns", shown e]) ++
   c.retRange.hi.toList.map (fun k => line ["retbelow", n k]) ++ (if c.retRange.lo == 0 then [] else [line ["retfrom", n c.retRange.lo]]) ++
-  c.outBounds.map (fun (x, a, b, k) => line ["outbelow", x, n a, n b, n k]) ++
+  c.places.map (fun (x, run, a, b) => line ["left", x, run, n a, n b]) ++
   c.regBounds.map (fun (x, a, b, k) => line ["rbelow", x, n a, n b, n k]) ++
   c.postFacts.map (fun e => line ["postfact", shown e]) ++
   c.ensures.map (fun e => line ["ensures", e.run, shown e.lo, shown e.hi, shown e.value]) ++

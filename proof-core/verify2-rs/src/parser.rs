@@ -103,7 +103,8 @@ pub struct FnDecl {
     pub linpre: Vec<(Int, Vec<(String, Int)>)>,
     pub returns: Option<SExpr>,
     pub ret_range: ResultRange,
-    pub out_bounds: Vec<(String, usize, usize, Int)>,
+    /// (a name, run, off, size): in `post_facts` the name is the number that these bytes of the run make, at return.
+    pub places: Vec<(String, String, usize, usize)>,
     pub post_facts: Vec<SExpr>,
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
@@ -397,7 +398,7 @@ enum StmtRecord {
     Below(String, Int),
     RetBelow(u64),
     RetFrom(u64),
-    OutBelow(String, usize, usize, Int),
+    Left(String, String, usize, usize),
     RBelow(String, usize, usize, Int),
     AtLeast(String, Int),
     Align(String, Int),
@@ -536,8 +537,9 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             }
             Ok((nm, off, sz, limit))
         });
-    let outbelow_rec = kw("outbelow").ignore_then(field_bound.clone())
-        .map(|(nm, off, sz, b)| StmtRecord::OutBelow(nm, off, sz, b));
+    let left_rec = kw("left").ignore_then(s1.clone()).ignore_then(w.clone()).then_ignore(s1.clone()).then(w.clone())
+        .then_ignore(s1.clone()).then(usp.clone()).then_ignore(s1.clone()).then(usp.clone())
+        .map(|(((x, run), off), sz)| StmtRecord::Left(x, run, off, sz));
     let rbelow_rec = kw("rbelow").ignore_then(field_bound)
         .map(|(nm, off, sz, b)| StmtRecord::RBelow(nm, off, sz, b));
     let atleast_rec = kw("atleast")
@@ -639,7 +641,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         needs_rec.boxed(),
         below_rec.boxed(),
         result_bound.boxed(),
-        outbelow_rec.boxed(),
+        left_rec.boxed(),
         rbelow_rec.boxed(),
         atleast_rec.boxed(),
         align_rec.boxed(),
@@ -741,7 +743,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                         }
                         cur.ret_range.lo = lo;
                     }
-                    StmtRecord::OutBelow(nm, off, sz, bnd) => cur.out_bounds.push((nm, off, sz, bnd)),
+                    StmtRecord::Left(x, run, off, sz) => cur.places.push((x, run, off, sz)),
                     StmtRecord::RBelow(nm, off, sz, bnd) => cur.reg_bounds.push((nm, off, sz, bnd)),
                     StmtRecord::AtLeast(a, b) => cur.atleast.push((a, b)),
                     StmtRecord::Align(a, b) => cur.aligns.push((a, b)),
@@ -790,42 +792,29 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     Ok(Statement { assumed, fns, defs })
 }
 
-/// What a function promises of numbers alone speaks of its number arguments and its result.
+/// What a function promises beside equations speaks of what it is given, at entry, and of its result.
 pub fn check_post_facts(f: &FnDecl) -> Result<(), String> {
-        if !f.post_facts.is_empty() {
-            let has_res = f.returns.is_some() || f.result.is_some();
-            let num_names: Vec<&str> = f
-                .args
-                .iter()
-                .filter_map(|a| matches!(a.kind, ArgKind::Number).then_some(a.name.as_str()))
-                .collect();
-            if has_res && num_names.contains(&"result") {
-                return Err(format!(
-                    "parameter `result` collides with return name in `postfact` of `{}`",
-                    f.name
-                ));
-            }
-            if let Some(ref rn) = f.result {
-                if f.args.iter().any(|a| a.name == *rn) {
-                    return Err(format!(
-                        "parameter `{rn}` collides with return name in `postfact` of `{}`",
-                        f.name
-                    ));
-                }
-            }
-            let allowed = |x: &str| {
-                num_names.contains(&x)
-                    || (has_res && (x == "result" || f.result.as_deref() == Some(x)))
-            };
-            for pf in &f.post_facts {
-                if !crate::state::sexpr_is_assert_ok(pf, &allowed) {
-                    return Err(format!(
-                        "invalid scalar `postfact` in `{}` (only scalar parameters, `.len`, and `result` allowed)",
-                        f.name
-                    ));
-                }
-            }
+    for (x, run, off, sz) in &f.places {
+        let inside = |a: &FnArg| a.name == *run && matches!(a.kind, ArgKind::Out(n) | ArgKind::Inout(n) if off.checked_add(*sz).is_some_and(|end| end <= n));
+        if !f.args.iter().any(inside) || !matches!(sz, 1 | 2 | 4 | 8) || f.args.iter().any(|a| a.name == *x) {
+            return Err(format!("no such place in what `{}` writes: `{x}`", f.name));
         }
+    }
+    if f.post_facts.is_empty() {
+        return Ok(());
+    }
+    let mut results = Vec::new();
+    if f.returns.is_some() || f.result.is_some() {
+        results.push("result");
+        results.extend(f.result.as_deref());
+    }
+    if let Some(name) = results.iter().find(|r| f.args.iter().any(|a| a.name == **r)) {
+        return Err(format!("parameter `{name}` collides with return name in `postfact` of `{}`", f.name));
+    }
+    let known = |x: &str| results.contains(&x) || f.places.iter().any(|p| p.0 == x) || f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Out(_)));
+    if !f.post_facts.iter().all(|e| crate::state::sexpr_is_assert_ok(e, &known)) {
+        return Err(format!("a `postfact` of `{}` that is no comparison of what it is given, of its result and of places in what it writes", f.name));
+    }
     Ok(())
 }
 

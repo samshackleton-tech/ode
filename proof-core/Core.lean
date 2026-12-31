@@ -186,12 +186,9 @@ def mapV {α β : Type} (f : α → V β) : List α → V (List β)
 /-- `-g - 1 ≥ 0`: that `g ≥ 0` does not hold. -/
 def negation (g : Row) : Row := Lin.sub (Lin.const (-1)) g
 
-/-- Seen at once: a number not below zero, or a fact plus such a number. -/
+/-- Seen at once: a number not below zero, or a fact plus such a number. (On a path that cannot be, a fact may say of `-7` that it is not below zero.) -/
 def plain (facts : Facts) (g : Row) : Bool :=
-  match Lin.isConst g with
-  | some k => decide (0 ≤ k)
-  -- (the two constants are compared first: that is one step, and comparing the multiples is one for every unknown)
-  | none => (facts.least[g.coeff]?).any (·.constant ≤ g.constant)
+  (Lin.isConst g).any (decide <| 0 ≤ ·) || (facts.least[g.coeff]?).any (·.constant ≤ g.constant)
 
 /-- The least number that a fact says at once the unknown `v` is no more than. -/
 def varHi (facts : Facts) (v : Nat) : Option Int := (facts.least[(List.replicate v 0 ++ [-1] : List Int)]?).map (·.constant)
@@ -4406,23 +4403,31 @@ def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
         let mline := ctx.advice.specMeta s goal calls
         fun _ => .error s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - fuel}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
 
-/-- What a line `fact …` of a place says: rows, and facts of the specification. -/
+/-- What an order between two numbers says, as a row. -/
+def orderRow (op : String) (x y : Row) : V Row :=
+  if op == "<=" then pure (Lin.sub y x)
+  else if op == "<" then pure (Lin.sub (Lin.sub y x) (Lin.const 1))
+  else if op == ">=" then pure (Lin.sub x y)
+  else if op == ">" then pure (Lin.sub (Lin.sub x y) (Lin.const 1))
+  else refuse s!"a fact with {op}: not here yet"
+
+/-- What a line `fact …` of a place says: rows, and facts of the specification. An equation says of the use of a definition what it is, and an order is one of
+two numbers. -/
 def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V (List Row × List SFact × Sym)
   | .bin op a b => do
     let (x, s) ← seval ctx env s a
     let (y, s) ← seval ctx env s b
-    match x, y with
-    | .val (.lin x), .val (.lin y) =>
-      if op == "==" then pure ([Lin.sub x y, Lin.sub y x], [], s)
-      else if op == "<=" then pure ([Lin.sub y x], [], s)
-      else if op == "<" then pure ([Lin.sub (Lin.sub y x) (Lin.const 1)], [], s)
-      else if op == ">=" then pure ([Lin.sub x y], [], s)
-      else if op == ">" then pure ([Lin.sub (Lin.sub x y) (Lin.const 1)], [], s)
-      else refuse s!"a fact with {op}: not here yet"
-    | .tail c _, .tail c' _ => if op == "==" then pure ([], [.same c c'], s) else refuse "two uses of definitions can only be said to be equal"
-    | .tail c _, .val (.lin v) => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
-    | .val (.lin v), .tail c _ => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
-    | _, _ => refuse "a fact about what is no number"
+    if op == "==" then
+      match x, y with
+      | .val (.lin x), .val (.lin y) => pure ([Lin.sub x y, Lin.sub y x], [], s)
+      | .tail c _, .tail c' _ => pure ([], [.same c c'], s)
+      | .tail c _, .val (.lin v) => pure ([], [.value c v], s)
+      | .val (.lin v), .tail c _ => pure ([], [.value c v], s)
+      | _, _ => refuse "a fact about what is no number"
+    else do
+      let (x, s) ← numberV ctx (opener ctx DEEP) s x
+      let (y, s) ← numberV ctx (opener ctx DEEP) s y
+      pure ([← orderRow op x y], [], s)
   | _ => refuse "a fact that is no comparison"
 
 def MAX_DISJ_BRANCHES : Nat := 8
@@ -4437,52 +4442,54 @@ def establishAtom (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s
   each (entail s.facts) rows
   fold (specGoal ctx SPEC_FUEL) s (asked promised facts)
 
-def ESTABLISH_SPLIT_DEPTH : Nat := 4
+def CASES_DEPTH : Nat := 8
 
-/-- Show what an assertion (`Atom`, `&&`, `||`) says of `s`.
-For `||`, consumes `t left`, `t right`, or (while `fuel > 0`) `t split` + `k ROW`
-which proves the disjunction separately under `ROW ≥ 0` and `-1 - ROW ≥ 0`. -/
+/-- The comparisons of an assertion, from left to right. -/
+def comparisons : SExpr → List SExpr
+  | .bin op a b => if op == "&&" || op == "||" then comparisons a ++ comparisons b else [.bin op a b]
+  | e => [e]
+
+/-- Row `k` of an assertion: of comparison `k / 2` the first or the second. (An equation has two, an order one.) -/
+def rowOf (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (k : Nat) : V (Row × Sym) :=
+  match (comparisons e)[k / 2]? with
+  | none => refuse "the assertion has no such comparison"
+  | some c => do
+    let (rows, _, s) ← assertion ctx env s c
+    match rows[k % 2]? with
+    | some r => pure (r, s)
+    | none => refuse "the comparison has no such row"
+
+/-- Show what an assertion (`Atom`, `&&`, `||`) says of `s`. Of `a || b` the proof says which is shown, `t left` or `t right`; or, up to `fuel` deep, `t cases k`:
+then all of it is shown twice, where row `k` of it is no less than zero, and where it is less. -/
 def establishCore (promised : Bool) (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
   match e with
   | .bin op a b =>
     if op == "&&" then do
       let s1 ← establishCore promised fuel ctx env s a
       establishCore promised fuel ctx env s1 b
-    else if op == "||" then fun items =>
-      match pop items with
-      | .error msg => .error msg
-      | .ok (some (.tag nm k), items1) =>
-        if k == 0 && nm == "left" then
-          establishCore promised fuel ctx env s a items1
-        else if k == 0 && nm == "right" then
-          establishCore promised fuel ctx env s b items1
-        else if nm == "split" then
+    else if op == "||" then do
+      match ← pop with
+      | none => need "disj" s.facts []
+      | some (.tag name k) =>
+        if name == "left" then establishCore promised fuel ctx env s a
+        else if name == "right" then establishCore promised fuel ctx env s b
+        else if name == "cases" then
           match fuel with
-          | 0 => .error "disjunctive split depth limit exceeded"
-          | fuel' + 1 =>
-            match items1.line items1.next with
-            | some (.know r) =>
-              if r.coeff.length ≤ s.nvars then
-                let items2 := { items1 with next := items1.next + 1 }
-                match establishCore promised fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b) items2 with
-                | .ok (_, items3) =>
-                  match establishCore promised fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b) items3 with
-                  | .ok (_, items4) => .ok (s, items4)
-                  | .error msg => .error msg
-                | .error msg => .error msg
-              else .error "split row references an unknown variable"
-            | _ => .error "split expects a row (`k ...`)"
-        else
-          .error "expected `left`, `right`, or `split` for a disjunctive assertion"
-      | .ok (some _, _) => .error "expected `left`, `right`, or `split` for a disjunctive assertion"
-      | .ok (none, _) => .error "need disj\n"
+          | 0 => refuse "too many cases in one assertion"
+          | fuel' + 1 => do
+            let (r, s) ← rowOf ctx env s (.bin op a b) k
+            let _ ← establishCore promised fuel' ctx env { s with facts := [r] ++ s.facts } (.bin op a b)
+            let _ ← establishCore promised fuel' ctx env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } (.bin op a b)
+            pure s
+        else refuse "left, right, or cases is expected"
+      | some _ => refuse "left, right, or cases is expected"
     else establishAtom promised ctx env s (.bin op a b)
   | e => establishAtom promised ctx env s e
 termination_by (fuel, sizeOf e)
 
-/-- Show what an assertion says of `s` (allowing up to `ESTABLISH_SPLIT_DEPTH` linear splits at `||`). -/
+/-- Show what an assertion says of `s`. -/
 def establish (promised : Bool) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
-  establishCore promised ESTABLISH_SPLIT_DEPTH ctx env s e
+  establishCore promised CASES_DEPTH ctx env s e
 
 /-- Take what an atomic assertion says as known, of the state `s`. -/
 def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
@@ -4531,38 +4538,16 @@ def supposeMany (ctx : Ctx) (env : List (String × SVal)) : List Sym → List SE
     let gs' ← flatMapBounded (fun g => supposeList ctx env g e) gs
     supposeMany ctx env gs' more
 
-/-- Scalar-only symbolic argument environment (number arguments only). -/
-def symScalarEnvIn (reg : Nat → Row) : List (String × Kind) → List Nat → List (String × SVal)
-  | (x, .number) :: args, r :: regs => (x, .lin (reg r)) :: symScalarEnvIn reg args regs
-  | _ :: args, _ :: regs => symScalarEnvIn reg args regs
-  | _, _ => []
-
-/-- Symbolic environment for checking `c.postFacts` at return `s` (entry scalar params + return value). -/
-def retPostEnv (c : Contract) (s : Sym) : List (String × SVal) :=
-  let base := symScalarEnvIn Lin.var c.args c.argRegs
-  let withRes := if c.returns.isSome || c.result.isSome then ("result", .lin (s.reg c.retReg)) :: base else base
-  match c.result with
-  | some rn => if rn == "result" then withRes else (rn, .lin (s.reg c.retReg)) :: withRes
-  | none => withRes
-
-/-- Symbolic environment for assuming `c.postFacts` after a call (pre-call scalar args + post-call return). -/
-def callPostEnv (c : Contract) (sBefore sAfter : Sym) : List (String × SVal) :=
-  let base := symScalarEnvIn sBefore.reg c.args c.argRegs
-  let withRes := if c.returns.isSome || c.result.isSome then ("result", .lin (sAfter.reg c.retReg)) :: base else base
-  match c.result with
-  | some rn => if rn == "result" then withRes else (rn, .lin (sAfter.reg c.retReg)) :: withRes
-  | none => withRes
-
-/-- Register holding scalar argument `x` (matching `symScalarEnvIn` / `scalarEnvIn` exactly). -/
-def scalarArgReg : List (String × Kind) → List Nat → String → Option Nat
-  | (y, .number) :: args, r :: regs, x => if x == y then some r else scalarArgReg args regs x
-  | _ :: args, _ :: regs, x => scalarArgReg args regs x
+/-- The register of the argument of that name, where it is a number. -/
+def numberArg : List (String × Kind) → List Nat → String → Option Nat
+  | (y, k) :: args, r :: regs, x => if x == y then (match k with | .number => some r | _ => none) else numberArg args regs x
   | _, _, _ => none
 
-/-- Whether name `x` in a disjunctive `postfact` is guaranteed trace-clean at a call site. -/
+/-- Whether a name in a promise that is a choice (`||`) surely stands for what may show in the trace, at a call. -/
 def postFactCleanAtCall (c : Contract) (qAtCall : SMarks) (cleanRet : Bool) (x : String) : Bool :=
-  if (c.returns.isSome || c.result.isSome) && (x == "result" || c.result == some x) then cleanRet
-  else match scalarArgReg c.args c.argRegs x with
+  if c.givesNumber && (x == "result" || c.result == some x) then cleanRet
+  else if c.places.any (·.1 == x) then false
+  else match numberArg c.args c.argRegs x with
     | some r => qAtCall.regq.contains r
     | none => false
 
@@ -5994,20 +5979,21 @@ def Sym.touchNamed (ctx : Ctx) (s : Sym) (run : String) : Sym :=
   | some (w, _) => s.touch ctx w
   | none => s
 
-/-- Check every declared output-run field upper bound (`outbelow x off sz bd`) at return. -/
-def symOutBounds (ctx : Ctx) (s : Sym) : V Unit :=
-  each (fun (x, off, sz, bd) =>
-    if !(ctx.contract.outs.any fun p => p.1 == x) then
-      refuse "outbelow names an unknown output run"
-    else
-    each (fun (xrnw : (String × Nat × Nat) × Nat) =>
-      let ((x', _, n), w) := xrnw
-      if x' != x then pure ()
-      else if !(off + sz ≤ n) then
-        refuse "outbelow extends past its output run"
-      else if !(sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) then
-        refuse "outbelow width must be 1, 2, 4, or 8"
-      else belowAt ctx s (.out w) off sz bd) ctx.contract.outs.zipIdx) ctx.contract.outBounds
+/-- The numbers that stand at the places of which a contract's promises speak, by their names: they are loaded, as an instruction would. `lies`: where in
+memory a run lies. -/
+def leftAt (ctx : Ctx) (lies : String → Option (Area × Int)) : List (String × String × Nat × Nat) → Sym → V (List (String × SVal) × Sym)
+  | [], s => pure ([], s)
+  | (x, run, off, sz) :: more, s =>
+    match lies run with
+    | none => refuse s!"a promise about `{run}`, of which it is not known where it lies"
+    | some (a, lo) =>
+      if sz = 0 then refuse "a promise about no bytes" else do
+      let (r, s) ← loadAt ctx a s (Lin.const (lo + (off : Int))) sz
+      let (env, s) ← leftAt ctx lies more s
+      pure ((x, .lin r) :: env, s)
+
+/-- Where the runs lie that this function is given to write. -/
+def ownRun (ctx : Ctx) (run : String) : Option (Area × Int) := (findOutNamed run ctx.contract.outs 0).map fun (w, _) => (.out w, 0)
 
 /-- The function returns a 32-bit word of its specification, and the register holds that word. -/
 def returnsWord (ctx : Ctx) (s : Sym) (e : SExpr) : Bool :=
@@ -6019,6 +6005,21 @@ def returnsWord (ctx : Ctx) (s : Sym) (e : SExpr) : Bool :=
     | some id => decide (id < s.tab.arr.size) && (wAtomK s.known r s.tab).1 == id
     | none => false
   | _ => false
+
+/-- The number returned is what the contract says it is. What this shows is known of what else is promised. -/
+def showReturns (ctx : Ctx) (s : Sym) : V Sym :=
+  match ctx.contract.returns with
+  | none => pure s
+  | some e => if returnsWord ctx s e then pure s else do
+    let (res, s) ← seval ctx (symEnv ctx.contract) s e
+    let r := s.reg ctx.contract.retReg
+    match res with
+    | .val (.lin v) => do
+      withMeta ctx s (entail s.facts (Lin.sub v r))
+      withMeta ctx s (entail s.facts (Lin.sub r v))
+      pure s
+    | .tail c _ => specGoal ctx SPEC_FUEL s (.value c r)
+    | _ => refuse "a function returns a number"
 
 /-- An `ensures`: by the words of the table, or as `ensureStart` says. Of an array of 32-bit elements the proof may first give rows that decide what a
 condition in the text compares. -/
@@ -6037,21 +6038,9 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   let env := symEnvAfter ctx.contract s
   let s ← fold (symEnsure ctx env) s ctx.contract.ensures
   symRetRange ctx s
-  symOutBounds ctx s
-  match ctx.contract.returns with
-  | none => pure ()
-  | some e => if returnsWord ctx s e then pure () else do
-    let (res, s) ← seval ctx (symEnv ctx.contract) s e
-    let rr := ctx.contract.retReg
-    match res with
-    | .val (.lin v) => do
-      withMeta ctx s (entail s.facts (Lin.sub v (s.reg rr)))
-      withMeta ctx s (entail s.facts (Lin.sub (s.reg rr) v))
-    | .tail c _ => do
-      let _ ← specGoal ctx SPEC_FUEL s (.value c (s.reg rr))
-      pure ()
-    | _ => refuse "a function returns a number"
-  let _ ← fold (establish true ctx (retPostEnv ctx.contract s)) s ctx.contract.postFacts
+  let s ← showReturns ctx s
+  let (left, s) ← leftAt ctx (ownRun ctx) ctx.contract.places s
+  let _ ← fold (establish true ctx (ctx.contract.withResult (.lin (s.reg ctx.contract.retReg)) (left ++ symEnv ctx.contract))) s ctx.contract.postFacts
   pure ()
 
 def RETURN_DEPTH : Nat := 8
@@ -6604,6 +6593,13 @@ def readArg (ctx : Ctx) (c : Contract) (s : Sym) (r : Nat) (l : RegionLen) (allo
          | some (.out w, _, v, _) => if outMutReadSafe ctx c s w then some (v, s) else none
          | _ => none)
 
+/-- What stands in the array that a called function may change, as one value: a value that is known of all of it, or, in the frame, what was stored there. -/
+def changedArg (ctx : Ctx) (s : Sym) (r n : Nat) (alloc : Bool) : Option (SVal × Sym) :=
+  match callerMutAt ctx s r n, frameAt s r, s.sp with
+  | some m, _, _ => some (m.2.2.1, s)
+  | none, some cw, some sp => if sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n then frameArg s cw n alloc else none
+  | _, _, _ => none
+
 /-- What a called function's names are, on symbols: a number is what its register holds at the call, a run of bytes to read
 what `readArg` says, an array to change the value that it has. -/
 def calleeEnv (ctx : Ctx) (c : Contract) (alloc : Bool) : Sym → List (String × Kind) → List Nat → Option (List (String × SVal) × Sym)
@@ -6615,7 +6611,7 @@ def calleeEnv (ctx : Ctx) (c : Contract) (alloc : Bool) : Sym → List (String �
   | s, (x, .bytesConst n) :: args, r :: regs =>
     (readArg ctx c s r (.const n) alloc).bind fun (v, s1) => (calleeEnv ctx c alloc s1 args regs).map fun (e, s2) => ((x, v) :: e, s2)
   | s, (x, .inout n) :: args, r :: regs =>
-    (callerMutAt ctx s r n).bind fun m => (calleeEnv ctx c alloc s args regs).map fun (e, s') => ((x, m.2.2.1) :: e, s')
+    (changedArg ctx s r n alloc).bind fun (v, s1) => (calleeEnv ctx c alloc s1 args regs).map fun (e, s2) => ((x, v) :: e, s2)
   | s, (_, .out _) :: args, _ :: regs => calleeEnv ctx c alloc s args regs
   | s, _, _ => some ([], s)
 
@@ -6948,16 +6944,10 @@ structure CallW where
   tab : Tab
   says : List Says := []
 
-/-- The bounds that the contract states of numbers in the run written. -/
-def Contract.boundsAt (c : Contract) (o : Int) : List (Int × Nat × Nat) :=
-  match c.outs with
-  | [(run, _, n)] => c.outBounds.filterMap fun (x, k, size, bd) => if x == run && k + size ≤ n then some (o + (k : Int), size, bd) else none
-  | _ => []
-
 /-- The state after such a call: a piece says what was written, and whether that is known not to depend on values kept out of the trace (`quiet`). -/
 def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (plan : CallW) (quiet : Bool) : Sym :=
   let (ids, st) := ({ s with tab := plan.tab } : Sym).afterCallWords c sp (plan.t.n / 4) plan.promises
-  st.write ⟨plan.t.a, Lin.const plan.t.o, Lin.const (plan.t.n : Int), .words ids :: plan.says, c.boundsAt plan.t.o, quiet⟩
+  st.write ⟨plan.t.a, Lin.const plan.t.o, Lin.const (plan.t.n : Int), .words ids :: plan.says, [], quiet⟩
 
 /-- The words at entry among these things that are no terms yet. -/
 def WVal.unread : WVal → List Node
@@ -7087,8 +7077,8 @@ def SExpr.isValue : SExpr → Bool
 /-- After a call: what the contract says of the `n` bytes that the called function has written from the place `lo` on, its names standing for the values of
 `env`: that they are the list which `e` gives, or the value of an array or of the use of a definition; and where the text of that definition makes a list, both.
 (What a definition gives is worked out where it is asked for, not here.) -/
-def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a : Area) (lo : Int) (n : Nat) (bounds : List (Int × Nat × Nat)) (quiet : Bool) : V Sym := do
-  let says (l : List Says) (s : Sym) : Sym := s.write ⟨a, Lin.const lo, Lin.const (n : Int), l, bounds, quiet⟩
+def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a : Area) (lo : Int) (n : Nat) (quiet : Bool) : V Sym := do
+  let says (l : List Says) (s : Sym) : Sym := s.write ⟨a, Lin.const lo, Lin.const (n : Int), l, [], quiet⟩
   let list (env : List (String × SVal)) (s : Sym) (e : SExpr) := do
     let (l, by_, s) ← eachOf ctx NO_LIST LIST 1 env s e
     pure (says [l.says ctx by_ (Lin.const lo)] s)
@@ -7121,12 +7111,11 @@ def ofAll (n : Nat) : List (Nat × Nat × Ensure) → Option Ensure
   | _ => none
 
 /-- A called function has written there: what was known of these bytes is so no more. -/
-def Sym.hide (c : Contract) (s : Sym) (a : Area) (lo : Int) (n : Nat) : Sym := s.write ⟨a, Lin.const lo, Lin.const (n : Int), [], c.boundsAt lo, false⟩
+def Sym.hide (s : Sym) (a : Area) (lo : Int) (n : Nat) : Sym := s.write ⟨a, Lin.const lo, Lin.const (n : Int), [], [], false⟩
 
 /-- What the contract says of each of the parts, one after another. -/
-def promisedParts (ctx : Ctx) (c : Contract) (env : List (String × SVal)) (s : Sym) (a : Area) (lo : Int) (quiet : Bool) (parts : List (Nat × Nat × Ensure)) : V Sym :=
-  fold (fun t (o, m, e) =>
-    promised ctx env t e.value a (lo + o) m ((c.boundsAt lo).filter fun b => decide (lo + o ≤ b.1 ∧ b.1 + b.2.1 ≤ lo + o + m)) quiet) s parts
+def promisedParts (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (a : Area) (lo : Int) (quiet : Bool) (parts : List (Nat × Nat × Ensure)) : V Sym :=
+  fold (fun t (o, m, e) => promised ctx env t e.value a (lo + o) m quiet) s parts
 
 /-- A call of a function that writes the `n` bytes from the place `lo` of the area `a` on, and may read them. What it is given is known as values, and its
 contract says of each of the parts what it holds. Where these are not all of the array, a piece that says nothing of it is written first. -/
@@ -7138,8 +7127,8 @@ def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (parts : List (N
     callBoundsOk s1 c
     let t ← assumeCallRet ctx c (some env) s1 (s1.afterCall c sp)
     match ofAll n parts with
-    | some e => promised ctx env t e.value a lo n (c.boundsAt lo) quiet
-    | none => promisedParts ctx c env (t.hide c a lo n) a lo quiet parts
+    | some e => promised ctx env t e.value a lo n quiet
+    | none => promisedParts ctx env (t.hide a lo n) a lo quiet parts
 
 /-- Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. -/
 def arrayPlace (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option (Area × Int) :=
@@ -7340,9 +7329,37 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
     | none => refuse "recursive call: function has no `decreases` argument"
   else pure ()
 
+/-- What a called function is given, by the names of its contract, where what it promises beside equations speaks of it. -/
+def givenAtCall (ctx : Ctx) (s : Sym) (c : Contract) : V (List (String × SVal) × Sym) :=
+  if c.postFacts.isEmpty then pure ([], s) else
+  match s.sp with
+  | none => refuse "at a call the stack pointer is not known"
+  | some _ =>
+    match calleeEnv ctx c true s c.args c.argRegs with
+    | none => refuse (notOneArray ctx c s)
+    | some given => pure given
+
 /-- A called function writes an array for its caller, or nothing. -/
-def symCall' (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
+def symCallRule (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
   if c.outs.isEmpty && c.ensures.isEmpty then symCallPlain ctx s c else symCallWrites ctx s c quiet
+
+/-- What a call does, and what the called function was given. -/
+def symCall' (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V (List (String × SVal) × Sym) := do
+  let (given, s) ← givenAtCall ctx s c
+  let s' ← symCallRule ctx s c quiet
+  pure (given, s')
+
+/-- Where a run lies that a function called in this state is given to write. -/
+def runLies (ctx : Ctx) (s : Sym) (c : Contract) (run : String) : Option (Area × Int) :=
+  match s.sp, c.outs.find? (·.1 == run) with
+  | some sp, some (_, r, n) => arrayPlace ctx s sp r n
+  | _, _ => none
+
+/-- The states after a call in which what it promises beside equations is known: one for each choice. `s0`: the state at the call. -/
+def promisesKnown (ctx : Ctx) (c : Contract) (s0 : Sym) (given : List (String × SVal)) (s : Sym) : V (List Sym) := do
+  if c.postFacts.isEmpty then pure [s] else
+  let (left, s) ← leftAt ctx (runLies ctx s0 c) c.places s
+  supposeMany ctx (c.withResult (.lin (s.reg c.retReg)) (left ++ given)) [s] c.postFacts
 
 /-- Does this function's contract cover processor feature `what`, by the table's declared feature order? -/
 def needCovered (ctx : Ctx) (what : String) : Bool :=
@@ -7355,6 +7372,15 @@ cover both its own instructions and the functions it calls.) -/
 def needsOf (ctx : Ctx) (c : Contract) : V Unit :=
   if c.needs.all (needCovered ctx) then pure ()
   else refuse "a called function needs a processor feature the caller's contract does not cover"
+
+/-- Are the `n` bytes where the register points known not to depend on what is kept out of the trace: in the frame, or in an array that this function may change? -/
+def arrayQuiet (ctx : Ctx) (s : Sym) (r n : Nat) : Bool :=
+  (match frameAt s r with
+   | some o => quietAt s.facts .frame (Lin.const o) (Lin.const (o + (n : Int))) s.mem
+   | none => false) ||
+  match callerMutAt ctx s r n with
+  | some (_, _, _, quiet) => quiet
+  | none => false
 
 /-- Is `(r, l)` a clean whole region, a clean sub-slice of a clean caller read-only region,
 or a fixed-size slice inside an unmarked frame byte interval above the live stack pointer? -/
@@ -7375,16 +7401,7 @@ def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
       | none => false
     | none =>
       match l with
-      | .const n =>
-        let frqOk := match frameAt s r, s.sp with
-          | some cw, some sp =>
-            decide (sp ≤ cw) &&
-            quietAt s.facts .frame (Lin.const cw) (Lin.const (cw + (n : Int))) s.mem
-          | _, _ => false
-        frqOk ||
-        (match callerMutAt ctx s r n with
-         | some (_, _, _, quiet) => quiet
-         | none => false)
+      | .const n => arrayQuiet ctx s r n
       | .reg _ => false
 
 /-- Is `x` a callee argument whose value at the call is already unmarked in `s`? -/
@@ -7401,10 +7418,7 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
       if n == x then runClean ctx s r (.const cnt) else go args regs
     | (n, .inout cnt) :: args, r :: regs =>
       if n == x then
-        s.q.regq.contains r &&
-        match callerMutAt ctx s r cnt with
-        | some (_, _, _, quiet) => quiet
-        | none => false
+        s.q.regq.contains r && arrayQuiet ctx s r cnt
       else go args regs
     | _ :: args, _ :: regs => go args regs
     | _, _ => false
@@ -7512,23 +7526,17 @@ def callWritesClean (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.writesOnly fun e => c.traceClean e || callExprClean ctx s c e
 
 /-- A call (after `symKnow`): what the called function's contract asks is so, what it promises is known then, and what has to lie apart does. -/
-def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
+def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V (List (String × SVal) × Sym) := do
   callPreOk ctx s name c
-  let s' ← symCall' ctx s c (callWritesClean ctx s c)
+  let r ← symCall' ctx s c (callWritesClean ctx s c)
   callDisjointOk ctx s c
-  pure s'
+  pure r
 
 /-- The callee may base its trace on certain registers, buffers and expressions. Show that those inputs
 respect the caller's trace contract. -/
 def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.cleanAtEntry.all s.q.regq.contains &&
-  c.inouts.all (fun x => c.hidden.contains x.1 ||
-    match callerMutAt ctx s x.2.1 x.2.2 with
-    | some (_, _, _, quiet) => quiet
-    | none =>
-      match frameAt s x.2.1 with
-      | some o => quietAt s.facts .frame (Lin.const o) (Lin.const (o + (x.2.2 : Int))) s.mem
-      | none => false) &&
+  c.inouts.all (fun x => c.hidden.contains x.1 || arrayQuiet ctx s x.2.1 x.2.2) &&
   c.regions.all (fun (r, l) => c.hiddenAt r || runClean ctx s r l) &&
   c.traceExprs.all (callExprClean ctx s c)
 
@@ -7577,9 +7585,7 @@ def tailFits (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : Bool :=
   s.q.regq.contains RSP &&
   (!ctx.contract.arm64 || (s.reg LINK == Lin.var LINK && s.q.regq.contains LINK)) &&
   (ctx.contract.keeps.all fun r => s.reg r == Lin.var r && c.keeps.contains r) &&
-  (ctx.contract.keepsVec.all fun v => s.vecIntact.contains v && c.keepsVec.contains v) &&
-  c.postFacts.isEmpty &&
-  ctx.contract.postFacts.isEmpty
+  (ctx.contract.keepsVec.all fun v => s.vecIntact.contains v && c.keepsVec.contains v)
 
 /-- Entry preconditions at a tail call: callee stack fits with zero extra return-address slot (`extra = 0`),
 plus callee `atLeast`, `preLines`, `aligns`, and `disjoint`. -/
@@ -7597,7 +7603,7 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
     needsOf ctx c
     let s ← symKnow (ctx.advice.call · c) KNOWN s
     tailPreOk ctx s c
-    let s' ← symCall' ctx s c (callWritesClean ctx s c)
+    let (given, s') ← symCall' ctx s c (callWritesClean ctx s c)
     callDisjointOk ctx s c
     if !callQuiet ctx s c then
       refuse s!"at a tail call, {callTraceRefusal s c}"
@@ -7606,8 +7612,9 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
       let q' := afterCallQ cleanRet c s
       if ctx.contract.resultFollowsTrace && !q'.regq.contains ctx.contract.retReg then
         refuse "at a tail call, the returned value may depend on data kept out of the trace"
-      else
-        symReturn ctx { s' with q := q' }
+      else do
+        let gs ← promisesKnown ctx c s given s'
+        each (fun g => symReturn ctx { g with q := q' }) gs
 
 /-- An instruction's symbolic transition after its processor feature requirement is checked. -/
 def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
@@ -7623,7 +7630,7 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
       else do
       needsOf ctx c
       let s ← symKnow (ctx.advice.call · c) KNOWN s
-      let s' ← symCall ctx s name c
+      let (given, s') ← symCall ctx s name c
       if !callQuiet ctx s c then
         refuse s!"at a call, {callTraceRefusal s c}"
       else
@@ -7631,7 +7638,7 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         if c.postFacts.any (fun e => e.hasOr && !e.namesOk (postFactCleanAtCall c s.q cleanRet) []) then
           refuse "a disjunctive `postfact` may only depend on values allowed in the trace"
         else do
-          let gs ← supposeMany ctx (callPostEnv c s s') [s'] c.postFacts
+          let gs ← promisesKnown ctx c s given s'
           let q' := afterCallQ cleanRet c s
           pure (gs.map fun g => ({ g with q := q' }, .at i.next))
   | none =>

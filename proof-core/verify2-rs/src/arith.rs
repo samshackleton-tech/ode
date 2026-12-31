@@ -358,10 +358,7 @@ impl FactList {
     }
 
     pub fn plain(&self, g: &Row) -> bool {
-        if g.v.is_empty() {
-            return !g.c.is_negative();
-        }
-        self.min_by_v.get(&g.v).map_or(false, |cf| *cf <= g.c)
+        g.v.is_empty() && !g.c.is_negative() || self.min_by_v.get(&g.v).map_or(false, |cf| *cf <= g.c)
     }
 
     pub fn const_of(&self, r: &Row) -> Option<Int> {

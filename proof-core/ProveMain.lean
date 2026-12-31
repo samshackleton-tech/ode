@@ -49,6 +49,7 @@ inductive StepTask where
   | retMarks (s : Sym)
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (pc : Nat) (inSplit : Bool)
   | afterRetEnsures (s : Sym) (pc : Nat) (inSplit : Bool)
+  | promises (s : Sym) (pc : Nat)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
   | written (p : Place) (s : Sym) (rem : List PlaceArray) (cont : PlaceCont)
   | pushJoin (p : Place) (first : Sym)
@@ -205,7 +206,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
           | none =>
             let checkTasks := checks.map fun c =>
               StepTask.placeFacts { pc := c.pc, names := c.names, keep := [], facts := c.facts, decreases := .num 0, frameVars := c.frameVars }
-                (checkEnv ctx c s') s' (c.facts.map (·, ESTABLISH_SPLIT_DEPTH)) .checkDone
+                (checkEnv ctx c s') s' (c.facts.map (·, CASES_DEPTH)) .checkDone
             .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) trunk base seen jstack s' pc i :: tail) }
     | .afterClears fuel trunk base seen jstack s pc i =>
       let isSplitNext := match it.line it.next with | some (.tag "split" _) => true | _ => false
@@ -254,7 +255,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
               match checkPlaceArrival ctx "join place" e.place e.first s "at the join place a callee-saved vector register was modified" with
               | some msg => .err msg
               | none =>
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveJoin e.place) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, CASES_DEPTH)) (.arriveJoin e.place) :: tail }
             | none =>
               match joinFirst ctx base' next.1 p with
               | none =>
@@ -289,7 +290,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
                 match checkPlaceArrival ctx "join place" p first s "at the join place a callee-saved vector register was modified" with
                 | some msg => .err msg
                 | none =>
-                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genJoin fuel base' seen jstack p first) :: tail }
+                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, CASES_DEPTH)) (.genJoin fuel base' seen jstack p first) :: tail }
           else
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
@@ -297,7 +298,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
               match checkPlaceArrival ctx "place" e.place e.first s "at the place a callee-saved vector register was modified in the loop" with
               | some msg => .err msg
               | none =>
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveLoop e.place e.d) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, CASES_DEPTH)) (.arriveLoop e.place e.d) :: tail }
             | none =>
               let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq }
               if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p { next.1 with q := q0, mem := p.remembers ctx next.1.facts next.1.mem }) []) then
@@ -307,7 +308,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
                 .err "a place must keep the stack pointer, name registers, and have initialized stack slots"
               else
                 let s := next.1
-                .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genLoop fuel seen p s) :: tail }
+                .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, CASES_DEPTH)) (.genLoop fuel seen p s) :: tail }
     | .placeFacts p env s rem cont =>
       let promised := match cont with | .promisesDone => true | _ => false
       let branchDone : PlaceCont := if promised then .promisesDone else .checkDone
@@ -318,33 +319,25 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
         | .bin "&&" a b =>
           .next { st with stack := .placeFacts p env s ((a, splitDepth) :: (b, splitDepth) :: rest) cont :: tail }
         | .bin "||" a b =>
+          let casesOf (k : Nat) : V (Row × Sym) := if splitDepth == 0 then refuse "too many cases in one assertion" else rowOf ctx env s e k
           match pop it with
           | .error msg => .err msg
-          | .ok (some (.tag nm k), it1) =>
-            if k == 0 && nm == "left" then
-              .next { st with next := it1.next, stack := .placeFacts p env s ((a, splitDepth) :: rest) cont :: tail }
-            else if k == 0 && nm == "right" then
-              .next { st with next := it1.next, stack := .placeFacts p env s ((b, splitDepth) :: rest) cont :: tail }
-            else if nm == "split" then
-              match splitDepth with
-              | 0 => .err "disjunctive split depth limit exceeded"
-              | depth + 1 =>
-                match it1.line it1.next with
-                | some (.know r) =>
-                  if r.coeff.length ≤ s.nvars then
-                    let it2 := { it1 with next := it1.next + 1 }
-                    .next { st with
-                      next := it2.next
-                      stack := .placeFacts p env { s with facts := [r] ++ s.facts } [(e, depth)] branchDone
-                               :: .placeFacts p env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } [(e, depth)] branchDone
-                               :: .placeFacts p env s rest cont
-                               :: tail }
-                  else .err "split row references an unknown variable"
-                | _ => .err "split expects a row (`k ...`)"
-            else
-              .err "expected `left`, `right`, or `split` for a disjunctive assertion"
-          | .ok (some _, _) => .err "expected `left`, `right`, or `split` for a disjunctive assertion"
-          | .ok (none, _) => .err "need disj\n"
+          | .ok (some (.tag name k), it1) =>
+            if name == "left" then .next { st with next := it1.next, stack := .placeFacts p env s ((a, splitDepth) :: rest) cont :: tail }
+            else if name == "right" then .next { st with next := it1.next, stack := .placeFacts p env s ((b, splitDepth) :: rest) cont :: tail }
+            else if name == "cases" then
+              match casesOf k it1 with
+              | .error msg => .err msg
+              | .ok ((r, s), it2) =>
+                .next { st with
+                  next := it2.next
+                  stack := .placeFacts p env { s with facts := [r] ++ s.facts } [(e, splitDepth - 1)] branchDone
+                           :: .placeFacts p env { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } [(e, splitDepth - 1)] branchDone
+                           :: .placeFacts p env s rest cont
+                           :: tail }
+            else .err "refused: left, right, or cases is expected"
+          | .ok (some _, _) => .err "refused: left, right, or cases is expected"
+          | .ok (none, _) => match need (α := Sym) "disj" s.facts [] it with | .error msg => .err msg | .ok _ => .err "need disj\n"
         | _ =>
           let stepA : V (List SFact × Sym) := do
             let (rows, facts, s1) ← assertion ctx env s e
@@ -507,37 +500,39 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
         | .error msg => .err msg
         | .ok ((more, s'), it') => .next { st with next := it'.next, stack := .owed m (more ++ rest) s' phase pc after :: tail }
     | .afterRetEnsures s pc inSplit =>
-      let fin : V (Option (SFact × Sym)) := do
+      let fin : V (Option SFact × Sym) := do
         symRetRange ctx s
-        symOutBounds ctx s
         match ctx.contract.returns with
-        | none => pure none
-        | some e => if returnsWord ctx s e then pure none else do
+        | none => pure (none, s)
+        | some e => if returnsWord ctx s e then pure (none, s) else do
           let (res, s1) ← seval ctx (symEnv ctx.contract) s e
           let rr := ctx.contract.retReg
           match res with
           | .val (.lin v) => do
             entail s1.facts (Lin.sub v (s1.reg rr))
             entail s1.facts (Lin.sub (s1.reg rr) v)
-            pure none
-          | .tail c _ => pure (some (.value c (s1.reg rr), s1))
+            pure (none, s1)
+          | .tail c _ => pure (some (.value c (s1.reg rr)), s1)
           | _ => refuse "a function returns a number"
-      let postTask : List StepTask :=
-        if ctx.contract.postFacts.isEmpty then []
-        else [.placeFacts { pc := pc, names := [], keep := [], facts := ctx.contract.postFacts, decreases := .num 0 }
-                (retPostEnv ctx.contract s) s (ctx.contract.postFacts.map (·, ESTABLISH_SPLIT_DEPTH)) .promisesDone]
+      let promises (s : Sym) : Option StepTask := if ctx.contract.postFacts.isEmpty then none else some (.promises s pc)
       match fin it with
       | .error msg => .err msg
-      | .ok (none, it') =>
-        .next { st with next := it'.next, stack := postTask ++ tail }
-      | .ok (some (goal, s1), it') =>
+      | .ok ((none, s1), it') =>
+        .next { st with next := it'.next, stack := (promises s1).toList ++ tail }
+      | .ok ((some goal, s1), it') =>
         let uStack := match goal with | .value c _ => [c.f] | _ => []
         let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.postFacts.isEmpty
           then some (st.next, s.nvars) else none
-        let afterRet : Sym → Option StepTask := fun _ => postTask.head?
         .next { st with
           next := it'.next
-          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") afterRet uStack retBnd :: tail }
+          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") promises uStack retBnd :: tail }
+    | .promises s pc =>
+      match leftAt ctx (ownRun ctx) ctx.contract.places s it with
+      | .error msg => .err msg
+      | .ok ((left, s), it') =>
+        let task := StepTask.placeFacts { pc := pc, names := [], keep := [], facts := ctx.contract.postFacts, decreases := .num 0 }
+          (ctx.contract.withResult (.lin (s.reg ctx.contract.retReg)) (left ++ symEnv ctx.contract)) s (ctx.contract.postFacts.map (·, CASES_DEPTH)) .promisesDone
+        .next { st with next := it'.next, stack := task :: tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st p s cont tail
     | .written p s (clause :: more) cont => stepArray ctx st it p s clause more cont tail
@@ -604,7 +599,7 @@ def curPc (st : DriverState) : Option Nat :=
 /-- The question may come from an instruction or from a later check of
 its effects. Carry the origin through every return and place task. -/
 private def questionPc (direct : Option Nat) : List StepTask → Option Nat
-  | .retSplit _ _ pc _ :: _ | .retEnsures _ _ _ pc _ :: _ | .afterRetEnsures _ pc _ :: _
+  | .retSplit _ _ pc _ :: _ | .retEnsures _ _ _ pc _ :: _ | .afterRetEnsures _ pc _ :: _ | .promises _ pc :: _
   | .specGoalTask _ _ _ pc _ _ _ _ :: _ | .owed _ _ _ _ pc _ :: _ => some pc
   | .placeFacts p .. :: _ | .specFacts p .. :: _ | .specOne _ _ _ p .. :: _
   | .finishPlace p .. :: _ | .written p .. :: _ => some p.pc
@@ -664,17 +659,6 @@ private def returnSite (ctx : Ctx) (s : Sym) (it : Items) : String := Id.run do
     let .ok (_, more) := entail s.facts goal cursor
       | return if i == 0 && bounds.hi.isSome then "returns ceiling" else "returns floor"
     cursor := more
-  for bound in ctx.contract.outBounds do
-    let c := { ctx.contract with outBounds := [bound] }
-    match symOutBounds { ctx with contract := c } s cursor with
-    | .ok (_, more) => cursor := more
-    | .error _ =>
-      let (x, off, width, cap) := bound
-      let recorded : Option Nat := do
-        let r ← s.mem.find? fun r => ctx.contract.outs.zipIdx.any (fun (o, w) => o.1 == x && r.area == .out w) && r.bounds.any fun b => b.1 == (off : Int) && b.2.1 == width
-        r.bounds.findSome? fun b => if b.1 == (off : Int) && b.2.1 == width then some b.2.2 else none
-      let detail := match recorded with | some n => s!" recorded={n}" | none => ""
-      return s!"returns field run={x} offset={off} width={width} cap={cap}{detail}"
   return "returns"
 
 /-- Last change to an indexed frame range at each offset on this path.
@@ -737,8 +721,14 @@ private def frameSite (ctx : Ctx) (s : Sym) (pc : Nat) (i : Instr) (notes : Fram
   let events := notes.map fun (off, atPc, why) => s!"{off - sp}:{atPc}:{why}"
   return s!"instruction read pc={pc} width={size} active={String.intercalate "," active} events={String.intercalate "," events} addr={showRowSparse rel}"
 
+/-- The promise that is being shown at a return, `left` of them being not shown yet. -/
+private def promise (p : Place) (left : Nat) : Option String :=
+  p.facts[p.facts.length - left]?.map fun e => s!"promise says pc={p.pc} says={shown e}"
+
 /-- Exact obligation from diagnostic replay, not part of the certificate. -/
 def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : StepTask → Option String
+  | .placeFacts p _ _ rem .promisesDone => promise p rem.length
+  | .specFacts p _ _ _ rem .promisesDone | .specOne _ _ _ p _ _ rem .promisesDone _ => promise p (rem.length + 1)
   | .placeFacts p _ _ rem cont =>
     some s!"{contPhase cont} maintains idx={p.facts.length - rem.length} pc={p.pc}"
   | .specFacts p _ _ _ remExprs cont =>

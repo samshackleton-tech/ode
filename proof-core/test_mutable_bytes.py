@@ -7,7 +7,7 @@ Covers all 6 mandatory control groups on both x86-64 and AArch64 across both ind
   1. Semantics & compatibility (`with [...]`, duplicate/order, identity, `returns`, `old(...)` guard)
   2. Stores & aliasing (0/N-1, repeated writes, `swap(st, i, j)` incl. `i == j`, wide/narrow overlap,
      1/2/4/8 widths, newest-write fast path, older-write with disequality, ambiguous-alias refusal)
-  3. Bounds & mode guards (OOB, negative, v>=256, partial range, outbelow,
+  3. Bounds & mode guards (OOB, negative, v>=256, partial range, a bound,
      vector/word store to mutRun, callee mutRun refusal)
   4. Per-byte trace noninterference (kept-out-of-trace index refusal, default `mut [N]u8` dirty
      read refusal, `mut [N]vartime u8` clean read shown, clean overwrite at `i` clean while `i+1`
@@ -298,7 +298,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
         _must_refuse_pack(bad_ambig, fn_name="ambig", arch="x86_64")
 
     def test_03_bounds_and_mode_guards(self):
-        """Control 3: OOB, v>=256, partial range, outbelow,
+        """Control 3: OOB, v>=256, partial range, a bound,
         vector/word store to mutRun, passing mutRun to callee — verified refused by BOTH verifiers."""
         cases = [
             ("oob_byte_read",
@@ -342,12 +342,13 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
              "hidden st\n"
              "ensures st (num 0) (num 4) (list (num 0) (num 0) (num 0) (num 0))\n"
              "stack 0\n"),
-            ("outbelow_on_mutrun",
+            ("bound_on_mutrun",
              "fn f\n"
              "i 0 1 .ret\n"
              "arg st inout 16\n"
              "hidden st\n"
-             "outbelow st 0 8 100\n"
+             "left st.0.8 st 0 8\n"
+             "postfact (bin < (name st.0.8) (num 100))\n"
              "ensures st (num 0) (num 16) (name st)\n"
              "stack 0\n"),
             ("vector_store_to_mutrun",

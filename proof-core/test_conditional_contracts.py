@@ -136,7 +136,7 @@ extern "C" fn safe_read(buf: []vartime u8, want: vartime u64) -> vartime u64
                 self.assertEqual(res["verdict"], "shown")
 
     def test_03_a_result_that_is_handed_on_with_what_is_said_of_it(self):
-        """`return f(...)` is a jump to `f` where both contracts give the result by an equation. Where one says more of it, `f` is called and returns: what `f` promises is taken at its return. (A constant bound of a private function is in the type of its result.)"""
+        """`return f(...)` is a jump to `f`, whatever the two contracts say. What `f` promises is taken at its return. (A constant bound of a private function is in the type of its result.)"""
         source = """fn small(x: u64, y: u64) -> u64
     requires x < 5, y < 5
     ensures CALLEE
@@ -154,14 +154,14 @@ extern "C" fn both(x: u64, y: u64) -> u64
 }
 """
         equal, typed, more, bound = "result == x + y", "result == x + y, result < 9", "result == x + y, result < x + 5", "result < 9"
-        for callee, caller, jumps in ((equal, equal, True), (typed, equal, True), (equal, more, False), (more, equal, False), (more, more, False), (bound, bound, False)):
+        for callee, caller in ((equal, equal), (typed, equal), (equal, more), (more, equal), (more, more), (bound, bound)):
             text = source.replace("CALLEE", callee).replace("CALLER", caller)
             for arch in TARGETS:
                 with self.subTest(callee=callee, caller=caller, arch=arch):
                     lines = [l.split("#")[0].split("//")[0].strip() for l in ode_unified.parse_unified(text, "t.ode", target=arch)["fns_by_name"]["both"]["impls"][arch]["lines"]]
-                    self.assertEqual(any(l in ("jmp small", "b small") for l in lines), jumps, lines)
+                    self.assertTrue(any(l in ("jmp small", "b small") for l in lines), lines)
                     self.assertEqual(_pack(text, arch)["verdict"], "shown")
-            if not jumps:
+            if caller != equal:
                 with self.subTest("a bound that is false by one", callee=callee, caller=caller), self.assertRaises(ode_audit.PackProofError):
                     _pack(text.replace("result < 9", "result < 8").replace("x + 5", "x + 4"), "x86_64")
 

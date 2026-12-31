@@ -902,19 +902,21 @@ def _frame_read_notes(info, row, ob, labels):
     return lines
 
 
+def _promise_text(says, contract):
+    """A promise of a statement, `(bin < (name a1.0.8) (num 2))`, as the source would say it: `o.u64(0) < 2`."""
+    import refute_conc, statement
+    names = {}
+    for x in set(re.findall(r'\(name ([^\s()]+)\)', says)):
+        run, *at = x.split('.')
+        name = _array_name(contract, run)
+        off, size = map(int, at) if len(at) == 2 else (0, 0)
+        names[x] = name if not at else f'{name}[{off // size}]' if (_cget(contract, 'elem_bytes') or {}).get(name, 1) == size else f'{name}.u{8 * size}({off})'
+    return refute_conc._shown(statement.term(says), names)
+
+
 def _return_notes(ob, contract):
-    if ob['kind'] == 'field':
-        run, offset = ob['run'], int(ob['offset'])
-        width, cap = int(ob['width']), int(ob['cap'])
-        matches = [name for name, pos, size, bd in _cget(contract, 'out_bounds', ())
-                   if (pos, size, bd) == (offset, width, cap)]
-        if len(matches) == 1:
-            run = matches[0]
-        value = f'{run}[{offset}]' if width == 1 else f'{run}.u{width * 8}({offset})'
-        lines = [f'  obligation site: output field bound `{value} < {cap}` at function return']
-        if 'recorded' in ob:
-            lines.append(f"  bound in the current output range: `{value} < {ob['recorded']}`")
-        return lines
+    if ob['phase'] == 'promise':
+        return [f"  obligation site: the promise `{_promise_text(ob['says'], contract)}` at function return"]
     if ob['kind'] in ('floor', 'ceiling'):
         lower = ob['kind'] == 'floor'
         bound = _cget(contract, 'ret_from' if lower else 'ret_below')
@@ -1422,9 +1424,11 @@ def _parse_obligation_meta(reason):
                 ob["pc"] = int(kv["pc"])
             if "run" in kv:
                 ob["run"] = kv["run"]    # (a local array: where it begins in the frame)
-            for key in ('offset', 'width', 'cap', 'recorded'):
+            for key in ('offset', 'width'):
                 if key in kv:
                     ob[key] = kv[key]
+            if phase == 'promise' and ' says=' in ln:
+                ob['says'] = ln.split(' says=', 1)[1]
             if phase == 'instruction' and kind == 'read' and ' addr=' in ln:
                 ob['addr'] = _parse_sparse_row_tokens(ln.split(' addr=', 1)[1].split())
                 for key in ('active', 'events'):
@@ -1441,7 +1445,7 @@ def _parse_obligation_meta(reason):
 def _obligation_site_notes(reason, target, info, row, arith, contract=None, obligation=None):
     """Identify the exact obligation site from `odeprove --locate` metadata (or PC fallback):
     loop entry vs back-edge clause, join merge clause, `ensures` exit, or call site."""
-    if obligation and obligation['phase'] == 'returns':
+    if obligation and obligation['phase'] in ('returns', 'promise'):
         return _return_notes(obligation, contract)
     if obligation and obligation['phase'] == 'instruction' and obligation.get('addr'):
         return _frame_read_notes(info, row, obligation, _var_labels(target, contract))
@@ -1821,7 +1825,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         if hint:
             out.append(f"  {hint}")
     phase = (obligation or {}).get('phase')
-    returning = phase in ('returns', 'ensures-return') or (not phase and (row or {}).get('asm') == 'ret')
+    returning = phase in ('returns', 'promise', 'ensures-return') or (not phase and (row or {}).get('asm') == 'ret')
     if not (search_limited and returning):
         out.extend(_place_lines(place))
     return _demangle_module_names("\n".join(out), info), arith

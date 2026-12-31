@@ -269,17 +269,13 @@ pub fn check_below(ctx: &FnCtx<'_>, st: &SymState, area: Area, at: &Int, size: u
     entail(&own.facts, &r_sub(&r_const(bound - 1), &r), stream)
 }
 
-/// The numbers in a run given to write are below the bounds that the contract declares.
-pub fn check_out_bounds(ctx: &FnCtx<'_>, st: &SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    for (run, off, size, bound) in &ctx.fn_decl.out_bounds {
-        let (w, n) = find_out_run(ctx, run).ok_or("outbelow names an unknown output run")?;
-        if !off.checked_add(*size).is_some_and(|end| end <= n) {
-            return Err("outbelow extends past its output run".to_string());
-        }
-        if !matches!(size, 1 | 2 | 4 | 8) {
-            return Err("outbelow width must be 1, 2, 4, or 8".to_string());
-        }
-        check_below(ctx, st, Area::Out(w), &Int::from(*off), *size, bound, stream)?;
-    }
-    Ok(())
+/// The numbers that stand at the places of which a contract's promises speak, by their names: they are loaded, as an instruction would. `lies`: where in
+/// memory a run lies. (`Core.leftAt`)
+pub fn at_places(
+    ctx: &FnCtx<'_>, lies: &dyn Fn(&str) -> Option<(Area, i64)>, places: &[(String, String, usize, usize)], st: &mut SymState, stream: &mut ProofStream<'_>,
+) -> Result<Vec<(String, SpecVal)>, String> {
+    places.iter().map(|(x, run, off, size)| {
+        let (area, at) = lies(run).ok_or_else(|| format!("a promise about `{run}`, of which it is not known where it lies"))?;
+        Ok((x.clone(), SpecVal::Row(load_at(ctx, st, area, &r_const(Int::from(at) + *off), *size, stream)?)))
+    }).collect()
 }

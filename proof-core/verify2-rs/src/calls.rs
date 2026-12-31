@@ -16,8 +16,8 @@ use crate::expr::{
 };
 use crate::lists::{indexed, lists_by, promised, Each};
 use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, Area, Piece, Says};
-use crate::outputs::check_below;
-use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
+use crate::outputs::{at_places, check_below};
+use crate::parser::{ArgKind, FnArg, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
     filled, fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
@@ -792,16 +792,6 @@ pub(crate) fn name_words(ctx: &FnCtx<'_>, st: &mut SymState, (area, at, n): (Are
     st.write(p);
 }
 
-/// The bounds that the contract states of numbers in the run written, which begins at `at`.
-fn bounds_at(c: &FnDecl, runs: &CalleeRuns, at: i64) -> Vec<(Int, usize, Int)> {
-    let [(run, _, n)] = runs.outs.as_slice() else { return Vec::new() };
-    c.out_bounds
-        .iter()
-        .filter(|(x, k, size, _)| x == run && k.checked_add(*size).is_some_and(|end| end <= *n))
-        .map(|(_, k, size, bound)| (Int::from(at) + k, *size, bound.clone()))
-        .collect()
-}
-
 /// What else is so of the array that a call has written, beside the words that it is, where one promise is of all of it: the list that its definition makes; and, in
 /// the frame, what the definition gives, as one value. (`Core.callSays`)
 fn call_says(ctx: &FnCtx<'_>, st: &SymState, t: &Target, promises: &[CallPromise<'_>]) -> Vec<Says> {
@@ -878,6 +868,12 @@ fn quiet_frame(st: &SymState, at: i64, n: usize) -> bool {
     quiet_at(&st.facts, Area::Frame, &st.mem, &r_const_i64(at), &r_const(Int::from(at) + n))
 }
 
+/// Are the `n` bytes where the register points known not to depend on what is kept out of the trace: in the frame, or in an array that this function may
+/// change? (`Core.arrayQuiet`)
+fn array_quiet(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> bool {
+    frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, n)) || caller_mut_at(ctx, st, rn, n).is_some_and(|m| m.3)
+}
+
 fn run_clean_bytes(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -903,8 +899,7 @@ fn run_clean_bytes(
         };
     }
     if let ArgKind::BytesConst(cnt) = kind {
-        let here = |at: &i64| ctx.cur_sp_off(st).is_some_and(|sp| sp <= *at) && quiet_frame(st, *at, *cnt);
-        return frame_at_reg(ctx, st, rn).as_ref().is_some_and(here) || caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3);
+        return array_quiet(ctx, st, rn, *cnt);
     }
     false
 }
@@ -1004,7 +999,7 @@ fn call_arg_clean(
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
-            ArgKind::Inout(cnt) => !st.marks[rn] && caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3),
+            ArgKind::Inout(cnt) => !st.marks[rn] && array_quiet(ctx, st, rn, *cnt),
             ArgKind::Out(_) => false,
         };
     }
@@ -1172,14 +1167,8 @@ fn check_call_quiet_with_hidden(
                 }
             }
             ArgKind::Inout(cnt) => {
-                if !hidden.contains(&a.name) {
-                    let quiet = match caller_mut_at(ctx, st, rn, *cnt) {
-                        Some((_, _, _, quiet)) => quiet,
-                        None => frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, *cnt)),
-                    };
-                    if !quiet {
-                        return Err(reason("mutable buffer"));
-                    }
+                if !hidden.contains(&a.name) && !array_quiet(ctx, st, rn, *cnt) {
+                    return Err(reason("mutable buffer"));
                 }
             }
             _ => {}
@@ -1389,6 +1378,16 @@ impl ResultRange {
     }
 }
 
+/// What stands in the array that a called function may change, as one value: a value that is known of all of it, or, in the frame, what was stored there.
+/// (`Core.changedArg`)
+fn changed_arg(ctx: &FnCtx<'_>, st: &mut SymState, rn: &str, n: usize, alloc: bool) -> Option<SpecVal> {
+    if let Some((_, _, v, _)) = caller_mut_at(ctx, st, rn, n) {
+        return Some(v);
+    }
+    let at = frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n))?;
+    frame_arg(st, at, n, alloc)
+}
+
 fn scalar_env(
     ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, alloc: bool,
 ) -> Result<HashMap<String, SpecVal>, String> {
@@ -1398,7 +1397,7 @@ fn scalar_env(
             ArgKind::Out(_) => continue,
             ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => read_arg(ctx, st, &a.kind, rn, runs, alloc),
-            ArgKind::Inout(cnt) => caller_mut_at(ctx, st, rn, *cnt).map(|(_, _, v, _)| v),
+            ArgKind::Inout(cnt) => changed_arg(ctx, st, rn, *cnt, alloc),
         };
         env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
     }
@@ -1445,52 +1444,14 @@ fn assume_result(
     Ok(())
 }
 
-pub fn ret_post_env(ctx: &FnCtx<'_>, st: &SymState) -> HashMap<String, SpecVal> {
-    let mut env = HashMap::new();
-    let arg_regs = callee_arg_regs(ctx.is_arm, ctx.fn_decl);
-    for (a, rn) in ctx.fn_decl.args.iter().zip(&arg_regs) {
-        if matches!(a.kind, ArgKind::Number) {
-            env.insert(a.name.clone(), SpecVal::Row(ctx.entry_regs[rn].clone()));
+/// The names of what was given, and the number returned by its names, where there is one. (`Contract.withResult`)
+pub fn with_result(c: &FnDecl, result: &Row, mut given: HashMap<String, SpecVal>) -> HashMap<String, SpecVal> {
+    if c.returns.is_some() || c.result.is_some() {
+        for name in std::iter::once("result").chain(c.result.as_deref()) {
+            given.insert(name.to_string(), SpecVal::Row(result.clone()));
         }
     }
-    let has_res = ctx.fn_decl.returns.is_some() || ctx.fn_decl.result.is_some();
-    if has_res {
-        let rv = SpecVal::Row(st.regs[&ctx.ret_reg].clone());
-        env.insert("result".to_string(), rv.clone());
-        if let Some(ref rnm) = ctx.fn_decl.result {
-            if rnm != "result" {
-                env.insert(rnm.clone(), rv);
-            }
-        }
-    }
-    env
-}
-
-fn call_post_env(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_arg_regs: &[String],
-    pre_regs: &HashMap<String, Row>,
-    post_st: &SymState,
-) -> HashMap<String, SpecVal> {
-    let mut env = HashMap::new();
-    for (a, rn) in c.args.iter().zip(c_arg_regs) {
-        if matches!(a.kind, ArgKind::Number) {
-            env.insert(a.name.clone(), SpecVal::Row(pre_regs[rn].clone()));
-        }
-    }
-    let has_res = c.returns.is_some() || c.result.is_some();
-    if has_res {
-        let ret_reg = callee_ret_reg(ctx.is_arm, c);
-        let rv = SpecVal::Row(post_st.regs[&ret_reg].clone());
-        env.insert("result".to_string(), rv.clone());
-        if let Some(ref rnm) = c.result {
-            if rnm != "result" {
-                env.insert(rnm.clone(), rv);
-            }
-        }
-    }
-    env
+    given
 }
 
 /// A call, with what every rule for it needs.
@@ -1535,8 +1496,7 @@ impl<'a> Call<'a> {
         self.after(st);
         let ids = new_words(st, t.n / 4, promises);
         let says = std::iter::once(Says::Words(ids)).chain(says).collect();
-        let bounds = bounds_at(self.c, self.runs, t.at);
-        st.write(Piece { bounds, ..Piece::new(t.area, r_const_i64(t.at), r_const_u64(t.n as u64), says, self.quiet) });
+        st.write(Piece::new(t.area, r_const_i64(t.at), r_const_u64(t.n as u64), says, self.quiet));
     }
 
     /// The called function writes the `n` bytes from the place `at` of an area on, and may read them. What it is given is known as values, and its contract says
@@ -1546,15 +1506,12 @@ impl<'a> Call<'a> {
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
-        let bounds = bounds_at(self.c, self.runs, at);
         if let Some(value) = of_all(n, parts) {
-            return promised(self.ctx, &env, st, value, (area, at, n), (bounds, self.quiet), stream);
+            return promised(self.ctx, &env, st, value, (area, at, n), self.quiet, stream);
         }
-        st.write(Piece { bounds: bounds.clone(), ..Piece::new(area, r_const_i64(at), r_const_u64(n as u64), Vec::new(), false) });
+        st.write(Piece::new(area, r_const_i64(at), r_const_u64(n as u64), Vec::new(), false));
         for &(o, m, value) in parts {
-            let at = at + o as i64;
-            let within = |b: &&(Int, usize, Int)| Int::from(at) <= b.0 && &b.0 + b.1 <= Int::from(at) + m;
-            promised(self.ctx, &env, st, value, (area, at, m), (bounds.iter().filter(within).cloned().collect(), self.quiet), stream)?;
+            promised(self.ctx, &env, st, value, (area, at + o as i64, m), self.quiet, stream)?;
         }
         Ok(())
     }
@@ -1676,7 +1633,6 @@ pub fn do_sym_call(
 
     needs_of(ctx, c)?;
     sym_know(&mut st, stream, 200)?;
-    let pre_regs = st.regs.clone();
     let cenv_num: HashMap<String, Row> = c
         .args
         .iter()
@@ -1713,14 +1669,14 @@ pub fn do_sym_call(
     let quiet = check_call_quiet_with_hidden(ctx, &st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm);
     let clean_ret = call_returns_clean(ctx, &st, c, &c_arg_regs, &cruns, callee_nm);
     let mut said = Ok(());
-    if !c.post_facts.is_empty() {
+    if !is_tail && !c.post_facts.is_empty() {
         let has_res = c.returns.is_some() || c.result.is_some();
         let pre_marks = &st.marks;
         let clean_name = |x: &str| {
             if has_res && (x == "result" || c.result.as_deref() == Some(x)) {
                 clean_ret
             } else {
-                c.args
+                !c.places.iter().any(|p| p.0 == x) && c.args
                     .iter()
                     .zip(&c_arg_regs)
                     .find(|(a, _)| matches!(a.kind, ArgKind::Number) && a.name == x)
@@ -1732,6 +1688,11 @@ pub fn do_sym_call(
         }
     }
 
+    // what it was given, by its names, where what it promises beside equations speaks of it (`Core.givenAtCall`)
+    let given = if c.post_facts.is_empty() { HashMap::new() } else { call.env(&mut st, true)? };
+    // where each array lies that it is given to write (`Core.runLies`)
+    let size = |a: &FnArg| match a.kind { ArgKind::Out(n) | ArgKind::Inout(n) => Some(n), _ => None };
+    let runs: HashMap<String, (Area, i64)> = c.args.iter().zip(&c_arg_regs).filter_map(|(a, r)| Some((a.name.clone(), array_place(ctx, &st, r, size(a)?)?))).collect();
     call.run(&mut st, stream)?;
     apart?;
     quiet?;
@@ -1742,6 +1703,8 @@ pub fn do_sym_call(
     if c.post_facts.is_empty() {
         return Ok(vec![st]);
     }
-    let cpost_env = call_post_env(ctx, c, &c_arg_regs, &pre_regs, &st);
-    assume_facts_many(ctx, &c.post_facts, &cpost_env, vec![st], stream)
+    let mut names = given;
+    names.extend(at_places(ctx, &|run| runs.get(run).copied(), &c.places, &mut st, stream)?);
+    let names = with_result(c, &st.regs[&callee_ret_reg(ctx.is_arm, c)], names);
+    assume_facts_many(ctx, &c.post_facts, &names, vec![st], stream)
 }

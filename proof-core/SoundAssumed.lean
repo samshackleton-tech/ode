@@ -341,9 +341,8 @@ theorem keeps_rename (c : Contract) : (c.rename r).keeps = c.keeps := by
   rfl
 
 theorem postEnv_rename (c : Contract) (s s' : State) : (c.rename r).postEnv s s' = c.postEnv s s' := by
-  unfold Contract.postEnv
-  have : (c.rename r).returns.isSome = c.returns.isSome := by simp only [Contract.rename, Option.isSome_map]
-  rw [this]
+  unfold Contract.postEnv Contract.withResult
+  rw [gives_rename, env_rename]
   rfl
 
 theorem envAfter_rename (c : Contract) (s s' : State) : (c.rename r).envAfter s s' = c.envAfter s s' := by

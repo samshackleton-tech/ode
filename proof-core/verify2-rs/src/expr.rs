@@ -2176,21 +2176,25 @@ fn assertion(
         return Err(format!("unsupported fact {fact:?}"));
     }
     let op = op.as_atom().ok_or("malformed fact op")?;
-    let x = eval_sexpr(ctx, a, env, st, Some(stream))?;
-    let y = eval_sexpr(ctx, b, env, st, Some(stream))?;
-    match (&x, &y) {
-        (SpecVal::Row(l), SpecVal::Row(r)) => Ok(Assertion::Rows(match op {
-            "<=" => vec![r_sub(r, l)],
-            "<" => vec![r_sub(&r_sub(r, l), &r_const_i64(1))],
-            ">=" => vec![r_sub(l, r)],
-            ">" => vec![r_sub(&r_sub(l, r), &r_const_i64(1))],
-            "==" => vec![r_sub(l, r), r_sub(r, l)],
-            _ => return Err(format!("unsupported fact op `{op}`")),
-        })),
-        (SpecVal::Call(..), SpecVal::Call(..) | SpecVal::Row(_))
-        | (SpecVal::Row(_), SpecVal::Call(..)) if op == "==" => Ok(Assertion::Equation(x, y)),
-        _ => Err(format!("expected a numerical comparison or a call equality: {fact:?}")),
+    let (x, x_hi) = eval_sexpr_mode(ctx, a, env, st, Some(stream), false)?;
+    let (y, y_hi) = eval_sexpr_mode(ctx, b, env, st, Some(stream), false)?;
+    if op == "==" {
+        return match (&x, &y) {
+            (SpecVal::Row(l), SpecVal::Row(r)) => Ok(Assertion::Rows(vec![r_sub(l, r), r_sub(r, l)])),
+            (SpecVal::Call(..), SpecVal::Call(..) | SpecVal::Row(_)) | (SpecVal::Row(_), SpecVal::Call(..)) => Ok(Assertion::Equation(x, y)),
+            _ => Err(format!("expected a numerical comparison or a call equality: {fact:?}")),
+        };
     }
+    // an order is one of two numbers: of the use of a definition the proof says how its value is known
+    let l = as_num_with(ctx, x, x_hi, st, Some(stream), 64, false)?;
+    let r = as_num_with(ctx, y, y_hi, st, Some(stream), 64, false)?;
+    Ok(Assertion::Rows(vec![match op {
+        "<=" => r_sub(&r, &l),
+        "<" => r_sub(&r_sub(&r, &l), &r_const_i64(1)),
+        ">=" => r_sub(&l, &r),
+        ">" => r_sub(&r_sub(&l, &r), &r_const_i64(1)),
+        _ => return Err(format!("unsupported fact op `{op}`")),
+    }]))
 }
 
 pub const MAX_DISJ_BRANCHES: usize = 8;
@@ -2215,6 +2219,36 @@ fn check_fact_atom(
     }
 }
 
+/// The comparisons of an assertion, from left to right.
+fn comparisons<'a>(e: &'a SExpr, out: &mut Vec<&'a SExpr>) {
+    match e.as_list() {
+        Some([_, op, a, b]) if matches!(op.as_atom(), Some("&&" | "||")) => {
+            comparisons(a, out);
+            comparisons(b, out);
+        }
+        _ => out.push(e),
+    }
+}
+
+/// Row `k` of an assertion: of comparison `k / 2` the first or the second. (`Core.rowOf`)
+fn row_of(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+    k: usize,
+) -> Result<Row, String> {
+    let mut all = Vec::new();
+    comparisons(fact, &mut all);
+    match assertion(ctx, all.get(k / 2).ok_or("the assertion has no such comparison")?, env, st, stream)? {
+        Assertion::Rows(rows) if k % 2 < rows.len() => Ok(rows[k % 2].clone()),
+        _ => Err("the comparison has no such row".to_string()),
+    }
+}
+
+const CASES_DEPTH: usize = 8;
+
 fn check_fact_core(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
@@ -2232,41 +2266,30 @@ fn check_fact_core(
                     return check_fact_core(ctx, b, env, st, stream, promised, fuel);
                 }
                 Some("||") => {
-                    let Some(tok) = stream.peek() else {
-                        return Err("need disj\n".to_string());
+                    let Some(ProofItem::Tag(name, k)) = stream.peek().cloned() else {
+                        return Err(if stream.peek().is_none() { "need disj\n" } else { "left, right, or cases is expected" }.to_string());
                     };
                     stream.pos += 1;
-                    return match tok {
-                        ProofItem::Tag(nm, 0) if nm == "left" => {
-                            check_fact_core(ctx, a, env, st, stream, promised, fuel)
-                        }
-                        ProofItem::Tag(nm, 0) if nm == "right" => {
-                            check_fact_core(ctx, b, env, st, stream, promised, fuel)
-                        }
-                        ProofItem::Tag(nm, _) if nm == "split" => {
-                            if fuel == 0 {
-                                return Err("disjunctive split depth limit exceeded".to_string());
-                            }
-                            let row = match stream.pop()? {
-                                ProofItem::Know(r) => r.clone(),
-                                _ => return Err("split expects a row (`k ...`)".to_string()),
-                            };
-                            if row.max_var() > st.nvars {
-                                return Err("split row references an unknown variable".to_string());
-                            }
-                            let mut st_pos = st.clone();
-                            st_pos.facts.push(row.clone());
-                            check_fact_core(ctx, fact, env, &mut st_pos, stream, promised, fuel - 1)?;
-                            let mut st_neg = st.clone();
-                            st_neg.facts.push(r_sub(&r_const_i64(-1), &row));
-                            check_fact_core(ctx, fact, env, &mut st_neg, stream, promised, fuel - 1)?;
-                            Ok(())
-                        }
-                        _ => Err(
-                            "expected `left`, `right`, or `split` for a disjunctive assertion"
-                                .to_string(),
-                        ),
-                    };
+                    if name == "left" {
+                        return check_fact_core(ctx, a, env, st, stream, promised, fuel);
+                    }
+                    if name == "right" {
+                        return check_fact_core(ctx, b, env, st, stream, promised, fuel);
+                    }
+                    if name != "cases" {
+                        return Err("left, right, or cases is expected".to_string());
+                    }
+                    if fuel == 0 {
+                        return Err("too many cases in one assertion".to_string());
+                    }
+                    // all of it is shown twice: where row `k` of it is no less than zero, and where it is less
+                    let row = row_of(ctx, fact, env, st, stream, k)?;
+                    for case in [row.clone(), r_sub(&r_const_i64(-1), &row)] {
+                        let mut st = st.clone();
+                        st.facts.push(case);
+                        check_fact_core(ctx, fact, env, &mut st, stream, promised, fuel - 1)?;
+                    }
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -2284,7 +2307,7 @@ pub fn check_fact(
     stream: &mut ProofStream<'_>,
     promised: bool,
 ) -> Result<(), String> {
-    check_fact_core(ctx, fact, env, st, stream, promised, 4)
+    check_fact_core(ctx, fact, env, st, stream, promised, CASES_DEPTH)
 }
 
 pub fn assume_fact(

@@ -193,7 +193,24 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
+partial def shown : SExpr → String
+  | .num n => s!"(num {n})"
+  | .name x => s!"(name {x})"
+  | .bin op a b => s!"(bin {op} {shown a} {shown b})"
+  | .ifx c a b => s!"(ifx {shown c} {shown a} {shown b})"
+  | .index a i => s!"(index {shown a} {shown i})"
+  | .slice a lo hi => s!"(slice {shown a} {shown lo} {shown hi})"
+  | .each e x a b => s!"(each {shown e} {x} {shown a} {shown b})"
+  | .letx x e rest => s!"(let {x} {shown e} {shown rest})"
+  | .call f args => s!"(call {f}{items args})"
+  | .list args => s!"(list{items args})"
+  | .withx a puts => s!"(with {shown a}{items puts})"
+  | e => s!"(other {repr e})"
+where items : SExpr → String
+  | .cons a rest => " " ++ shown a ++ items rest
+  | _ => ""
+
+def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "left", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   if line.any invalidRecordChar then
@@ -306,12 +323,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       throw s!"refused: invalid result interval: {line}"
     let bounds := if upper then { b with hi := some n } else { b with lo := n }
     pure { g with contract := { g.contract with retRange := bounds } }
-  | ["outbelow", name, off, sz, n] => match recordNat off, recordNat sz, recordNat n with
-    | some off, some sz, some n =>
-      if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
-        onLast fun g => { g with contract := { g.contract with outBounds := g.contract.outBounds ++ [(name, off, sz, n)] } }
-      else throw s!"cannot read {line}"
-    | _, _, _ => throw s!"cannot read {line}"
+  | ["left", name, run, off, sz] => match recordNat off, recordNat sz with
+    | some off, some sz => onLast fun g => { g with contract := { g.contract with places := g.contract.places ++ [(name, run, off, sz)] } }
+    | _, _ => throw s!"cannot read {line}"
   | ["rbelow", name, off, sz, n] => match recordNat off, recordNat sz, recordNat n with
     | some off, some sz, some n =>
       if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
@@ -509,19 +523,15 @@ def Job.finishChecked (t : Job) : Except String Job := do
       for (name, _) in terms do
         if (c.regOf name).isNone then
           throw s!"refused: a linear entry condition names no such argument `{name}` in `{f.name}`"
+    for (name, run, off, sz) in c.places do
+      if !(c.outs.any fun o => o.1 == run && off + sz ≤ o.2.2) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || c.args.any (·.1 == name) then
+        throw s!"refused: no such place in what `{f.name}` writes: `{name}`"
     if !c.postFacts.isEmpty then
-      let hasRes := c.returns.isSome || c.result.isSome
-      let numNames := c.args.filterMap fun | (n, .number) => some n | _ => none
-      if hasRes && numNames.contains "result" then
-        throw s!"refused: parameter `result` collides with return name in `postfact` of `{f.name}`"
-      if let some rn := c.result then
-        if c.args.any (fun (n, _) => n == rn) then
-          throw s!"refused: parameter `{rn}` collides with return name in `postfact` of `{f.name}`"
-      let allowed := fun x =>
-        numNames.contains x || (hasRes && (x == "result" || c.result == some x))
-      for pf in c.postFacts do
-        if !pf.isAssertOk allowed then
-          throw s!"refused: invalid scalar `postfact` in `{f.name}` (only scalar parameters, `.len`, and `result` allowed)"
+      let results := if c.givesNumber then "result" :: c.result.toList else []
+      if let some name := results.find? fun r => c.args.any (·.1 == r) then
+        throw s!"refused: parameter `{name}` collides with return name in `postfact` of `{f.name}`"
+      if !c.postFacts.all (·.isAssertOk fun x => results.contains x || c.places.any (·.1 == x) || c.args.any fun (n, k) => n == x && (match k with | .out _ => false | _ => true)) then
+        throw s!"refused: a `postfact` of `{f.name}` that is no comparison of what it is given, of its result and of places in what it writes"
   pure t.finish
 
 /-- Files and counted records use the same physical line convention.

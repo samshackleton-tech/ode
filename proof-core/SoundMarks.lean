@@ -1035,6 +1035,18 @@ theorem callerMutAt_marks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   have ad := (E.addr i0).1
   rwa [ev_const, E.addr_add i0, show a.addr ctx s0 o = st.reg r by omega] at this
 
+/-- Bytes where a register points, where `arrayQuiet` says that they may show. -/
+theorem arrayQuiet_marks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {r n : Nat} (hr : r < ctx.nreg) (h : arrayQuiet ctx s r n = true) : ∀ k, k < n → st.marks.mem (st.reg r + k) = false := by
+  unfold arrayQuiet at h
+  rcases Bool.or_eq_true .. ▸ h with h | h
+  · split at h
+    · next o hf => exact frameQuiet_marks E Mm H hr hf h
+    · cases h
+  · split at h
+    · next a o v q hcm => rw [h] at hcm; exact callerMutAt_marks E Mm H wf hr hcm
+    · cases h
+
 /-- Bytes given to a called function to read, where they are said to be quiet: they have no mark, nor have the registers that say where they are. -/
 theorem runClean_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Nat} {l : RegionLen} (h : runClean ctx s r l = true) (hr : r < ctx.nreg) (hl : ∀ lr, l = .reg lr → lr < ctx.nreg) :
@@ -1073,14 +1085,7 @@ theorem runClean_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       simp only [Row.holds, hoff, ev_sub, ev_add, ev_var, H.entry b0 hb0, RegionLen.ev_row H.entry l0 hl0, ← len] at p1 p3
       exact given hm h (by omega) (by omega)
     · split at h
-      · next n =>
-        rcases Bool.or_eq_true .. ▸ h with h | h
-        · split at h
-          · next cw sp hf _ => exact frameQuiet_marks E Mm H hr hf (Bool.and_eq_true .. ▸ h).2
-          · cases h
-        · split at h
-          · next a o v q hcm => rw [h] at hcm; exact callerMutAt_marks E Mm H wf hr hcm
-          · cases h
+      · exact arrayQuiet_marks E Mm H wf hr h
       · cases h
 
 /-- An array given to a called function, as `callQuiet` has seen to it: where its contract does not say that it is hidden, it has no mark. -/
@@ -1095,11 +1100,7 @@ theorem callQuiet_arrays {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     | true => exact absurd (List.contains_iff_mem.mp hc) hx
   have g := List.all_eq_true.mp hio (x, r, n) hm
   simp only [no, Bool.false_or] at g
-  split at g
-  · next a o v q hcm => rw [g] at hcm; exact callerMutAt_marks E Mm H wf hr hcm
-  · split at g
-    · next o hf => exact frameQuiet_marks E Mm H hr hf g
-    · cases g
+  exact arrayQuiet_marks E Mm H wf hr g
 
 /-- A byte of a read-only region of `ctx.contract` keeps its value through `afterCall` and through the caller's execution. -/
 theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)

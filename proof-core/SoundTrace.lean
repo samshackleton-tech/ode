@@ -966,13 +966,8 @@ theorem callArgClean_same {ctx : Ctx} {p : Program} {s0 st ea eb : State} {ρ : 
       | true =>
         simp only [hxn, ite_true, Bool.and_eq_true] at h
         obtain ⟨q1, h⟩ := h
-        cases hm : callerMutAt ctx s r cnt with
-        | none => rw [hm] at h; cases h
-        | some mc =>
-          obtain ⟨a, o, v, q⟩ := mc
-          rw [hm] at h; dsimp only at h; subst h
-          have same := bytes cnt q1 (callerMutAt_marks E Mm H wf (B.arg r hr).1 hm)
-          simp only [same]
+        have same := bytes cnt q1 (arrayQuiet_marks E Mm H wf (B.arg r hr).1 h)
+        simp only [same]
       | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
     | out _ =>
       simp only [envIn]

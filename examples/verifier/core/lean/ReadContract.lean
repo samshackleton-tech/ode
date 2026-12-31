@@ -201,7 +201,7 @@ end
 /-! ## The contract -/
 
 open Ode (ResultRange Kind M64)
-open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly nameResult tests within)
+open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly nameResult tests within Places placeIn named namedAll)
 open Ode.AccordRead (nodes)
 
 def asParam (q : ParamS) : Param := { name := q.name, ty := .prim "u64", vartime := q.vartime, range := q.range }
@@ -276,6 +276,33 @@ theorem stack_num (number : OExpr → Except String SExpr) (nums : List String) 
 theorem no_field (a b : OExpr) (ps : List Param) : fieldBound ps (.bin "==" a b) = .ok none := by unfold fieldBound; rfl
 theorem any_no {α : Type} (l : List α) : l.any (fun _ => false) = false := by simp
 
+theorem placeIn_none (e : OExpr) : placeIn [] e = none := by unfold placeIn; split <;> simp
+
+mutual
+/-- Where nothing is written, no element gets a name. -/
+theorem named_none : ∀ (e : OExpr) (k : Places), named [] e k = .ok (e, k)
+  | .num _, _ | .bool _, _ | .ident _, _ | .const _ _, _ => by unfold named; rw [placeIn_none]; rfl
+  | .un _ a, k | .field a _, k => by unfold named; rw [placeIn_none]; simp [named_none a k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+  | .bin _ a b, k | .index a b, k | .letx _ _ a b, k => by
+    unfold named; rw [placeIn_none]; simp [named_none a k, named_none b k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+  | .slice a b c, k | .comp a _ b c, k | .ifx a b c, k => by
+    unfold named; rw [placeIn_none]; simp [named_none a k, named_none b k, named_none c k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+  | .list es, k => by unfold named; rw [placeIn_none]; simp [namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+  | .withx a es, k => by unfold named; rw [placeIn_none]; simp [named_none a k, namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+  | .call f es, k => by
+    unfold named; rw [placeIn_none]
+    by_cases h : f = "old"
+    · subst h; rfl
+    · simp [h, namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+
+theorem namedAll_none : ∀ (es : List OExpr) (k : Places), namedAll [] es k = .ok (es, k)
+  | [], _ => by unfold namedAll; rfl
+  | e :: es, k => by unfold namedAll; simp [named_none e k, namedAll_none es k, bind, StateT.bind, Except.bind, pure, StateT.pure, Except.pure]
+end
+
+theorem run_named (e : OExpr) (k : Places) : (named [] e).run k = .ok (e, k) := named_none e k
+theorem no_name (l : List OExpr) (p : OExpr → Bool) (h : ∀ e, p e = false) : l.any p = false := by simp [h]
+
 /-- The range of a result. -/
 def rangeOf : Option (Nat × Nat) → ResultRange
   | some (lo, hi) => ⟨lo, some hi⟩
@@ -338,7 +365,9 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
     obtain ⟨q, -, e⟩ := List.mem_map.mp hx
     rw [idle]
     intro p hp s; rw [← e, flat]; rfl
-  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, any_no, Bool.false_and, none_all, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, no_field, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, ite_true]
+  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, any_no, Bool.false_and, none_all, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, no_field, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, ite_true, run_named]
+  rw [no_name _ _ (fun e => by cases e <;> rfl)]
+  simp only [Bool.not_false, Bool.and_self, ite_true]
   rw [hv]
   rotate_left
   · intro q hq

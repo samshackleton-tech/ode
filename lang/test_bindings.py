@@ -106,11 +106,9 @@ extern "C" fn apply(b: u64 in 0..256) -> u64 ensures result == plus(b) stack(0) 
                     ode_unified.parse_unified(client, str(self.entry))
 
     def test_what_was_there_at_entry_has_one_name_and_one_place(self):
-        """`old(b)` is what the `mut` parameter `b` held at entry. It stands on the right of `==`, and nothing else stands there for it."""
+        """`old(b)` is what the `mut` parameter `b` held at entry. What all of `b` becomes is said with it, and not with `b`."""
         for clauses, said in {
             "requires old(b)[0] < 3 ensures result == 0, b == old(b)": "`old\\(...\\)` has no place in a `requires`",
-            "ensures old(b)[0] == result, b == old(b)": "`old\\(...\\)` stands on the right of `==`",
-            "ensures result == b[0], b == old(b)": "write `old\\(b\\)`",
             "ensures result == 0, b == [b[0], old(b)[1]]": "write `old\\(b\\)`",
             "ensures result == old(k), b == old(b)": "can only refer to a `mut` parameter",
         }.items():

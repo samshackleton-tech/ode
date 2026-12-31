@@ -10,7 +10,7 @@ import ode_tool as tool
 
 
 class TestProofQuestions(unittest.TestCase):
-    def test_source_rejections_distinguish_constant_from_relative_bounds(self):
+    def test_a_bound_may_be_a_constant_or_another_number(self):
         import ode_unified
         field = '''record Header { block: u64, }
 fn header(out dst: Header, s: []u8)
@@ -33,22 +33,18 @@ fn write(out dst: [1]u8) ensures dst == [0] stack(32) {
 }
 '''
         for target in ('arm64', 'x86_64'):
-            for source, expected in [(field, 'upper bound for `dst.block` must be a compile-time integer'),
-                                     (nested, 'let t = sym_of(')]:
-                with self.subTest(target=target, expected=expected):
-                    with tempfile.TemporaryDirectory() as td:
-                        path = Path(td) / 'check.ode'
-                        path.write_text(source)
-                        with self.assertRaises(ode_unified.UnifiedErr) as caught:
-                            tool.compile_source(str(path), target=target)
-                    self.assertIn(expected, str(caught.exception))
-            ode_unified.parse_unified(field.replace('<= s.len', '<= 255'), '<bounds>', target=target)
-            # Two scalars may be related: this one holds for every x, and the other does not.
-            for said, shown in (('result <= x * 2048', True), ('result * 2048 <= x', False)):
-                with self.subTest(target=target, said=said), tempfile.TemporaryDirectory() as td:
-                    path = Path(td) / 'check.ode'
-                    path.write_text(result.replace('result <= x * 2048', said))
-                    self.assertEqual(tool.run_check(str(path), target=target, verifier='both')['verdict'] == 'shown', shown)
+            with tempfile.TemporaryDirectory() as td:
+                path = Path(td) / 'check.ode'
+                path.write_text(nested)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, r'let t = sym_of\('):
+                    tool.compile_source(str(path), target=target)
+                # Each holds for every input as it is written first, and not with the change.
+                for source, said, false in ((field, 'dst.block <= s.len', 'dst.block < s.len'), (field, 'dst.block <= s.len', '1 <= dst.block'),
+                                            (result, 'result <= x * 2048', 'result * 2048 <= x')):
+                    for text, shown in ((source, True), (source.replace(said, false), False)):
+                        with self.subTest(target=target, said=said if shown else false):
+                            path.write_text(text)
+                            self.assertEqual(tool.run_check(str(path), target=target, verifier='both')['verdict'] == 'shown', shown)
 
     def test_loop_can_overwrite_a_dropped_local_run(self):
         import ode_audit

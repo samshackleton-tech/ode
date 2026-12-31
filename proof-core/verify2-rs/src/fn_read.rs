@@ -439,27 +439,74 @@ fn byte_size(t: &Ty) -> u64 {
     }
 }
 
+/// `a.u64(8)`, `a[3]`: the array, the number there, of how many bytes that is a multiple, and how many bytes are read.
+fn place_in<'a>(arrays: &[&'a Param], e: &'a Ast) -> Option<(&'a Param, &'a Ast, u64, u64)> {
+    let (a, i, view) = match e {
+        Ast::Call(f, args) => match (view_width(f), args.as_slice()) {
+            (Some(n), [a, i]) => (a, i, Some(n)),
+            _ => return None,
+        },
+        Ast::Index(a, i) => (&**a, &**i, None),
+        _ => return None,
+    };
+    let Ast::Var(a) = a else { return None };
+    let p = arrays.iter().find(|p| p.name == *a)?;
+    let elem = width(p.ty.elem()) as u64 / 8;
+    if view.is_some() && elem != 1 {
+        return None;
+    }
+    let (unit, size) = view.map_or((elem, elem), |n| (1, n as u64));
+    Some((p, i, unit, size))
+}
+
+type Places = Vec<(String, String, usize, usize)>;
+
+/// A promise with a name for each element, at a number, of an array that is written: `d[3]` is the number that is left there. What `old(...)` has in it is of
+/// the entry, and stays; and where a name is bound, it is that array no more. (`FnRead.named`)
+fn named(arrays: &[&Param], e: &Ast, places: &mut Places) -> Res<Ast> {
+    if let Some((p, i, unit, size)) = place_in(arrays, e) {
+        if let Some(i) = const_of(i) {
+            let Some(at) = (i * unit).to_u64().filter(|at| at + size <= byte_size(&p.ty)) else { return no(format!("no such place in `{}`", p.name)) };
+            let x = format!("{}.{at}.{size}", p.name);
+            if !places.iter().any(|q| q.0 == x) {
+                places.push((x.clone(), p.name.clone(), at as usize, size as usize));
+            }
+            return Ok(Ast::Var(x));
+        }
+    }
+    let but = |x: &String| -> Vec<&Param> { arrays.iter().copied().filter(|p| p.name != *x).collect() };
+    let mut go = |e: &Ast| Ok::<_, String>(Box::new(named(arrays, e, places)?));
+    Ok(match e {
+        Ast::Num(_) | Ast::Bool(_) | Ast::Var(_) | Ast::Const(..) => e.clone(),
+        Ast::Call(f, _) if f == "old" => e.clone(),
+        Ast::Un(op, a) => Ast::Un(op.clone(), go(a)?),
+        Ast::Bin(op, a, b) => Ast::Bin(op.clone(), go(a)?, go(b)?),
+        Ast::Field(a, f) => Ast::Field(go(a)?, f.clone()),
+        Ast::Index(a, b) => Ast::Index(go(a)?, go(b)?),
+        Ast::Slice(a, b, c) => Ast::Slice(go(a)?, go(b)?, go(c)?),
+        Ast::If(a, b, c) => Ast::If(go(a)?, go(b)?, go(c)?),
+        Ast::Call(f, es) => Ast::Call(f.clone(), es.iter().map(|e| Ok(*go(e)?)).collect::<Res<_>>()?),
+        Ast::List(es) => Ast::List(es.iter().map(|e| Ok(*go(e)?)).collect::<Res<_>>()?),
+        Ast::With(a, puts) => Ast::With(go(a)?, puts.iter().map(|(k, v)| Ok((*go(k)?, *go(v)?))).collect::<Res<_>>()?),
+        Ast::Each(a, x, b, c) => {
+            let a = Box::new(named(&but(x), a, places)?);
+            Ast::Each(a, x.clone(), Box::new(named(arrays, b, places)?), Box::new(named(arrays, c, places)?))
+        }
+        Ast::Let(x, t, a, b) => {
+            let a = Box::new(named(arrays, a, places)?);
+            Ast::Let(x.clone(), t.clone(), a, Box::new(named(&but(x), b, places)?))
+        }
+    })
+}
+
 /// `a.u64(8) < N`, `a[3] <= N`: the place in `a` as (its first byte, how many bytes), and the first number too great.
 fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, Int)>> {
     let Ast::Bin(op, place, n) = e else { return Ok(None) };
     if op != "<" && op != "<=" {
         return Ok(None);
     }
-    let (a, i, view) = match &**place {
-        Ast::Call(f, args) => match (view_width(f), args.as_slice()) {
-            (Some(n), [a, i]) => (a, i, Some(n)),
-            _ => return Ok(None),
-        },
-        Ast::Index(a, i) => (&**a, &**i, None),
-        _ => return Ok(None),
-    };
-    let Ast::Var(a) = a else { return Ok(None) };
-    let Some(p) = arrays.iter().find(|p| p.name == *a) else { return Ok(None) };
-    let elem = width(p.ty.elem()) as u64 / 8;
-    if view.is_some() && elem != 1 {
-        return Ok(None);
-    }
-    let (unit, size) = view.map_or((elem, elem), |n| (1, n as u64));
+    let Some((p, i, unit, size)) = place_in(arrays, place) else { return Ok(None) };
+    let a = &p.name;
     let (Some(i), Some(n)) = (const_of(i), const_of(n)) else { return no(format!("a bound in `{a}` that is no number")) };
     let n = if op == "<=" { n + 1u32 } else { n };
     match (i * unit).to_u64() {
@@ -468,8 +515,7 @@ fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, 
     }
 }
 
-/// In a promise, `old(a)` is what `a` held; `a` alone would be what it holds then, which is not read. And nothing is
-/// said of what an `out` array held.
+/// In a promise, `old(a)` is what `a` held; what it holds then is said of its elements, one by one (`named`). And nothing is said of what an `out` array held.
 fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
     let all = nodes(e);
     let uses = |a: &str, es: &[&Ast]| es.iter().filter(|n| matches!(n, Ast::Var(x) if x == a)).count();
@@ -484,7 +530,7 @@ fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
     for p in ps {
         let n = uses(&p.name, &all);
         if p.mode == Mode::Out && n > 0 || p.mode == Mode::Mut && promised && n != uses(&p.name, &old) {
-            return no(format!("in a promise, what `{}` held is `old({})`, and of an `out` array it is not known", p.name, p.name));
+            return no(format!("in a promise, `{0}`, which is written, is named by its elements at numbers (`{0}[3]`), and what it held is `old({0})`; of an `out` array that is not known", p.name));
         }
     }
     Ok(())
@@ -692,16 +738,18 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             f.ensures.push((a, s_num(l), s_num(h), x));
             continue;
         }
-        if let Some(b) = field_bound(&all_but(Mode::Read), e)? {
-            f.out_bounds.push(b);
-            continue;
-        }
+        let e = &named(&all_but(Mode::Read), e, &mut f.places)?;
+        let speaks = |v: &Ast| nodes(v).iter().any(|n| matches!(n, Ast::Var(x) if f.places.iter().any(|p| p.0 == *x)));
         match e {
-            Ast::Bin(op, x, v) if op == "==" && ret.is_some() && f.returns.is_none() && matches!(&**x, Ast::Var(x) if x == "result") => {
+            Ast::Bin(op, x, v) if op == "==" && ret.is_some() && f.returns.is_none() && matches!(&**x, Ast::Var(x) if x == "result") && !speaks(v) => {
                 f.returns = Some(number(&scope, true, v)?);
                 value = Some(ds.lower(&scope, None, v)?);
             }
-            _ => f.post_facts.push(fact_of(&|e| number(&with_result, true, e), &bools, false, e)?),
+            _ => {
+                let mut names = with_result.clone();
+                names.extend(f.places.iter().map(|(x, _, _, n)| (x.clone(), Ty::Int(8 * *n as u32))));
+                f.post_facts.push(fact_of(&|e| number(&names, true, e), &bools, false, e)?);
+            }
         }
     }
     if let (Some(r), None) = (&ret, &f.returns) {
@@ -778,7 +826,7 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
     if f.ret_range.lo != 0 {
         out.push(format!("retfrom {}", f.ret_range.lo));
     }
-    out.extend(f.out_bounds.iter().map(|(x, a, b, n)| format!("outbelow {x} {a} {b} {n}")));
+    out.extend(f.places.iter().map(|(x, run, a, b)| format!("left {x} {run} {a} {b}")));
     out.extend(f.reg_bounds.iter().map(|(x, a, b, n)| format!("rbelow {x} {a} {b} {n}")));
     out.extend(f.post_facts.iter().map(|e| format!("postfact {e}")));
     out.extend(f.ensures.iter().map(|(x, lo, hi, v)| format!("ensures {x} {lo} {hi} {v}")));

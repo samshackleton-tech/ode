@@ -193,10 +193,10 @@ theorem Facts.not_mem_empty {f : Row} : ¬ f ∈ ({} : Facts) := fun h => nomatc
 theorem plain_sound {facts : Facts} {g : Row} (h : plain facts g = true) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold plain at h
-  split at h
-  next k hk => rw [ev_isConst hk]; simpa using h
-  next =>
-    obtain ⟨f, e, le⟩ := Option.any_eq_true _ _ |>.mp h
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · obtain ⟨k, hk, le⟩ := Option.any_eq_true _ _ |>.mp h
+    rw [ev_isConst hk]; exact of_decide_eq_true le
+  · obtain ⟨f, e, le⟩ := Option.any_eq_true _ _ |>.mp h
     have := Facts.found e ρ hf
     have le := of_decide_eq_true le
     simp only [ev]; omega

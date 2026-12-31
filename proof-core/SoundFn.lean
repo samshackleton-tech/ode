@@ -36,8 +36,8 @@ theorem post_extra {defs extra : List Def} {c : Contract} (h : closed defs c = t
     (hp : c.post (defs ++ extra) s s') : c.post defs s s' := by
   simp only [closed, expressions, Bool.and_eq_true, List.all_append, List.all_eq_true (p := closedSExpr _)] at h
   obtain ⟨⟨⟨⟨hr, _⟩, hf⟩, he⟩, hd⟩ := h
-  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p9, p10, p11, p12⟩ := hp
-  refine ⟨p1, p2, p3, p4, ?_, p6, ?_, p9, p10, p11, ?_⟩
+  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9, p10⟩ := hp
+  refine ⟨p1, p2, p3, p4, ?_, p6, ?_, p8, p9, ?_⟩
   · intro e eq
     exact (value_extra hd (hr e (by simp [eq])) _ _).mp (p5 e eq)
   · intro e m
@@ -46,7 +46,7 @@ theorem post_extra {defs extra : List Def} {c : Contract} (h : closed defs c = t
     have h3 := he e.value (List.mem_flatMap.mpr ⟨e, m, by simp⟩)
     simpa only [Ensure.holds, value_extra hd h1, value_extra hd h2, value_extra hd h3] using p7 e m
   · intro e m
-    exact (asserts_extra hd _ e (hf e m)).mp (p12 e m)
+    exact (asserts_extra hd _ e (hf e m)).mp (p10 e m)
 
 theorem traceAgree_extra {defs : List Def} (extra : List Def) {c : Contract} (h : closed defs c = true) {a b : State}
     (ha : c.traceAgree defs a b) : c.traceAgree (defs ++ extra) a b := by

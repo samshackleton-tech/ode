@@ -2176,8 +2176,7 @@ class Prover:
                         ok[0] = True
                         return done
                 proof = proof + ["t open 0"]
-            elif what == "disj":                               # disjunctive assertion (`||`): try left arm, right arm, else split on an undecided failed condition
-                fail_cuts = []
+            elif what == "disj":                               # `a || b`: one of the two, or cases of the first comparison in it that is not decided here
                 for arm in ("t left", "t right"):
                     with self.speculative() as ok:
                         done = self.solve(proof + [arm], allow_split=allow_split,
@@ -2185,29 +2184,18 @@ class Prover:
                         if done is not None:
                             ok[0] = True
                             return done
-                        last_r = parse_reply(self.last)
-                        if last_r.is_need("entail") and last_r.raw_goals:
-                            arm_facts = [parse_row(f, last_r.sparse_rows) for f in last_r.raw_facts]
-                            g = parse_row(last_r.raw_goals[0], last_r.sparse_rows)
-                            fail_cuts.append((arm_facts, g))
-                if split_depth < 4:
-                    seen_cuts = set()
-                    for arm_facts, g in fail_cuts:
-                        if not g.c:
-                            continue
-                        row_s = row_text(dict(g.c), g.k)
-                        if row_s in seen_cuts:
-                            continue
-                        seen_cuts.add(row_s)
-                        # Only split on a genuinely undecided linear cut (both g >= 0 and -1 - g >= 0 feasible).
-                        if refutation(arm_facts + [g]) is not None or refutation(arm_facts + [negation(g)]) is not None:
-                            continue
-                        with self.speculative() as ok:
-                            done = self.solve(proof + ["t split", "K " + row_s], allow_split=allow_split,
-                                              split_depth=split_depth + 1, in_spec=in_spec)
-                            if done is not None:
-                                ok[0] = True
-                                return done
+                for k in itertools.count():
+                    cases = proof + [f"t cases {k}"]
+                    rep = parse_reply(self.ask(cases))
+                    if rep.is_refused:                         # (an order has one row, an equation of numbers two, and one with a definition none)
+                        if "has no such comparison" in rep.raw: break
+                        continue
+                    if rep.is_need("disj"):
+                        row, *facts = (parse_row(f, rep.sparse_rows) for f in rep.raw_facts)
+                        if refutation(facts + [row]) is not None or refutation(facts + [negation(row)]) is not None: continue
+                    done = self.solve(cases, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                    if done is not None: return done
+                    break
                 self.fail(proof, said, in_spec=in_spec)
                 return None
             elif what == "spec":

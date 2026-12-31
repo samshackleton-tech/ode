@@ -1783,15 +1783,11 @@ def check_module(file_ast):
                         part = promised_part(e)
                         what = e.lhs if isinstance(e, BinExpr) and e.op == "==" else None
                         whose = what.base if isinstance(what, FieldExpr) else what
-                        allows_old_rhs = part is not None or isinstance(whose, IdentExpr) and (
-                            whose.name in mut_caps or whose.name in out_caps
-                            or (fn.ret is not None and what is whose and whose.name == "result" and bool(mut_caps))
-                        )
+                        of_array = part is not None or isinstance(whose, IdentExpr) and (whose.name in mut_caps or whose.name in out_caps)
                         _check_promised_size(e, env_types, spec_fns, structs, consts, src)
                         _check_given_arrays(e, {nm: (value_type(ty, consts), None) for nm, ty in env_types.items()}, _types_of(spec_fns, consts), src)
-                        _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
-                        if allows_old_rhs:
-                            _check_old_usage(e.rhs, mut_caps, None, src)
+                        _check_old_usage(e, mut_caps, None, src)
+                        if of_array:
                             _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, "on the right-hand side of `ensures`", src)
 
             if fn.body is None:

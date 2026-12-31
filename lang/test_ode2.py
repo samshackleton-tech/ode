@@ -827,7 +827,7 @@ extern "C" fn c19_all_fixes(out dst: [16]u8, fixed_in: [16]vartime u8, x: vartim
 """
         _pack_both(src, "c19_all_fixes")
 
-        # 2. Negative regressions: mismatched prefix bounds, residual `ensures` inequalities,
+        # 2. Negative regressions: mismatched prefix bounds,
         #    field/spec-call in `requires`, `stack(arch)` in Ode 2.0, `const` without type,
         #    `for arm64` before `{`, oblivious `out` struct taint, and real call in `select` arm.
         neg_cases = [
@@ -840,15 +840,6 @@ fn f(out dst: [16]u8) ensures dst == zeros16() stack(0) {
 }
 """,
                 "must match left slice bound",
-            ),
-            (
-                "residual_ensures_ineq",
-                """
-record Pair { a: u64, b: u64, }
-fn f(out dst: Pair) ensures dst.a == 1, dst.b == 2, dst.a > 10 stack(0) { dst.a := 1
- dst.b := 2 }
-""",
-                "unsupported `ensures dst.a > 10`",
             ),
             (
                 "field_read_in_requires",
@@ -2203,7 +2194,7 @@ extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: 
             self.assertIn("gs 18446744073709551615 ", err, f"expected downstream 2^64-1 overflow diag, got:\n{err[:400]}")
 
     def test_20_out_struct_refinement_bounds(self):
-        # Symmetric `out Struct` (`outbelow`) and `Struct` (`rbelow`) field refinements
+        # The range of a field: promised of an `out` record, and asked of one that is read (`rbelow`)
         # (`u64 in 0..B`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
         # across Lean (`Core.lean`/`Sound*.lean`) and Rust (`verify2-rs`), including:
         # 1. `out Struct` -> sub-call propagation -> what the caller knows of its array
@@ -2386,12 +2377,12 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
                 ode2_lower.lower_ode2_source(bad_clause, "bad.ode")
             self.assertIn(want_err, str(cm.exception))
 
-        # Direct Lean `accord-verify-lean` refuses unknown run and out-of-range offset on `outbelow` (parity with verify2-rs)
+        # `accord-verify-lean` refuses a promise about a place in no array that is written, or past its end (as verify2-rs does)
         import subprocess
         lean_bin = os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "accord-verify-lean")
         for stmt_extra, want_msg in [
-            ("outbelow otu 0 1 2", "unknown output run"),
-            ("outbelow out 8 1 2", "extends past its output run"),
+            ("left x otu 0 1", "no such place"),
+            ("left x out 8 1", "no such place"),
         ]:
             with tempfile.TemporaryDirectory() as td:
                 sp_p = os.path.join(td, "s.stmt")
@@ -2405,7 +2396,7 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
                 self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn(want_msg, r.stdout + r.stderr)
 
-    def test_21_derive_divmod_carry_chain_outbelow(self):
+    def test_21_derive_divmod_carry_chain_to_a_promise(self):
         # Regression for `prove.py:derive_divmod` Step 1 (`iters < 32`) + Step 2 (`min` unit-coeff
         # substitution order): a 5-limb 51-bit carry propagation chain storing all 5 words into an
         # `out Five` with `w4: u64 in 0..=B` requires telescoping the 8-byte store of `r4` alongside

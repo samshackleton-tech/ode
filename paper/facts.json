@@ -72,14 +72,14 @@
   },
   "frontend": {
     "files": 13,
-    "lines": 9761
+    "lines": 9775
   },
   "lean": {
-    "core_lines": 8339,
+    "core_lines": 8346,
     "model_files": 21,
-    "model_lines": 17761,
+    "model_lines": 17794,
     "sound_files": 30,
-    "sound_lines": 53473
+    "sound_lines": 53319
   },
   "quad": {
     "arm64_id": "oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua",
@@ -87,7 +87,7 @@
   },
   "rust": {
     "files": 22,
-    "lines": 20247
+    "lines": 20250
   },
   "tables": {
     "arm64_rows": 86,

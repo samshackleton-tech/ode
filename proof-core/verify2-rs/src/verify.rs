@@ -13,14 +13,14 @@ use crate::assumed;
 use crate::blake3::contract_id;
 use crate::calls::{
     callee_arg_regs, callee_keeps_list, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
-    do_sym_call, ret_post_env, row_const_diff, validate_calling_conv,
+    do_sym_call, row_const_diff, validate_calling_conv, with_result,
 };
 use crate::expr::{
-    check_fact, entail, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    check_fact, entail, eval_sexpr, expand_eq, find_out_run, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
     weval,
 };
-use crate::memory::{settle, store_number, store_words};
-use crate::outputs::{check_ensures, check_out_bounds};
+use crate::memory::{settle, store_number, store_words, Area};
+use crate::outputs::{at_places, check_ensures};
 use crate::places::{arrival, arrive_again, env_of, first_coming, general_states, join_first};
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, ProofItem, ProofSection,
@@ -185,7 +185,6 @@ fn check_return_body(
             entail(&st_r.facts, &goal, stream)?;
         }
     }
-    check_out_bounds(ctx, st_r, stream)?;
     if let Some(ret_e) = ctx.fn_decl.returns.as_ref().filter(|e| !returns_word(ctx, st_r, e)) {
         let want = eval_sexpr(ctx, ret_e, &ctx.env, st_r, Some(stream))?;
         // as Lean's `symReturnBody`: a number, or a use of a definition
@@ -196,9 +195,12 @@ fn check_return_body(
         expand_eq(ctx, &want, &rv, st_r, stream)?;
     }
     if !ctx.fn_decl.post_facts.is_empty() {
-        let penv = ret_post_env(ctx, st_r);
+        let own = |run: &str| find_out_run(ctx, run).map(|(w, _)| (Area::Out(w), 0));
+        let mut names = ctx.env.clone();
+        names.extend(at_places(ctx, &own, &ctx.fn_decl.places, st_r, stream)?);
+        let names = with_result(ctx.fn_decl, &st_r.regs[&ctx.ret_reg], names);
         for pf in &ctx.fn_decl.post_facts {
-            check_fact(ctx, pf, &penv, st_r, stream, true)?;
+            check_fact(ctx, pf, &names, st_r, stream, true)?;
         }
     }
     Ok(())
@@ -614,9 +616,6 @@ fn explore(
                         if (c.machine == "arm64") != ctx.is_arm {
                             return Err(format!("tail callee `{tval_str}` targets a different machine"));
                         }
-                        if !c.post_facts.is_empty() || !ctx.fn_decl.post_facts.is_empty() {
-                            return Err(format!("tail call with `postfact` not supported"));
-                        }
                         let c_keeps = callee_keeps_set(ctx.is_arm, c);
                         for r in &ctx.callee_saved {
                             if !c_keeps.contains(r) {
@@ -631,12 +630,12 @@ fn explore(
                         }
                         check_frame_restored(ctx, &st, "tail call")?;
                         check_return_marks(ctx, &st, "tail call")?;
-                        let mut gs = do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)?;
-                        let mut st = gs.pop().ok_or("tail call produced no state")?;
-                        if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
-                            return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
+                        for mut st in do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)? {
+                            if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
+                                return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
+                            }
+                            check_return_split(ctx, &mut st, stream, 8)?;
                         }
-                        check_return_split(ctx, &mut st, stream, 8)?;
                         return Ok(());
                     }
 
@@ -1506,28 +1505,17 @@ i 8 12 .ret
     }
 
     #[test]
-    fn refuses_malformed_outbelow_and_rbelow_clauses() {
-        // 1. Parser rejects u64::MAX offset overflow on outbelow / rbelow instead of panicking or wrapping.
-        let overflow_out = "fn f\nmachine x86-64\narg out out 8\noutbelow out 18446744073709551615 1 2\nstack 0\ni 0 1 .ret\n";
+    fn refuses_malformed_places_and_rbelow_clauses() {
+        // 1. A place or a bound at u64::MAX is refused, and no sum of it goes over.
+        let overflow_out = "fn f\nmachine x86-64\narg out out 8\nplace x out 18446744073709551615 1\nstack 0\ni 0 1 .ret\n";
         assert!(parse_statement_str(overflow_out).is_err());
         let overflow_reg = "fn f\nmachine x86-64\narg p bytes_const 8\nrbelow p 18446744073709551615 1 2\nstack 0\ni 0 1 .ret\n";
         assert!(parse_statement_str(overflow_reg).is_err());
 
-        // 2. Return check refuses misspelled run name and out-of-range offset (never silently skips).
-        let base_stmt = |extra: &str| {
-            format!(
-                "fn f\nmachine x86-64\narg out out 8\n{extra}\nstack 0\ni 0 1 .ret\n"
-            )
-        };
-        let tab = x86_table();
-        let pf = parse_proof_str("for f\n").expect("pf");
-        for (label, extra, want) in [
-            ("unknown_run", "outbelow otu 0 1 2", "unknown output run"),
-            ("past_end", "outbelow out 8 1 2", "extends past its output run"),
-        ] {
-            let st = parse_statement_str(&base_stmt(extra)).expect(label);
-            let err = verify_statement(&tab, &st, &pf).expect_err(label);
-            assert!(err.contains(want), "{label}: expected `{want}`, got: {err}");
+        // 2. A place in no array that is written, past its end, of no width, or with the name of a parameter, is refused.
+        for extra in ["left x otu 0 1", "left x out 8 1", "left x out 5 4", "left x out 0 3", "left x out 0 0", "left out out 0 1"] {
+            let err = parse_statement_str(&format!("fn f\nmachine x86-64\narg out out 8\n{extra}\nstack 0\ni 0 1 .ret\n")).expect_err(extra);
+            assert!(err.contains("no such place"), "{extra}: {err}");
         }
     }
 

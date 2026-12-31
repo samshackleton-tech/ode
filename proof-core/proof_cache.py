@@ -84,7 +84,7 @@ _BRANCH = re.compile(r'(i \d+ \d+ (?:needs=\S+ )?\.(?:call|jmp|bl|b) )(\S+)')
 
 
 def _params(lines):
-    names = (line.split()[1] for line in lines if line.startswith('arg '))
+    names = (line.split()[1] for line in lines if line.startswith(('arg ', 'left ')))
     return {name: f'__P{i}__' for i, name in enumerate(names)}
 
 
@@ -95,10 +95,10 @@ def _contract_line(line, defs, params):
     tag = fields[0]
     if tag == 'arg':
         slots = (1, 3)  # name and optional slice length
-    elif tag in ('below', 'rbelow', 'outbelow', 'atleast', 'align',
+    elif tag in ('below', 'rbelow', 'atleast', 'align',
                  'ensures', 'fndecreases'):
         slots = (1,)
-    elif tag == 'disjoint':
+    elif tag in ('disjoint', 'left'):
         slots = (1, 2)
     elif tag in ('stackbits', 'stacklin'):
         slots = (2,)

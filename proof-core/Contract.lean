@@ -288,8 +288,8 @@ structure Contract where
   args : List (String × Kind)
   returns : Option SExpr
   retRange : ResultRange := {}
-  outBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): at return, load s'.mem (s.reg r + off) sz < n
-  postFacts : List SExpr := []         -- scalar-only return assertions (`postfact EXPR`: atomic, `&&`, `||`)
+  postFacts : List SExpr := []         -- what is promised beside equations: assertions (comparisons, `&&`, `||`) about what was given, the result, and `places`
+  places : List (String × String × Nat × Nat) := []  -- (a name, run, off, sz): in `postFacts` the name is the number that sz bytes of the run make from off on, at return
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
@@ -597,20 +597,22 @@ def SExpr.isAssertOk (ok : String → Bool) : SExpr → Bool
     a.namesOk ok [] && b.namesOk ok []
   | _ => false
 
-/-- Scalar-only argument environment at entry `s` (number arguments only — no buffer/region bindings). -/
-def scalarEnvIn : List (String × Kind) → List Nat → State → List (String × Val)
-  | (x, .number) :: args, r :: regs, s => (x, .int (s.reg r)) :: scalarEnvIn args regs s
-  | _ :: args, _ :: regs, s => scalarEnvIn args regs s
-  | _, _, _ => []
-
-/-- Concrete scalar postcondition environment for `postFacts`: entry scalar args plus `result` / `c.result`
-at return `s'` when the contract declares a scalar return (`returns` or `result`). -/
-def Contract.postEnv (c : Contract) (s s' : State) : List (String × Val) :=
-  let base := scalarEnvIn c.args c.argRegs s
-  let withRes := if c.returns.isSome || c.result.isSome then ("result", .int (s'.reg c.retReg)) :: base else base
+/-- The names of what was given, and before them the number returned, where there is one: as `result`, and by the name that `returns` gives it. -/
+def Contract.withResult {α : Type} (c : Contract) (v : α) (env : List (String × α)) : List (String × α) :=
+  let env := if c.givesNumber then ("result", v) :: env else env
   match c.result with
-  | some rn => if rn == "result" then withRes else (rn, .int (s'.reg c.retReg)) :: withRes
-  | none => withRes
+  | some name => if name == "result" then env else (name, v) :: env
+  | none => env
+
+/-- Where a run lies that the function is given to write: what its register held at entry. -/
+def Contract.runAt (c : Contract) (s : State) (run : String) : Option Nat := (c.outs.find? (·.1 == run)).map fun o => s.reg o.2.1
+
+/-- The numbers that the function leaves at the places of which its promises speak, by their names. -/
+def Contract.atPlaces (c : Contract) (s s' : State) : List (String × Val) :=
+  c.places.filterMap fun (x, run, off, sz) => (c.runAt s run).map fun a => (x, .int (load s'.mem (a + off) sz))
+
+/-- What the names of an assertion among the promises stand for: numbers and arrays as they were at entry, what is returned, and what is left at `places`. -/
+def Contract.postEnv (c : Contract) (s s' : State) : List (String × Val) := c.withResult (.int (s'.reg c.retReg)) (c.atPlaces s s' ++ c.env s)
 
 /-- What the function leaves, `s` being the state at entry: it has returned to its caller (`backTo`) with the
 stack pointer above the return address (on AArch64: where it was), the registers a callee keeps as they
@@ -626,8 +628,6 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ e ∈ c.ensures, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   c.retRange.contains (s'.reg c.retReg) ∧
-  (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
-    ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b) ∧
   (∀ e ∈ c.postFacts, Asserts defs (c.postEnv s s') e)
 
 /-- Does scalar parameter `x` name the length of a declared region (`a: x bytes`)? -/

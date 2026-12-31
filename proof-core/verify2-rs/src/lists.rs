@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 
-use crate::arith::{parse_int, r_const_i64, r_const_u64, Int, Row};
+use crate::arith::{parse_int, r_const_i64, r_const_u64, Row};
 use crate::accord_read::{atom, s_name, s_num, slist};
 use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, DEEP, LIST};
 use crate::memory::{Area, Piece, Says};
@@ -285,7 +285,7 @@ pub fn lists_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], n: usize, at: i64) -
 /// both. (What a definition gives is worked out where it is asked for, not here.) (`Core.promised`)
 pub fn promised(
     ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, e: &SExpr, (area, at, n): (Area, i64, usize),
-    (bounds, quiet): (Vec<(Int, usize, Int)>, bool), stream: &mut ProofStream<'_>,
+    quiet: bool, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let lo = r_const_i64(at);
     let followed = if !is_value(e) && is_each(ctx, DEEP, BYTES, e) {
@@ -307,7 +307,7 @@ pub fn promised(
             list.into_iter().chain([Says::Value(v, lo.clone())]).collect()
         }
     };
-    st.write(Piece { bounds, ..Piece::new(area, lo, r_const_u64(n as u64), says, quiet) });
+    st.write(Piece::new(area, lo, r_const_u64(n as u64), says, quiet));
     Ok(())
 }
 

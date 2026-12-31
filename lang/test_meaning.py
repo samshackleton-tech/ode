@@ -35,6 +35,7 @@ import ode_fit
 import ode_tool
 import odec
 from refute_conc import _parse_arg_kind, _to_int
+from statement import term
 
 VERIFIERS = {"lean": ROOT / "proof-core" / ".lake" / "build" / "bin" / "accord-verify-lean",
              "rust": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "accord-verify-rust"}
@@ -313,28 +314,6 @@ class Printed(Function):
         return {"result" if k[0] == "result" else k: [_to_int(x) for x in v] if isinstance(v, list) else _to_int(v) for k, v in out.items()}
 
 
-def term(text):
-    """The bracketed form that both verifiers print, as the terms of `kcheck/ode.py`."""
-    stack = [[]]
-    for t in re.findall(r"[()]|[^\s()]+", text):
-        if t == "(": stack.append([])
-        elif t == ")": x = stack.pop(); stack[-1].append(x)
-        else: stack[-1].append(t)
-    def of(x):
-        k, *a = x
-        if k == "num": return "num", int(a[0])
-        if k == "name": return "name", a[0]
-        if k == "bin": return "bin", a[0], of(a[1]), of(a[2])
-        if k in ("ifx", "index", "slice"): return (k, *map(of, a))
-        if k == "each": return "each", of(a[0]), a[1], of(a[2]), of(a[3])
-        if k == "let": return "let", a[0], of(a[1]), of(a[2])
-        if k == "call": return "call", a[0], [of(y) for y in a[1:]]
-        if k == "list": return "list", [of(y) for y in a]
-        if k == "with": return "with", of(a[0]), [(of(y), of(z)) for y, z in zip(a[1::2], a[2::2])]
-        raise ValueError(k)
-    return of(stack[0][0])
-
-
 def hold(case, r, tries):
     """How many inputs were compared, and the first one for which the translation says something else (or nothing)."""
     n = 0
@@ -386,11 +365,14 @@ class Conditions:
     def __init__(self, r):
         self.r, self.widths = r, {x: r.choice((8, 16, 32, 64, 64)) for x in "xyz"[:r.randint(1, 3)]}
         types = {x: r.choice((t, t, t, f"u64 in {r.choice(self.NEAR[:6])}..{r.choice(self.NEAR[5:8])}", f"{{ v: {t} | {self.condition(['v'], 1)} }}")) for x, w in self.widths.items() for t in [given(w)]}
-        names, words = [*types, "s.len"], [*(held(x, w) for x, w in self.widths.items()), "s.len", "result"]
+        names, words = [*types, "s.len"], [*(held(x, w) for x, w in self.widths.items()), "s.len", "result", "b.u32(3)"]
+        written = len(types) == 1                                 # (six registers hold what is given)
+        if written: words += ["m[1]", "old(m)[2]", "o.u16(1)"]
         asks = [r.choice((self.condition(names, 1), f"b[{r.randrange(16)}] < {r.choice((1, 9, 255))}", f"b.u16({r.randrange(15)}) <= {r.choice(self.NEAR[:10])}")) for _ in range(r.randint(0, 3))]
         says = f"result {r.choice(('<=', '>=', '!=', '<'))} {self.sum(names, 1)}"
-        self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8) -> u64 {{\n" + "".join(f"    requires {a}\n" for a in asks)
-                     + f"    ensures {says} || {self.condition(words, 2, True)}\n    stack(0)\n}}\n")
+        # `m` and `o` are as they were, so what is promised of them speaks of the same numbers.
+        self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8{", mut m: [3]u32, mut o: [4]u8" * written}) -> u64 {{\n" + "".join(f"    requires {a}\n" for a in asks)
+                     + "    ensures m == old(m)\n    ensures o == old(o)\n" * written + f"    ensures {says} || {self.condition(words, 2, True)}\n    stack(0)\n}}\n")
 
     def sum(self, names, d, wide=False):
         """A sum of multiples of numbers; if `wide`, any number that can be worked out from them."""
@@ -407,7 +389,8 @@ class Conditions:
 
     def inputs(self):
         near = lambda w: (self.r.choice(self.NEAR) * self.r.choice((1, 1, 1, 3)) + self.r.choice((-1, 0, 0, 1))) % (1 << w) if self.r.random() < .6 else self.r.randrange(12)
-        return {**{x: near(w) for x, w in self.widths.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
+        return {**{x: near(w) for x, w in self.widths.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "m": [near(32) for _ in range(3)],
+                "o": [self.r.choice((0, 1, 255)) for _ in range(4)], "result": near(64)}
 
     def meant(self, values, text=None):
         """(may it be called with these, or None where that has no value; is what it promises kept). Of another text, in which the parameters may have other names, the same."""
@@ -427,7 +410,7 @@ class Conditions:
 
     def made(self, printed, values):
         """The same of the lines that a verifier printed."""
-        spec, env = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n"), {**values, "s_len": len(values["s"])}
+        spec, env = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n"), {**values, "s_len": len(values["s"]), "m": [b for w in values["m"] for b in w.to_bytes(4, "little")]}
         asked = said = True
         def kept(e):                                                                      # (`Contract.Asserts`)
             if e[0] == "bin" and e[1] in ("&&", "||"): return (all if e[1] == "&&" else any)(map(kept, e[2:]))
@@ -438,6 +421,7 @@ class Conditions:
             elif what == "atleast": asked &= env[of[0]] >= int(of[1])
             elif what == "linpre": asked &= int(of[0]) + sum(env[x] * int(k) for x, k in zip(of[1::2], of[2::2])) >= 0
             elif what == "rbelow": asked &= int.from_bytes(bytes(env[of[0]][int(of[1]):int(of[1]) + int(of[2])]), "little") < int(of[3])
+            elif what == "left": env[of[0]] = int.from_bytes(bytes(env[of[1]][int(of[2]):int(of[2]) + int(of[3])]), "little")
             elif what == "postfact": said &= kept(term(" ".join(of)))
         return asked, said
 

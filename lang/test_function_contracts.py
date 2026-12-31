@@ -213,7 +213,7 @@ class TestFunctionContracts(unittest.TestCase):
         texts = KINDS + repository + written
         want = [lines_of(t) for t in texts]
         kinds = {row.split()[0] for rows in want for row in rows}
-        every = {"arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast",
+        every = {"arg", "returns", "retbelow", "retfrom", "left", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast",
                  "align", "disjoint", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"}
         self.assertEqual(kinds, every)
         for name, got in self.read(texts).items():

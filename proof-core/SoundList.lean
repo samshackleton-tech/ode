@@ -26,6 +26,24 @@ theorem findOutNamed_spec {name : String} : ∀ {l : List (String × Nat × Nat)
       have : w - k = (w - (k + 1)) + 1 := by omega
       rw [this, List.getElem?_cons_succ]; exact hr
 
+/-- It is the first run of that name. -/
+theorem findOutNamed_first {name : String} : ∀ {l : List (String × Nat × Nat)} {k w n : Nat}, findOutNamed name l k = some (w, n) →
+    ∃ r, l.find? (·.1 == name) = some (name, r, n) ∧ k ≤ w ∧ l[w - k]? = some (name, r, n)
+  | [], _, _, _, h => by simp [findOutNamed] at h
+  | (x, r, n') :: more, k, w, n, h => by
+    simp only [findOutNamed] at h
+    split at h
+    next hx =>
+      injection h with h; injection h with h1 h2; subst h1 h2
+      have : x = name := by simpa using hx
+      subst this
+      exact ⟨r, by simp, Nat.le_refl _, by simp⟩
+    next hx =>
+      obtain ⟨r', first, hk, hr⟩ := findOutNamed_first h
+      refine ⟨r', by simp only [List.find?_cons, Bool.eq_false_iff.mpr hx]; exact first, by omega, ?_⟩
+      have : w - k = (w - (k + 1)) + 1 := by omega
+      rw [this, List.getElem?_cons_succ]; exact hr
+
 /-- `e` is, the names of `env` having these values, the list of such things that has these parts as one made thing by thing, its names having the values of
 `env'`: such a list itself, an array, a list written out, or what comes after a `let` or an `if`, or what the definition or the function of the language's own
 that it uses gives, as `eachOf` follows it. -/

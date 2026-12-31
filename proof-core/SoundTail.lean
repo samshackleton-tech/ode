@@ -38,7 +38,7 @@ theorem tailFits_spec {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
   unfold tailFits at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, beq_iff_eq,
     List.all_eq_true, List.contains_iff_mem, Option.isNone_iff_eq_none, List.isEmpty_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
   refine ⟨h1, h2, h3, h4, ?_, h6, h7⟩
   intro ha
   rcases h5 with h5 | h5
@@ -179,13 +179,13 @@ theorem clear_tail {world : List Program} {ctx : Ctx} {s0 st : State} {ρ : Nat 
 /-- **A tail call.** What the rules for a call show, for the state in which the called function starts here: that contract's caller has seen to it,
 what the called function may touch this function may touch, and what the verifier holds after the call is so of every state in which it returns, looked
 at with the stack pointer where this function has it. -/
-theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {name : String} {c : Contract} {quiet : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (T : TailOk ctx s name c) {q : Program} (X : CallExtra ctx s0 st c 0 (afterTail q st)) (h : symCall' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hq : q.fits) :
+theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {name : String} {c : Contract} {quiet : Bool} {given : List (String × SVal)} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (T : TailOk ctx s name c) {q : Program} (X : CallExtra ctx s0 st c 0 (afterTail q st)) (h : symCall' ctx s c quiet items = .ok ((given, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hq : q.fits) :
     c.pre q (afterTail q st) ∧
     (∀ a, (c.perm (afterTail q st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
     (∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
     ∀ s2, c.post ctx.defs (afterTail q st) s2 → ∃ ρ', Carried ctx s0 ρ s ρ' s' (setReg s2 RSP (s0.reg RSP)) ∧
-      CallMarkEffect ctx s0 c quiet (afterTail q st) ρ s ρ' s' := by
+      CallMarkEffect ctx s0 c quiet (afterTail q st) ρ s ρ' s' ∧ GivenAt ctx s0 c (afterTail q st) ρ' s'.nvars given := by
   obtain ⟨_, _, pre, read, write, after⟩ := symCall'_sound E h H wf hq (.tail E T H q) X
   exact ⟨pre, read, write, fun s2 post => by have := after _ (Contract.leaves_at post (H.small RSP)); rwa [T.rsp_eq H] at this⟩
 

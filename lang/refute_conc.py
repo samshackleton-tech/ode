@@ -679,18 +679,21 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                     "expected": str(want_list[i]), "actual": str(got_list[i]),
                 }
 
-        for ob_nm, ob_off, ob_sz, ob_bd in (contract.get("out_bounds") or ()):
-            if ob_nm not in buf_info:
-                continue
-            addr, blen = buf_info[ob_nm]
-            if ob_off + ob_sz <= blen:
-                got_v = sum(fmem.get(addr + ob_off + j, 0) << (8 * j) for j in range(ob_sz))
-                if got_v >= ob_bd:
-                    return {
-                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
-                        "reason": f"output `{ob_nm}` field at +{ob_off} ({ob_sz} B) violates contract bound `< {ob_bd}`",
-                        "expected": f"< {ob_bd}", "actual": str(got_v),
-                    }
+        # What is promised beside equations: of the result, of what was given, and of numbers in what is written.
+        said = {**env, "result": tr["final_regs"].get(ret_reg, 0)}
+        for x, run, off, size in contract.get("places") or ():
+            said[x] = sum(fmem.get(buf_info[run][0] + off + j, 0) << (8 * j) for j in range(size))
+        try:
+            false = next((e for e in contract.get("post_facts") or () if not _asserted(spec, N, e, said)), None)
+        except ode.FuelExhausted:
+            return {"status": "skipped", "reason": "spec evaluation reached deterministic step budget", "cases_run": ran}
+        if false is not None:
+            wide = {x: f"{run}[{off // size}]" if widths.get(run, 1) == size else f"{run}.u{8 * size}({off})" for x, run, off, size in contract.get("places") or ()}
+            found = ", ".join(f"{wide.get(x, x)} = {said[x]}" for x in dict.fromkeys(_names(false)) if isinstance(said.get(x), int))
+            return {
+                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                "reason": f"a promise of the contract is not so: `{_shown(false, wide)}`", "expected": _shown(false, wide), "actual": found,
+            }
 
         # 5. Check no read-only input buffer was overwritten
         for name, (addr, blen) in buf_info.items():
@@ -707,6 +710,38 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
       return {"status": "not refuted", "cases_run": ran}
     finally:
         spec.fuel = None
+
+
+def _asserted(spec, N, e, env):
+    """Is this assertion so? A comparison of what has no value is not. (`Contract.Asserts`)"""
+    if e[0] == "bin" and e[1] in ("&&", "||"):
+        return (all if e[1] == "&&" else any)(_asserted(spec, N, x, env) for x in e[2:])
+    try:
+        return bool(spec.eval(N, e, env))
+    except ode.FuelExhausted:
+        raise
+    except Exception:
+        return False
+
+
+def _names(e):
+    """The names in an expression, from left to right."""
+    if isinstance(e, (tuple, list)):
+        return [e[1]] if e[:1] == ("name",) else [x for part in e for x in _names(part)]
+    return []
+
+
+def _shown(e, places):
+    """An expression as its reader would write it."""
+    match e:
+        case ("num", n): return str(n)
+        case ("name", x): return places.get(x, x)
+        case ("bin", op, a, b): return f"{_shown(a, places)} {op} {_shown(b, places)}"
+        case ("index", a, i): return f"{_shown(a, places)}[{_shown(i, places)}]"
+        case ("call", f, args) if f.startswith("."): return f"{_shown(args[0], places)}{f}({_shown(args[1], places)})"
+        case ("call", f, args): return f"{f}({', '.join(_shown(a, places) for a in args)})"
+        case ("ifx", c, a, b): return f"if {_shown(c, places)} {{ {_shown(a, places)} }} else {{ {_shown(b, places)} }}"
+    return str(e)
 
 
 def _diagnose_word_mismatch(w_want, w_got):

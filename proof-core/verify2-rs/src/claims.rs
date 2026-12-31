@@ -1001,9 +1001,8 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
         let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), said.len());
         claim!(a + said.len() == b && b <= outs[x.as_str()] && is.as_ref() == Some(&said), "{x}[{a}..{b}] is {is:?}, and the contract says {said:?}");
     }
-    for (x, o, n, most) in f.out_bounds.iter().filter(|(x, o, n, _)| o + n <= outs[x.as_str()]) {
-        let is = load(&e.mem, &Int::from(given[x.as_str()] + *o as u64), *n).unwrap();
-        claim!(is < *most, "{x} holds {is} at {o}, not below {most}");
+    for (name, x, o, n) in &f.places {
+        numbers.push((name.clone(), Val::Int(load(&e.mem, &Int::from(given[x.as_str()] + *o as u64), *n).unwrap())));
     }
     if f.returns.is_some() || f.result.is_some() {
         numbers.push(("result".to_string(), number(result)));

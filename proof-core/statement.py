@@ -209,6 +209,23 @@ def sexp(e, scope=None):
     raise SystemExit(f"statement: an expression of a kind the verifier in Lean does not read yet: {e!r}")
 
 
+def term(text):
+    """The bracketed form of an expression, that a statement has and both verifiers print, as the terms of `kcheck/ode.py`."""
+    def of(x):
+        k, *a = x
+        if k == "num": return "num", int(a[0])
+        if k == "name": return "name", a[0]
+        if k == "bin": return "bin", a[0], of(a[1]), of(a[2])
+        if k in ("ifx", "index", "slice"): return (k, *map(of, a))
+        if k == "each": return "each", of(a[0]), a[1], of(a[2]), of(a[3])
+        if k == "let": return "let", a[0], of(a[1]), of(a[2])
+        if k == "call": return "call", a[0], [of(y) for y in a[1:]]
+        if k == "list": return "list", [of(y) for y in a]
+        if k == "with": return "with", of(a[0]), [(of(y), of(z)) for y, z in zip(a[1::2], a[2::2])]
+        raise ValueError(k)
+    return of(parse_forms(text)[0])
+
+
 def sexp_assert(e, scope=None):
     """Assertion S-expression preserving `(bin && ...)` / `(bin || ...)` for `Core.lean:establish`
     and `supposeList`, while lowering atomic comparisons via `sexp`."""
@@ -667,11 +684,13 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     elif r is not None: out.append("returns " + sexp(r, scope))
     if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
     if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
-    for ob_run, ob_off, ob_sz, ob_bd in c.get("out_bounds", ()):
-        out.append(f"outbelow {ob_run} {ob_off} {ob_sz} {ob_bd}")
+    for x, run, off, sz in c.get("places", ()):
+        out.append(f"left {x} {run} {off} {sz}")
     for rb_run, rb_off, rb_sz, rb_bd in c.get("reg_bounds", ()):
         out.append(f"rbelow {rb_run} {rb_off} {rb_sz} {rb_bd}")
     pf_scope = scope.with_name("result")
+    for x, *_ in c.get("places", ()):
+        pf_scope = pf_scope.with_name(x)
     if result is not None:
         pf_scope = pf_scope.with_name(result)
     for pf in c.get("post_facts", ()):

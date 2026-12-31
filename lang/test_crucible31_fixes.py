@@ -443,7 +443,7 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
             wrong = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(wrong['stop_cause'], 'counterexample')
 
-    def test_output_bound_reports_the_exact_request_and_record(self):
+    def test_a_promise_that_is_not_shown_is_named(self):
         plain = '''spec fn val(x: nat) -> nat { x }
 record Val { hi: u64, }
 fn give(out o: Val, x: u64 in 0..5) ensures o.hi == val(x), o.hi < 5 { o.hi := x }
@@ -472,8 +472,7 @@ extern "C" fn entry(out o: Val, x: u64 in 0..2, k: vartime u64) ensures o.hi == 
                     r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
                     self.assertEqual(r['verdict'], verdict)
                     if limit == 2:
-                        self.assertIn('output field bound `o.u64(0) < 2`', r['diagnostic'])
-                        self.assertIn('bound in the current output range: `o.u64(0) < 5`', r['diagnostic'])
+                        self.assertIn('the promise `o.u64(0) < 2` at function return', r['diagnostic'])
                         self.assertNotIn('ensures result', r['diagnostic'])
             self.src.write_text(plain.replace('x: u64 in 0..2', 'x: u64 in 0..5'))
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')

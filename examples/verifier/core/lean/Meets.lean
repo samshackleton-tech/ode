@@ -64,7 +64,7 @@ theorem post_of {E : Fn} {defs : List Def} {base N pc : Nat} {at' : Nat → Nat}
     split
     · rfl
     · rw [hm]; exact ite_eq_right (param_free (Nat.mod_lt _ (by decide)))
-  refine ⟨?_, by rw [slot_is]; exact sp, fun r hr => ?_, fun a h1 h2 => ?_, fun e' he => ?_, fun r => ?_, (fun _ h => by cases h), fun r hr => ?_, ?_, (fun _ _ _ _ h => by cases h), (fun _ h => by cases h)⟩
+  refine ⟨?_, by rw [slot_is]; exact sp, fun r hr => ?_, fun a h1 h2 => ?_, fun e' he => ?_, fun r => ?_, (fun _ h => by cases h), fun r hr => ?_, ?_, (fun _ h => by cases h)⟩
   · rw [rip]; unfold Contract.backTo
     show _ = if arm then s0.reg 30 else Ode.load s0.mem (s0.reg 4) 8
     cases arm
@@ -264,7 +264,7 @@ theorem Callee.returns (C : Callee E arm world defs' callee q e') (hm : E.mach =
     (low : s0.reg 4 + (stack1 E.cal - 1) ≤ sc.reg 4 + (stack1 E.own - 1)) (up : sc.reg 4 + (if arm then 0 else 8) = s.reg 4) (le : s.reg 4 ≤ s0.reg 4)
     (P : (asContract arm E.cal e').post defs' sc s1) (reg : s2.reg = s1.reg) (mem : s2.mem = s1.mem) (vec : s2.vec = s1.vec) (rip : s2.rip = s1.rip) :
     ∃ m1, Called E m m1 ∧ m1.sp = m.sp ∧ Rep arm p.base at' s0 (stack1 E.own - 1) (pc + 1) m1 s2 := by
-  obtain ⟨p1, p2, p3, p4, p5, p6, -, p8, -, -, -⟩ := P
+  obtain ⟨p1, p2, p3, p4, p5, p6, -, p8, -, -⟩ := P
   have sp := R.sp; have tp := R.top; have us := R.used
   rw [slot_is] at p2
   have h4 : s1.reg 4 = s.reg 4 := by rw [← up]; exact p2
