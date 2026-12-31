@@ -3,4 +3,5 @@ accord 1
 procedure spec
     takes acc: [8]u32, x: [8]u32
     may change acc
-    ensures acc = (list i in 0..<8 of (old acc[i] + x[i]) mod 2**32)
+    ensures acc =
+        (list i in 0..<8 of (old acc[i] + x[i]) mod 2**32)

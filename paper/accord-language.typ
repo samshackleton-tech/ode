@@ -321,7 +321,7 @@ A procedure is a piece of machine code that is called and returns. Accord descri
 
 Nothing else can be taken. A result is a number or a `bool`, returned as C returns it. The calling conventions are those of System V for x86-64 and of AAPCS64 for AArch64, and one contract serves both.
 
-The memory that a procedure may change does not overlap any other memory passed to it. The caller must ensure this, and whatever `requires` says. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use. It may also read its own return address, arguments passed on the stack, and constants that come with the code; these do not count as stack that it uses. The optional features of a processor are `sse41`, `avx`, `avx2`, `avx512` and `sha` for x86-64, and `sha2` and `sha3` for AArch64.
+The memory that a procedure may change does not overlap any other memory passed to it. The caller must ensure this, and whatever `requires` says. A procedure that works in place takes one array and may change it, as `add_into` does below. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use. It may also read its own return address, arguments passed on the stack, and constants that come with the code; these do not count as stack that it uses. The optional features of a processor are `sse41`, `avx`, `avx2`, `avx512` and `sha` for x86-64, and `sha2` and `sha3` for AArch64.
 
 #paired(
   "add_into.acc", written("add_into"),
@@ -339,7 +339,7 @@ Some procedures belong together because they share something that they remember.
 
 *State is what the object means.* The lines `state` name the values that a caller can reason about. How the bytes in storage represent them is up to the supplier. A supplier of a checksum may say that its state is all the input so far, and store eight bytes. The proof has to connect the two, in one way for all the procedures. State that a procedure may not change stays as it is.
 
-*Storage belongs to the caller*, who sets aside the bytes that the contract asks for and leaves them alone. A procedure that `creates object` turns them into an object and gives each state its first value, for which it needs no `may change`. One that `ends object` turns the object back into plain bytes, and none of the other procedures may be called on it any more. In its promises, `storage` is the list of those bytes, so it can say that they are all zero. The address of the object is the first argument of each procedure.
+*Storage belongs to the caller*, who sets aside the bytes that the contract asks for and leaves them alone. A procedure that `creates object` turns them into an object and gives each state its first value, for which it needs no `may change`. One that `ends object` turns the object back into plain bytes, and none of the other procedures may be called on it any more. In its promises, `storage` is the list of those bytes, so it can say that they are all zero. The address of the object is the first argument of each procedure, before those in `takes`.
 
 *Used by others.* While `next` runs, other threads may be calling it too, and the contract says so: `others may use count`. Each call then takes effect at one instant between its start and its end. `old count` is the count just before that instant, and `count` just after it. Two callers can therefore never get the same ticket until the count has gone all the way round. Such a procedure cannot require anything of `count`, because another thread could change it before the call takes effect. A program that takes an object which `others may use` must expect it to change between any two of its own steps.
 
@@ -369,7 +369,7 @@ With such contracts for its input and output, a program that copies one to the o
 
 #listing(label: "tickets.acc", size: 7.0pt)[#mono(written("tickets"))]
 
-A server that is not meant to stop makes its promises for every moment. Here `tickets` is the list of what has been sent on each connection. Clients connect in an order that nobody controls, and in every case no two of them receive the same ticket. The contract does not promise that everybody gets one: a server that sends nothing keeps it too. `leaves open net` is there to prompt that question.
+A server that is not meant to stop makes its promises for every moment. The contract of the network, which is not shown here, has one state: `connections`, a list with the `host` of each connection and the bytes `received` and `sent` on it. `tickets` is the list of what has been sent. Clients connect in an order that nobody controls, and in every case no two of them receive the same ticket. The contract does not promise that everybody gets one: a server that sends nothing keeps it too. `leaves open net` is there to prompt that question.
 
 == A large program and a small promise
 
