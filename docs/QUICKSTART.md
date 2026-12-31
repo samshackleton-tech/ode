@@ -1,6 +1,6 @@
 # Ode Quickstart
 
-*Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
+*Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ACCORD-FOR-AUDITORS.md`](ACCORD-FOR-AUDITORS.md).*
 
 Write the mathematical answer (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant explains why the code works. The recipient checks the proof, and does not rely on the prover that found it.
 

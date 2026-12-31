@@ -137,7 +137,7 @@ A highly desirable property of an interface and its contract: the user learns th
 
 # Ode: how to work here
 
-**Where to start.** Read `README.md` (what is here and how to run it), then the report, `paper/ODE.pdf` (the language, and what a verdict means: the page that governs), then the page for the part you touch: `docs/ODE-FOR-AUDITORS.md` for a reader's use, `proof-core/README.md` for the verifiers and their theorems, `arm64/README.md` for the AArch64 table. `paper/PROPOSALS/` has the reasons for what was decided.
+**Where to start.** Read `README.md` (what is here and how to run it), then the report, `paper/ODE.pdf` (the language, and what a verdict means: the page that governs), then the page for the part you touch: `paper/ACCORD-REPORT.pdf` and `docs/ACCORD-FOR-AUDITORS.md` for contracts and auditing, `proof-core/README.md` for the verifiers and their theorems, `arm64/README.md` for the AArch64 table. `paper/PROPOSALS/` has the reasons for what was decided.
 
 **Words carry the design; keep them exact.**
 

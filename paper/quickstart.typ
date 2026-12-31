@@ -359,5 +359,5 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
   #v(3pt)
   #set par(justify: false, leading: 0.48em)
   #set text(size: 8.2pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (Language Report), `docs/QUICKSTART.md` (practitioner edition), and `docs/ODE-FOR-AUDITORS.md` (auditor's guide).
+  *Further reading:* `paper/ODE.pdf` (Language Report), `docs/QUICKSTART.md` (practitioner edition), and `docs/ACCORD-FOR-AUDITORS.md` (auditor's guide).
 ]

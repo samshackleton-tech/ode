@@ -32,13 +32,13 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
 - **[Accord Language Report](paper/ACCORD-REPORT.pdf).** Eight pages specifying nameless content-addressed contracts: canonicalization rules, test vectors, specification semantics, machine obligations, reliance boundaries, and concrete grammar.
 - **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
-- **[Auditor's guide](docs/ODE-FOR-AUDITORS.md).** Check a binary with both verifiers.
+- **[Auditor's guide](docs/ACCORD-FOR-AUDITORS.md).** Check a binary with both verifiers.
 - **[Ode 2.0 Language Report](paper/ODE.pdf).** Contracts, machine models, proof format, what each result depends on and measured costs.
 
 ## How Verification Works
 
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by its hash, without merging the two namespaces. A function that someone else writes is declared by the hash of its contract: `extern "C" fn answer = "em5gufx4…"`. Neither `use` nor `extern` takes a path. A folder or a package manager can offer a file, and the hash decides whether it is the right one.
-2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `accord_` followed by that ID.
+2. **Contract identity.** Accord replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `accord_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
 4. **Two verifiers, and each reads the file itself.** Give one the ID of the contract you chose and the file you received: `accord-verify-lean ID FILE`. It finds the contract, the instructions and the proof there. What made the file, and what the other verifier says, play no part.
    - **`accord-verify-lean`** (Lean 4) — a theorem says what its `shown` means, from the bytes of the file to the runs of the machine ([functions](proof-core/SoundObject.lean), [programs](proof-core/SoundProgram.lean), standard axioms only).
@@ -120,8 +120,8 @@ Use this map to find the documents, tools and proofs for each part of Ode.
 
 | Directory | Purpose |
 |---|---|
-| `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested examples and tools for reviewing rendered pages |
-| `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ODE-FOR-AUDITORS.md`) |
+| `paper/` | Accord: Design Principles (`ACCORD.pdf`), the Accord Language Report (`ACCORD-REPORT.pdf`), the Ode Language Report (`ODE.pdf`), the Quickstart (`quickstart.pdf`), tested examples and tools for reviewing rendered pages |
+| `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ACCORD-FOR-AUDITORS.md`) |
 | `lang/` | Parser, type system, compiler, linker, auditor and the two command lines (`accord_tool.py`, `ode_tool.py`) |
 | `std/` | Ordinary, content-addressed Ode 2.0 modules (`vec.ode`, `bytes.ode`, `int.ode`, `xxh64.ode`) imported by BLAKE3-256 digest via `--store std` |
 | `proof-core/` | Lean verifier, soundness proofs (`Sound*.lean`), prover (`prove.py`) and Rust verifier (`verify2-rs/`) |

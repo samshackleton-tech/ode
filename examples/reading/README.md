@@ -86,7 +86,7 @@ The [driver](../receipt.py) has both verifiers check the ID and the proof in eac
 
 For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above.
 
-Each conclusion is about the bytes of the file: it says that its code, wherever a linker has put it, returns the answer when the caller has kept the conditions of the contract, on a processor whose instructions do what [the table](../../core/x86.tab) says. The recipient relies on Lean, on this table, and on `accord-verify-lean` having been compiled as it is written. She does not rely on the supplier, on the compiler that made the file, or on any Python: the driver only asks and prints, and she can [ask the verifier herself](../../docs/ODE-FOR-AUDITORS.md).
+Each conclusion is about the bytes of the file: it says that its code, wherever a linker has put it, returns the answer when the caller has kept the conditions of the contract, on a processor whose instructions do what [the table](../../core/x86.tab) says. The recipient relies on Lean, on this table, and on `accord-verify-lean` having been compiled as it is written. She does not rely on the supplier, on the compiler that made the file, or on any Python: the driver only asks and prints, and she can [ask the verifier herself](../../docs/ACCORD-FOR-AUDITORS.md).
 
 ## Test all five
 

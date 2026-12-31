@@ -1,15 +1,15 @@
-# Ode for Security Auditors
+# Accord for Security Auditors
 
-You have a proof-carrying library and a contract you expect it to meet. You want to know
-whether the machine instructions deliver that result. You do not need the implementation source
-or the prover. You do need to review the contract and decide whether its assumptions hold at
-each call.
+You have a proof-carrying library and an Accord contract you expect it to meet. You want to know
+whether the machine instructions deliver that result. You do not need the implementation source,
+its compiler, or the prover. You do need to review the contract and decide whether its assumptions
+hold at each call.
 
 ## 1. Start From the File
 
-Start with the ELF64 object that Ode made and that will go to the linker, or with a Linux program
-from `accord link`. Its proof is inside it, in the section `.accord.proof`. No other
-file can supply one, and the audit never runs a prover.
+Start with the ELF64 object that will go to the linker, or with a Linux program from `accord link`.
+Its contract is inside it in the section `.accord`, and its proof is in `.accord.proof`. No other
+file can supply a proof, and the audit never runs a compiler or a prover.
 
 Take the ID from a contract you reviewed, not from the delivered file. The example below checks
 `all_zero`: is every byte in a slice zero? Section 2 gives its contract. Run the commands from the
@@ -34,7 +34,7 @@ A verifier says `shown` when it has found all of this in the file:
 1. The contract there has the BLAKE3 hash that you gave.
 2. The proof shows that the instructions meet this contract. The verifier reads them from the bytes
    of the code, by the instruction table that it has inside.
-3. The file is, byte for byte, the one that Ode writes for this code, contract and proof. A linker
+3. The file has Accord's canonical ELF64 layout for this code, contract and proof. A linker
    acts on more of a file than its code: it can merge equal pieces of a section, apply other kinds of
    relocation, take code from an LTO section or add startup hooks. A file that asks for any of this
    is refused.
@@ -80,13 +80,13 @@ at any address, ask for byte parameters and use `words` and `bytes_of` in the eq
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**. Its ID is the BLAKE3 hash of its canonical text, which is in the
+An Accord contract has **no author-chosen name**. Its ID is the BLAKE3 hash of its canonical text, which is in the
 section `.accord` of a file, or in an `.acc` file by itself. That text has what a caller owes (parameter
 modes and ranges, `requires`, `needs`, `stack`), what the function promises (`ensures`, `decreases`), what
 may show in its trace (`vartime`, `reveal`), and every definition that these use. It leaves out what the
-author called things, comments, registers (`calling`) and the layout of his stack frame (`frame`).
+author called things, comments, registers, and the layout of the function's stack frame.
 
-The tools of `ode` refuse a contract whose text is not in canonical form. `accord id FILE` prints the canonical
+The verifiers refuse a contract whose text is not in canonical form. `accord id FILE` prints the canonical
 form and its ID.
 
 So implementations for x86-64 and AArch64 have one ID when they meet the same contract. Contracts that differ
@@ -132,13 +132,13 @@ Read the mathematical definitions as carefully as the machine function's signatu
 the types that they declare as true: `accord id` gives no ID to a contract with a definition whose
 result, or whose argument in some call, may not have its declared type, nor to one with a recursion
 that is not seen to end, or whose `requires` no call is seen to meet. The verifiers do not repeat
-this test. A wrap such as `x +% y` works at the width of its operands (Language Report, Table 1). A
+this test. A wrap such as `x +% y` works at the width of its operands ([Accord Language Report](../paper/ACCORD-REPORT.pdf), Table 2). A
 definition may have no value for some arguments, such as an element past the end of an array: a
 promise is only shown where it has one.
 
-### A complete canonical Ode 2.0 contract example
+### A complete canonical Accord contract example
 
-Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 BLAKE3 hash is
+Below is the exact canonical Accord (`.acc`) contract whose 52-character base-32 BLAKE3 hash is
 `chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
@@ -213,11 +213,11 @@ hashes from `accord verify`:
 *Read this chapter when the code handles keys, authentication tags, passwords, or other data that
 must be kept out of timing side channels.*
 
-Ode 2.0 contracts govern which inputs may affect **instructions executed** and **memory addresses
+Accord contracts govern which inputs may affect **instructions executed** and **memory addresses
 read or written** through `vartime`-qualified types and optional `reveal` clauses:
 
 - **Default (no `vartime` qualifier and no `reveal` clause):** No scalar parameter and no buffer byte
-  may influence control flow or memory addresses. For example, our `std/xxh64.ode` avalanche
+  may influence control flow or memory addresses. For example, a hash avalanche
   contract omits `vartime` everywhere:
   ```accord
   contract (a0: u64) -> u64 {
@@ -239,7 +239,7 @@ execution (Spectre/Meltdown).
 
 ---
 
-## Advanced Chapter B: Mixed-Language Binaries (Ode Linked With Rust or C)
+## Advanced Chapter B: Mixed-Language Binaries (Accord Objects Linked With Rust or C)
 
 A verdict on an object stops at the object. From there you rely on the linker to copy `.text` as it is
 and to fill in the listed calls; an accepted object asks it for nothing else. Check that the linker
@@ -247,7 +247,7 @@ and loader keep the code, resolve each name to the function with that contract, 
 entry point. Check the calling convention and each caller's obligations. Audit other objects
 separately. A verdict on one object says nothing of the rest of a program.
 
-If C or Rust callers expect a fixed name, write a one-line wrapper outside Ode that calls
+If C or Rust callers expect a fixed name, write a one-line wrapper in C or Rust that calls
 `accord_<ID>`. Then the link still fails if the contract changes.
 
 ### An object that calls a function it has not got
@@ -331,7 +331,7 @@ say, on its system calls to do what the model says, and on the processor to do w
 
 ---
 
-## Advanced Chapter C: Installing and Verifying Ode Itself
+## Advanced Chapter C: Building the Verifiers and Checking the Soundness Proof
 
 *Read this chapter if you want to build `accord-verify-lean` from source, check its Lean 4 soundness proof,
 or review the exact reliance set behind a `shown` verdict.*
@@ -350,8 +350,7 @@ the compilation of `accord-verify-lean` or the Rust verifier.
 
 ### What you rely on
 
-The [Language Report](../paper/ODE.pdf) explains each part of this argument. Its [generated
-counts](../paper/facts.json) give the sizes of the readers, verifiers, proofs and tables.
+The [Accord Language Report](../paper/ACCORD-REPORT.pdf) specifies the contract language and its machine obligations, and the [Ode Language Report](../paper/ODE.pdf) gives the verifier rules and [generated counts](../paper/facts.json) for the readers, verifiers, proofs and tables.
 The table below separates the common assumptions from those that depend on verifier selection.
 
 | Selection | What connects acceptance to the result you want |
@@ -363,5 +362,7 @@ The table below separates the common assumptions from those that depend on verif
 
 ### Where to go next
 
-- The Ode Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf)
-- Practitioner's Quickstart: [`paper/quickstart.pdf`](../paper/quickstart.pdf) / [`docs/QUICKSTART.md`](QUICKSTART.md)
+- Accord: Design Principles: [`paper/ACCORD.pdf`](../paper/ACCORD.pdf)
+- The Accord Language Report: [`paper/ACCORD-REPORT.pdf`](../paper/ACCORD-REPORT.pdf)
+- Soundness argument and verifier internals: [`proof-core/README.md`](../proof-core/README.md)
+- Writing and proving implementations in Ode: [`docs/QUICKSTART.md`](QUICKSTART.md) ([`paper/quickstart.pdf`](../paper/quickstart.pdf)) and [`paper/ODE.pdf`](../paper/ODE.pdf)

@@ -358,7 +358,7 @@ class PaperTests(unittest.TestCase):
                 subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
                 cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, accord, "inspect", obj], check=True, capture_output=True, text=True).stdout)[1]
                 printed[name] = subprocess.run([sys.executable, accord, "verify", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
-            for page, name in ((("docs", "ODE-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):
+            for page, name in ((("docs", "ACCORD-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):
                 with self.subTest(page):
                     said, = re.findall(r"BINARY: .*?VERDICT: +shown", read(*page).replace("\\n", "\n"), re.S)
                     self.assertEqual(lines(said), lines(printed[name]))

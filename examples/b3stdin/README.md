@@ -62,6 +62,6 @@ To change suppliers, repeat Alice's step with [the other implementation](alice_b
 
 ## What Carol relies on
 
-She has read the contract of the program and found that it says what BLAKE3 is; from then on its ID is enough. That the program keeps this contract, whatever Alice, Bob and their tools did, rests on one verifier of her choice, on [the table](../../core/x86.tab) of what each instruction does, and on Linux and the processor when it runs. [The guide for auditors](../../docs/ODE-FOR-AUDITORS.md) says more, and [the test](../../lang/test_b3stdin_exec.py) goes through both orders, each person in a folder of his own that has only what he needs.
+She has read the contract of the program and found that it says what BLAKE3 is; from then on its ID is enough. That the program keeps this contract, whatever Alice, Bob and their tools did, rests on one verifier of her choice, on [the table](../../core/x86.tab) of what each instruction does, and on Linux and the processor when it runs. [The guide for auditors](../../docs/ACCORD-FOR-AUDITORS.md) says more, and [the test](../../lang/test_b3stdin_exec.py) goes through both orders, each person in a folder of his own that has only what he needs.
 
 This program reads its input a kilobyte at a time. [The fast one](fast/) takes a fourteenth of the time for 64 MiB, on the machine that is described there.
