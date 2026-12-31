@@ -3,7 +3,7 @@
   "bytes": 158,
   "canonical": "accord 1\nprocedure\ntakes [ 8 ] u32 , [ 8 ] u32\nmay change p0\nensures ( p0 = ( list v0 in ( 0 ..< 8 ) of ( ( old p0 [ v0 ] + p1 [ v0 ] ) mod ( 2 ** 32 ) ) ) )\n",
   "id": "buwcoh7fgedt7eezohgeuiul4x2ukw4xi3k6dajqms2adsulbtda",
-  "source": "accord 1\n\nprocedure spec\n    takes acc: [8]u32, x: [8]u32\n    may change acc\n    ensures acc = (list i in 0..<8 of (old acc[i] + x[i]) mod 2**32)\n"
+  "source": "accord 1\n\nprocedure spec\n    takes acc: [8]u32, x: [8]u32\n    may change acc\n    ensures acc =\n        (list i in 0..<8 of (old acc[i] + x[i]) mod 2**32)\n"
  },
  "adler32": {
   "bytes": 394,
@@ -21,7 +21,7 @@
   "bytes": 120,
   "canonical": "accord 1\nprocedure\ntakes [ 8 ] u8 , bool , [ 8 ] u8 , [ 8 ] u8\nmay change p0\nensures ( p0 = ( if p1 then p2 else p3 ) )\n",
   "id": "mbgljy4i5mfnjixyjq3zzvu56wnyjfs5pnrxmsqisvog7czttazq",
-  "source": "accord 1\n\n// Copies x or y to r. Its trace does not depend on them.\nprocedure spec\n    takes r: [8]u8, c: bool, x: [8]u8, y: [8]u8\n    may change r\n    ensures r = (if c then x else y)\n"
+  "source": "accord 1\n\n// Copies x or y to r. Its trace does not show which.\nprocedure spec\n    takes r: [8]u8, c: bool, x: [8]u8, y: [8]u8\n    may change r\n    ensures r = (if c then x else y)\n"
  },
  "copy": {
   "bytes": 587,

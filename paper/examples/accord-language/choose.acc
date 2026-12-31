@@ -1,6 +1,6 @@
 accord 1
 
-// Copies x or y to r. Its trace does not depend on them.
+// Copies x or y to r. Its trace does not show which.
 procedure spec
     takes r: [8]u8, c: bool, x: [8]u8, y: [8]u8
     may change r

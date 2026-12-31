@@ -16,3 +16,13 @@ Registered before any model was asked. The contracts are in `paper/examples/acco
 In the first round, two of the five models were not available, so 18 of 30 readers answered. The order of `every` made no difference (54 and 53 right of 54 on the six questions named above), and it is chosen by a reason instead: with `a and b for every i in ...` a reader cannot see whether `every` covers `a`.
 
 The second round asks the same questions of readers who have the report. The two missing models are replaced by `google/gemini-3.8-flash` and `mistralai/mistral-large-4-0`. All readers see `every` in front. A question that fewer than 13 of 15 get right marks a passage of the report to rewrite.
+
+## Results
+
+**First round, no explanation.** 18 of 30 readers answered (two models were not available). 12 of the 26 questions had at least one wrong answer. The wrong answers cluster by model. Several readers did not guess that silence is strict, and so assumed that `find` may use some stack, or that `copy` may open other files. Such a reader expects less of the code than the contract promises.
+
+**Second round, with the report.** 14 of 15 readers answered, and 357 of 364 answers were right. Two questions fell below the mark, `copy_fail` and `range` with 11 of 14 each, all six wrong answers from `qwen3-coder-30b`. Both passages were rewritten. Most readers called the nested `every` of `tickets.acc` the hardest line, and that contract now names the list first.
+
+**Implementing the report.** A model that had only the report's text wrote a program that makes canonical texts and IDs. It gave the same ID as ours for all 16 contracts, and so did a second program written from the final rules. Another model returned a stub with no parser, which tests nothing.
+
+The report was changed after the second round, and the readers have not been asked again. All readers here are models.
