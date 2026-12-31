@@ -42,7 +42,7 @@ Q = [  # name, question, the right answer
  ("tickets_all", "tickets: does the contract promise that every connection gets a ticket in the end?", "no"),
  ("editor_send", "editor: may the program send the text of a document over the network?", "no"),
  ("editor_harm", "editor: does the contract promise that the program never damages a document?", "no"),
- ("editor_often", "editor: could the program pass on information by how often it connects, without breaking the contract?", "yes"),
+ ("editor_often", "editor: could the program pass on a little information by whether and when it connects, without breaking the contract?", "yes"),
  ("range", "Is 3 one of the members of 0..<3?", "no"),
  ("two_right", "find: may two correct implementations return different values of index for the same a and b?", "no"),
 ]

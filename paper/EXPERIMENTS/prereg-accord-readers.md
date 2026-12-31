@@ -26,3 +26,7 @@ The second round asks the same questions of readers who have the report. The two
 **Implementing the report.** A model that had only the report's text wrote a program that makes canonical texts and IDs. It gave the same ID as ours for all 16 contracts, and so did a second program written from the final rules. Another model returned a stub with no parser, which tests nothing.
 
 The report was changed after the second round, and the readers have not been asked again. All readers here are models.
+
+## Third round, registered before it is run
+
+The same readers get the final report and the final contracts. `editor_often` now asks about whether and when the editor connects, since its contract allows one connection at most. The mark is the same: a question that fewer than 13 of 15 get right (12 of 14, if one does not answer) marks a passage to look at again.
