@@ -1,0 +1,21 @@
+accord 1
+
+// A number written 7 bits to a byte, low bits first. The top bit of a byte
+// says that another byte follows. At most 9 bytes are used.
+definition decode(src: []u8, i: int, sofar: int) =
+    if i >= 9 or i >= len(src) then { ok = false, value = 0, used = 0 }
+    else if src[i] < 128 then { ok = true, value = next, used = i + 1 }
+    else decode(src, i + 1, next)
+    where next = sofar + (src[i] mod 128) * 128**i
+    requires 0 <= i
+    decreases 9 - i
+
+procedure spec
+    takes value: [1]u64, src: []u8
+    returns used: i64
+    may change value
+    may reveal src
+    ensures if d.ok then used = d.used and value[0] = d.value
+    ensures if not d.ok then used = -1
+    where d = decode(src, 0, 0)
+    leaves open value

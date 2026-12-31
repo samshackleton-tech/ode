@@ -1,0 +1,20 @@
+accord 1
+
+// RFC 8439, section 2.1.
+definition rotl32(x: u32, n: int) = (x * 2**n) mod 2**32 + x div 2**(32 - n)
+    requires 0 <= n < 32
+
+definition quarter_round(s: [4]u32) = [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1]) mod 2**32
+          d1 = rotl32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rotl32(s[1] xor c1, 12)
+          a2 = (a1 + b1) mod 2**32
+          d2 = rotl32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rotl32(b1 xor c2, 7)
+
+procedure spec
+    takes s: [4]u32
+    may change s
+    ensures s = quarter_round(old s)

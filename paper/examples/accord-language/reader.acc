@@ -1,0 +1,20 @@
+accord 1
+
+// A stream of bytes from outside: a file, a pipe, a terminal.
+object spec
+    state received: []u8          // every byte read so far
+    state ended: bool             // the stream has said that no more will come
+    storage 8 bytes aligned 8
+
+// Returns how many bytes it put in buf, 0 at the end, or -1 on an error.
+procedure read
+    takes buf: []u8
+    returns count: i64
+    may change buf, received, ended
+    may reveal everything
+    may use 64 bytes of stack
+    requires len(buf) > 0
+    ensures -1 <= count <= len(buf)
+    ensures received = (if count > 0 then old received ++ buf[0..<count] else old received)
+    ensures ended = (old ended or count = 0)
+    leaves open buf, count

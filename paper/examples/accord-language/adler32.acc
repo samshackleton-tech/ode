@@ -1,0 +1,27 @@
+accord 1
+
+// RFC 1950, section 8.2.
+definition adler32(d: []u8) = b * 65536 + a
+    where a = (1 + (sum byte in d of byte)) mod 65521
+          b = (len(d) + (sum i in 0..<len(d) of (len(d) - i) * d[i])) mod 65521
+
+object spec
+    state input: []u8             // every byte given so far
+    storage 8 bytes aligned 4
+
+procedure new
+    creates object
+    ensures input = []
+
+procedure update
+    takes data: []u8
+    may change input
+    ensures input = old input ++ data
+
+procedure value
+    returns checksum: u32
+    ensures checksum = adler32(input)
+
+procedure wipe
+    ends object
+    ensures every byte in storage has byte = 0

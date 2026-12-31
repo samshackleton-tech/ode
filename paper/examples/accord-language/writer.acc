@@ -1,0 +1,17 @@
+accord 1
+
+// A stream of bytes to the outside.
+object spec
+    state written: []u8           // every byte accepted so far
+    storage 8 bytes aligned 8
+
+// Returns how many bytes were accepted, perhaps fewer than asked, or -1 on an error.
+procedure write
+    takes data: []u8
+    returns count: i64
+    may change written
+    may reveal everything
+    may use 64 bytes of stack
+    ensures -1 <= count <= len(data)
+    ensures written = (if count > 0 then old written ++ data[0..<count] else old written)
+    leaves open count

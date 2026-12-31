@@ -1,0 +1,10 @@
+accord 1
+
+// Finds the first b in a.
+procedure spec
+    takes a: []u8, b: u8
+    returns index: u64
+    may reveal a, b
+    ensures index <= len(a)
+    ensures every i in 0..<index has a[i] != b
+    ensures if index < len(a) then a[index] = b

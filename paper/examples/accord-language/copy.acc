@@ -1,0 +1,16 @@
+accord 1
+
+definition Reader = spec @reader
+definition Writer = spec @writer
+
+// Even if it is stopped halfway, the output is a beginning of the input.
+program spec
+    takes input: Reader, output: Writer
+    returns status: u8
+    may change input, output
+    may reveal everything
+    may use any stack
+    always len(output.written) <= len(input.received)
+    always output.written = input.received[0..<len(output.written)]
+    ensures if status = 0 then input.ended and output.written = input.received
+    leaves open input, output, status

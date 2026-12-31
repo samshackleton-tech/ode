@@ -1,0 +1,7 @@
+accord 1
+
+// Copies x or y to r. Timing it shows nothing about c, x or y.
+procedure spec
+    takes r: [8]u8, c: bool, x: [8]u8, y: [8]u8
+    may change r
+    ensures r = (if c then x else y)
