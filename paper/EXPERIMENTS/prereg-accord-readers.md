@@ -30,3 +30,5 @@ The report was changed after the second round, and the readers have not been ask
 ## Third round, registered before it is run
 
 The same readers get the final report and the final contracts. `editor_often` now asks about whether and when the editor connects, since its contract allows one connection at most. The mark is the same: a question that fewer than 13 of 15 get right (12 of 14, if one does not answer) marks a passage to look at again.
+
+**Result of the third round.** 14 of 15 readers answered, and 356 of 364 answers were right. The same two questions are below the mark, `copy_fail` and `range` with 11 of 14 each. All six wrong answers are again from `qwen3-coder-30b`, and the 11 readers of the other four models are right on both. The report states the answer to `range` in so many words (`0..<3` is `[0, 1, 2]`), so this is put down to that model, and the rewritten passages have not been shown to be any clearer than before.
