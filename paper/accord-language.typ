@@ -188,7 +188,7 @@
   #v(5pt)
   #grid(
     columns: (1fr, auto),
-    [#text(size: 8.3pt, style: "italic", fill: slate)[This report describes the design of the language. The tools that read it are being written.]],
+    [#text(size: 8.3pt, style: "italic", fill: slate)[This report describes the design of the language. The tools that read it are still to come.]],
     [#text(size: 8.2pt, fill: slate)[December 2026]],
   )
 ]
