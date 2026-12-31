@@ -107,6 +107,25 @@ theorem isU64_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
     simp only [ev_sub, ev_const] at g1
     unfold M64 at *; omega
 
+theorem wrapSub_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {a b : Row}
+    (ba : bounded s.nvars a) (bb : bounded s.nvars b) (a0 : 0 ≤ ev ρ a) (b0 : 0 ≤ ev ρ b) :
+    Got ctx s0 ρ s st (((ev ρ a).toNat + (M64 - 1) * (ev ρ b).toNat) % M64) (wrapSub s a b) := by
+  unfold wrapSub
+  split
+  · next hr =>
+    have ⟨r0, r1⟩ := inRangeFast_sound H hr
+    exact ⟨ρ, Carried.here H wf, bounded_sub ba bb, by rw [ev_sub] at r0 r1 ⊢; unfold M64 at *; omega⟩
+  obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < M64) a0
+  have bb1 := bounded_mono c1.mono bb
+  have eb1 : ev ρ1 b = ev ρ b := (ev_agree bb c1.agree).symm
+  obtain ⟨ρ2, c2, hb2, bb2⟩ := symLow_sound c1.holds c1.wf bb1 (by decide : (0 : Int) < M64) (by rw [eb1]; exact b0)
+  have ba2 := bounded_mono c2.mono ba1
+  have ea2 : ev ρ2 (symLow s a M64).1 = ev ρ a % M64 := (ev_agree ba1 c2.agree).symm.trans ha1
+  have hdiff0 : 0 ≤ ev ρ2 (Lin.sub (Lin.add (symLow s a M64).1 (Lin.const M64)) (symLow (symLow s a M64).2 b M64).1) := by
+    rw [ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega
+  obtain ⟨ρ3, c3, hr3, br3⟩ := symLow_sound c2.holds c2.wf (bounded_sub (bounded_add ba2 (bounded_const _ _)) bb2) (by decide : (0 : Int) < M64) hdiff0
+  exact ⟨ρ3, (c1.then c2).then c3, br3, by rw [hr3, ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega⟩
+
 theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {a b : Row}
     (ba : bounded s.nvars a) (bb : bounded s.nvars b)
     {r : Row × Sym} {items rest : Items} (h : modOp s op a b items = .ok (r, rest)) :
@@ -118,7 +137,6 @@ theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 
   have a0 : 0 ≤ ev ρ a := nonneg_sound H hna
   have b0 : 0 ≤ ev ρ b := nonneg_sound H hnb
   have hW32 : (W32 : Int) = W32i := rfl
-  dsimp only at h
   split at h
   · next hop =>
     have hop' : op = "+32" := by simpa using hop
@@ -132,18 +150,11 @@ theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 
     have hop' : op = "-32" := by simpa using hop
     subst hop'
     have := V.pure_ok h; injection this with e _; subst e
-    obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < W32i) a0
-    have bb1 := bounded_mono c1.mono bb
-    have eb1 : ev ρ1 b = ev ρ b := (ev_agree bb c1.agree).symm
-    obtain ⟨ρ2, c2, hb2, bb2⟩ := symLow_sound c1.holds c1.wf bb1 (by decide : (0 : Int) < W32i) (by rw [eb1]; exact b0)
-    have ba2 := bounded_mono c2.mono ba1
-    have ea2 : ev ρ2 (symLow s a W32i).1 = ev ρ a % W32i := (ev_agree ba1 c2.agree).symm.trans ha1
-    have hdiff0 : 0 ≤ ev ρ2 (Lin.sub (Lin.add (symLow s a W32i).1 (Lin.const W32i)) (symLow (symLow s a W32i).2 b W32i).1) := by
-      rw [ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold W32i; omega
-    obtain ⟨ρ3, c3, hr3, br3⟩ := symLow_sound c2.holds c2.wf (bounded_sub (bounded_add ba2 (bounded_const _ _)) bb2) (by decide : (0 : Int) < W32i) hdiff0
-    refine ⟨((ev ρ a).toNat + (W32 - 1) * (ev ρ b).toNat) % W32, ⟨ρ3, (c1.then c2).then c3, br3, ?_⟩, ?_⟩
-    · rw [hr3, ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold W32 W32i; omega
-    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
+    obtain ⟨ρ1, c1, b1, e1⟩ := wrapSub_sound H wf ba bb a0 b0
+    obtain ⟨ρ2, c2, b2, e2⟩ := low_mod c1.holds c1.wf b1 (by rw [e1]; exact Int.natCast_nonneg _) (by decide : 0 < W32)
+      (w := ((ev ρ a).toNat + (W32 - 1) * (ev ρ b).toNat) % W32) (by rw [e1, Int.toNat_natCast]; unfold M64 W32; omega)
+    refine ⟨_, ⟨ρ2, c1.then c2, b2, e2⟩, ?_⟩
+    unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   split at h
   · next h1 h2 hop =>
     have hop' : op = "*32" := by simpa using hop
@@ -185,26 +196,9 @@ theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 
   · next h1 h2 h3 h4 hop =>
     have hop' : op = "-64" := by simpa using hop
     subst hop'
-    split at h
-    · next hr =>
-      have := V.pure_ok h; injection this with e _; subst e
-      have ⟨r0, r1⟩ := inRangeFast_sound H hr
-      refine ⟨((ev ρ a).toNat + (M64 - 1) * (ev ρ b).toNat) % M64, ⟨ρ, Carried.here H wf, bounded_sub ba bb, ?_⟩, ?_⟩
-      · rw [ev_sub] at r0 r1 ⊢; unfold M64 at *; omega
-      · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
     have := V.pure_ok h; injection this with e _; subst e
-    obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < M64) a0
-    have bb1 := bounded_mono c1.mono bb
-    have eb1 : ev ρ1 b = ev ρ b := (ev_agree bb c1.agree).symm
-    obtain ⟨ρ2, c2, hb2, bb2⟩ := symLow_sound c1.holds c1.wf bb1 (by decide : (0 : Int) < M64) (by rw [eb1]; exact b0)
-    have ba2 := bounded_mono c2.mono ba1
-    have ea2 : ev ρ2 (symLow s a M64).1 = ev ρ a % M64 := (ev_agree ba1 c2.agree).symm.trans ha1
-    have hdiff0 : 0 ≤ ev ρ2 (Lin.sub (Lin.add (symLow s a M64).1 (Lin.const M64)) (symLow (symLow s a M64).2 b M64).1) := by
-      rw [ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega
-    obtain ⟨ρ3, c3, hr3, br3⟩ := symLow_sound c2.holds c2.wf (bounded_sub (bounded_add ba2 (bounded_const _ _)) bb2) (by decide : (0 : Int) < M64) hdiff0
-    refine ⟨((ev ρ a).toNat + (M64 - 1) * (ev ρ b).toNat) % M64, ⟨ρ3, (c1.then c2).then c3, br3, ?_⟩, ?_⟩
-    · rw [hr3, ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega
-    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
+    refine ⟨_, wrapSub_sound H wf ba bb a0 b0, ?_⟩
+    unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   exact (refuse_ok h).elim
 
 theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} (hop : (op == ">>32" || op == ">>>32") = true)
@@ -295,15 +289,20 @@ theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx 
 
 /-! ## None of this touches memory, registers or flags -/
 
+theorem wrapSub_shape (s : Sym) (a b : Row) : (wrapSub s a b).2.shape = s.shape := by
+  unfold wrapSub
+  split
+  · rfl
+  · exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
+
 theorem modOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items rest : Items} (h : modOp s op a b items = .ok (x, rest)) :
     x.2.shape = s.shape := by
   unfold modOp at h
   obtain ⟨_, _, _, h1⟩ := V.bind_ok h
   obtain ⟨_, _, _, h2⟩ := V.bind_ok h1
   clear h h1; have h := h2; clear h2
-  dsimp only at h
   split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
-  split at h; · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
+  split at h; · cases V.pure_ok h; exact (symLow_shape _ _ _).trans (wrapSub_shape _ _ _)
   split at h
   · vsplit at h
     · cases V.pure_ok h; exact symLow_shape _ _ _
@@ -312,10 +311,7 @@ theorem modOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items 
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
       cases V.pure_ok h; exact (symLow_shape _ _ _).trans (symMul64Known_shape _ _ _)
   split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
-  split at h
-  · split at h
-    · cases V.pure_ok h; rfl
-    · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
+  split at h; · cases V.pure_ok h; exact wrapSub_shape _ _ _
   exact (refuse_ok h).elim
 
 theorem wordTurn_shape {s : Sym} {op : String} {a n : Row} {x : Row × Sym} {items rest : Items} (h : wordTurn s op a n items = .ok (x, rest)) :

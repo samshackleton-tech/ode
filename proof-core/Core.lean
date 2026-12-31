@@ -3093,26 +3093,27 @@ def SVal.partOf : SVal → SVal × Row
   | .slice r off _ => (.region r, off)
   | v => (v, Lin.const 0)
 
-/-- An explicit modular 32-bit or 64-bit operation on nonnegative numbers. -/
+/-- The difference of two numbers as the machine makes it: its remainder by 2^64. -/
+def wrapSub (s : Sym) (a b : Row) : Row × Sym :=
+  if inRangeFast s (Lin.sub a b) then (Lin.sub a b, s) else
+  let (a', s) := symLow s a M64
+  let (b', s) := symLow s b M64
+  symLow s (Lin.sub (Lin.add a' (Lin.const M64)) b') M64
+
+/-- An explicit modular 32-bit or 64-bit operation on nonnegative numbers. A difference or a product of words is the low half of the one that the machine
+makes of 64 bits, so what a contract says and what an instruction does are one number. -/
 def modOp (s : Sym) (op : String) (a b : Row) : V (Row × Sym) :=
   V.bind (nonneg s a) fun _ => V.bind (nonneg s b) fun _ =>
   if op == "+32" then pure (symLow s (Lin.add a b) W32i)
-  else if op == "-32" then
-    let (a', s) := symLow s a W32i
-    let (b', s) := symLow s b W32i
-    pure (symLow s (Lin.sub (Lin.add a' (Lin.const W32i)) b') W32i)
+  else if op == "-32" then pure (symLow (wrapSub s a b).2 (wrapSub s a b).1 W32i)
   else if op == "*32" then
     match Lin.isConst a, Lin.isConst b with
     | some k, _ => pure (symLow s (Lin.scale k b) W32i)
     | none, some k => pure (symLow s (Lin.scale k a) W32i)
-    | none, none => V.bind (isU64 s a) fun _ => V.bind (isU64 s b) fun _ =>       -- (the low half of the product that the machine makes)
+    | none, none => V.bind (isU64 s a) fun _ => V.bind (isU64 s b) fun _ =>
       pure (symLow (symMul64Known s a b).2 (symMul64Known s a b).1 W32i)
   else if op == "+64" then pure (symLow s (Lin.add a b) M64)
-  else if op == "-64" then
-    if inRangeFast s (Lin.sub a b) then pure (Lin.sub a b, s) else
-    let (a', s) := symLow s a M64
-    let (b', s) := symLow s b M64
-    pure (symLow s (Lin.sub (Lin.add a' (Lin.const M64)) b') M64)
+  else if op == "-64" then pure (wrapSub s a b)
   else refuse s!"no modular operation: {op}"
 
 /-- The unknown that the state has for the word `x` turned right by `n` bits, where it has one. -/
@@ -6782,8 +6783,8 @@ def assumeCallRet (ctx : Ctx) (c : Contract) (env? : Option (List (String × SVa
       | .val (.lin v) => pure (s2.returned c (Lin.var rv) v)
       | .tail call _ => do
         let (v, s2) ← heldNew ctx c.retRange.hi (some (Lin.var rv)) s2 call
-        let eqs := if v == Lin.var rv then [] else [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
-        pure { s2 with spec := .value call (Lin.var rv) :: .definedNat call c.retRange.hi :: s2.spec, facts := eqs ++ s2.facts }
+        let s2 := { s2 with spec := .value call v :: .definedNat call c.retRange.hi :: s2.spec }
+        pure (if v == Lin.var rv then s2 else s2.returned c (Lin.var rv) v)
       | _ => refuse "a function returns a number"
 
 /-- A call of a function that writes nothing for its caller. -/

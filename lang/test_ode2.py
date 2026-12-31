@@ -4107,6 +4107,29 @@ extern "C" fn prefix_total(out dst: [4]u32, a: [8]vartime u8) -> vartime u32
         with self.assertRaisesRegex(ode_unified.UnifiedErr, r"cannot be named in `invariant`"):
             ode_unified.parse_unified(bad, src="bad_sibling.ode", target="x86_64")
 
+    def test_what_is_worked_out_before_a_loop_is_so_after_it(self):
+        """The front end says at a loop what each name before it is. Of a number that is shifted to the left, what goes over the top is gone."""
+        source = """extern "C" fn over(x: u64, y: u64 in 0..1000, n: vartime u64) -> u64
+    ensures result == SAYS
+    stack(0)
+{
+    let t: u64 = CODE
+    var k: u64 := 0
+    for i in 0..n invariant k == 0 { k := k & 1 }
+    return t
+}
+"""
+        for code, says, wrong in (("x << 61", "u64(x << 61)", "u64(x << 60)"), ("x << 3", "u64(x << 3)", "8 * x"), ("(x << 3) >> 3", "x % 2305843009213693952", "x"),
+                                  ("y << 3", "8 * y", "8 * y + 8"), ("x *% 8", "u64(x << 3)", "8 * x"), ("(x << 7) & 1023", "u64(x << 7) % 1024", "x % 1024")):
+            text = source.replace("CODE", code)
+            with self.subTest(code): _pack_both(text.replace("SAYS", says), "over")
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(code, says=wrong, arch=arch), tempfile.TemporaryDirectory() as td:
+                    path = Path(td, "over.ode")
+                    path.write_text(text.replace("SAYS", wrong), encoding="utf-8")
+                    with self.assertRaises(ode_audit.PackProofError):
+                        ode_audit.pack_verified(str(path), str(Path(td, "over.o")), fn_name="over", target=arch, verifier="both")
+
 
 if __name__ == "__main__":
     unittest.main()

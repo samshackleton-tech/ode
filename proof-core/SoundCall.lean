@@ -2057,8 +2057,8 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
             | .val (.lin v) => pure (s2.returned c (Lin.var (s.nvars + c.retReg)) v)
             | .tail call _ => do
               let (v, s2) ← heldNew ctx c.retRange.hi (some (Lin.var (s.nvars + c.retReg))) s2 call
-              let eqs := if v == Lin.var (s.nvars + c.retReg) then [] else [Lin.sub v (Lin.var (s.nvars + c.retReg)), Lin.sub (Lin.var (s.nvars + c.retReg)) v]
-              pure { s2 with spec := .value call (Lin.var (s.nvars + c.retReg)) :: .definedNat call c.retRange.hi :: s2.spec, facts := eqs ++ s2.facts }
+              let s2 := { s2 with spec := .value call v :: .definedNat call c.retRange.hi :: s2.spec }
+              pure (if v == Lin.var (s.nvars + c.retReg) then s2 else s2.returned c (Lin.var (s.nvars + c.retReg)) v)
             | _ => refuse "a function returns a number") items = .ok (s', rest) →
         ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ Agree s1.nvars ρ1 ρ' := by
       intro env envb envv0 args h
@@ -2097,15 +2097,16 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
         have hdn : SFact.holds ctx s0 ρ4 (.definedNat call c.retRange.hi) := ⟨rv4, answer, pretb.2, cv4⟩
         have hr4 : ev ρ4 (Lin.var (s.nvars + c.retReg)) = answer := by rw [← ev_agree bvar c4.agree, hnew]
         have bvar4 : bounded s4.nvars (Lin.var (s.nvars + c.retReg)) := bounded_mono c4.mono bvar
-        have hv4 : SFact.holds ctx s0 ρ4 (.value call (Lin.var (s.nvars + c.retReg))) := ⟨rv4, by rw [hr4]; exact cv4⟩
-        refine ⟨ρ4, ⟨Agree.trans (Nat.le_trans hle_nv c3.mono) ag3 c4.agree, Nat.le_trans (Nat.le_trans hle_nv c3.mono) c4.mono, ?_, ?_, (ext.trans c3.ext).trans c4.ext⟩,
-          Agree.trans c3.mono c3.agree c4.agree⟩
-        · split
-          · exact (c4.holds.withSpec _ hdn).withSpec _ hv4
-          · exact ((c4.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec _ hdn).withSpec _ hv4
-        · split
-          · exact (c4.wf.withSpec (.definedNat call c.retRange.hi) bd4).withSpec _ ⟨bd4, bvar4⟩
-          · exact ((c4.wf.more _ (all_two (bounded_sub b4 bvar4) (bounded_sub bvar4 b4))).withSpec (.definedNat call c.retRange.hi) bd4).withSpec _ ⟨bd4, bvar4⟩
+        have hv4 : SFact.holds ctx s0 ρ4 (.value call v) := ⟨rv4, by rw [ev4]; exact cv4⟩
+        have H4 := (c4.holds.withSpec _ hdn).withSpec (.value call v) hv4
+        have wf4 := (c4.wf.withSpec (.definedNat call c.retRange.hi) bd4).withSpec (.value call v) ⟨bd4, b4⟩
+        have le4 := Nat.le_trans (Nat.le_trans hle_nv c3.mono) c4.mono
+        have ag4 := Agree.trans (Nat.le_trans hle_nv c3.mono) ag3 c4.agree
+        refine ⟨ρ4, ?_, Agree.trans c3.mono c3.agree c4.agree⟩
+        split
+        · exact ⟨ag4, le4, H4, wf4, (ext.trans c3.ext).trans c4.ext⟩
+        · obtain ⟨H', wf', en⟩ := Sym.returned_sound H4 wf4 (by rw [there]; exact pretb) (by rw [there]; exact hr4) (by rw [there]; exact ev4) bvar4 b4
+          exact ⟨ag4, by rw [en]; exact le4, H', wf', by rw [Sym.returned_terms]; exact (ext.trans c3.ext).trans c4.ext⟩
       | val v =>
         cases v with
         | lin v =>
@@ -2372,8 +2373,8 @@ theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {env? : Option (List (Str
             | .val (.lin v) => pure (s'.returned c (Lin.var (s0.nvars + c.retReg)) v)
             | .tail call _ => do
               let (v, s4) ← heldNew ctx c.retRange.hi (some (Lin.var (s0.nvars + c.retReg))) s' call
-              let eqs := if v == Lin.var (s0.nvars + c.retReg) then [] else [Lin.sub v (Lin.var (s0.nvars + c.retReg)), Lin.sub (Lin.var (s0.nvars + c.retReg)) v]
-              pure { s4 with spec := .value call (Lin.var (s0.nvars + c.retReg)) :: .definedNat call c.retRange.hi :: s4.spec, facts := eqs ++ s4.facts }
+              let s4 := { s4 with spec := .value call v :: .definedNat call c.retRange.hi :: s4.spec }
+              pure (if v == Lin.var (s0.nvars + c.retReg) then s4 else s4.returned c (Lin.var (s0.nvars + c.retReg)) v)
             | _ => refuse "a function returns a number") items = .ok (s2, rest) →
         s2.shape = s1.shape := by
       intro env h
@@ -2387,7 +2388,11 @@ theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {env? : Option (List (Str
       | tail _ _ =>
         obtain ⟨⟨_, s4⟩, _, h4, h⟩ := V.bind_ok h
         dsimp only at h
-        cases V.pure_ok h; exact (heldNew_shape h4).trans hm
+        cases V.pure_ok h
+        have same := (heldNew_shape h4).trans hm
+        split
+        · exact same
+        · exact (Sym.returned_shape ..).trans same
       | list _ => exact (refuse_ok h).elim
       | bit _ => exact (refuse_ok h).elim
     cases hq : env? with

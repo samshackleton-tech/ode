@@ -591,6 +591,34 @@ class Calls(Folder):
         self.bad_source(own, r"the stack of `bob` grows with its arguments, so write the `stack\(...\)` of `mid`")
         self.assertEqual(self.pack("own", own.replace("    ensures result == 42\n{", "    ensures result == 42\n    stack(580)\n{", 1))[1]["verdict"], "conditional")
 
+    def test_a_function_called_twice_with_the_same_numbers(self):
+        """Both calls return one number, so the program may use either result where the contract says it once. And a number that a definition is used with is the
+        same however the program and the contract come to it."""
+        source = """spec fn mixed(p: u64, q: u32) -> u64 { BODY }
+fn mix(p: u64, q: u32) -> u64
+    ensures result == mixed(p, q)
+    stack(0)
+{
+    return CODE
+}
+extern "C" fn both(x: u64 in 0..4294967296, y: u64) -> u64
+    ensures result == SAYS
+    stack(256)
+{
+    let w: u32 = u32(x)
+    LINES
+}
+"""
+        twice = "let a = mix(y, w)\n    let b = mix(y, w)\n    return "
+        rows = {f"first {op} the sum of the second": (twice + f"(a +% y) {op} b", f"(mixed(y, u32(x)) +% y) {op} mixed(y, u32(x))") for op in ("&", "|", "^", "*%")}
+        rows |= {f"a difference {op} another word": (f"let d: u32 = w -% 255\n    let m: u32 = w {op} d\n    let r = mix(y, m)\n    return r", f"mixed(y, u32(x) {op} (u32(x) -% 255))") for op in ("|", "^", "&")}
+        for what, (lines, says) in rows.items():
+            for how, body, code in (("a sum", "p +% u64(q)", "p +% u64(q)"), ("the first", "p", "p"), ("a product", "(p ^ u64(q)) *% p", "(p ^ u64(q)) *% p")):
+                text = source.replace("LINES", lines).replace("SAYS", says).replace("BODY", body).replace("CODE", code)
+                for arch in ARCHES:
+                    with self.subTest(what, how=how, arch=arch): self.assertEqual(self.pack("twice_over", text, arch)[1]["verdict"], "shown")
+            with self.subTest(what, how="of another number"): self.bad_source(text.replace("mixed(y, u32(x)", "mixed(y +% 1, u32(x)", 1), "refused|no proof")
+
     def test_what_her_contract_does_not_allow(self):
         self.bad_source(BOB.replace("0..50", "0..200"), "no proof|refused in bob")                 # an argument out of her range
         self.bad_source(BOB.replace("result == 42", "result == 43"), "no proof|refused in bob")    # a result that she does not promise

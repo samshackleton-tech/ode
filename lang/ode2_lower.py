@@ -326,7 +326,7 @@ class DirectLowerer:
 
     def _ir_stride(self, idx_e, eb, ln):
         """At which byte element `idx_e` lies, where each has `eb` of them: 1, 2, 4 or 8."""
-        return idx_e if eb == 1 else H.BinOp("<<", idx_e, H.Num(eb.bit_length() - 1, ln), ln)
+        return idx_e if eb == 1 else H.BinOp("*", idx_e, H.Num(eb, ln), ln)
 
     def _lower_cond_ir(self, expr, ctx):
         ln = getattr(expr, "line", 1)

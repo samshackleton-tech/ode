@@ -1419,26 +1419,25 @@ fn assume_result(
     let reg = callee_ret_reg(ctx.is_arm, c);
     let rv = st.regs[&reg].clone();
     st.facts.extend_rows(c.ret_range.rows(&rv));
-    // a number that has a name already, or is a constant, is what the register holds from here on; of any other the two are equal (`Core.Sym.returned`)
     if let Some(expr) = &c.returns {
-        let val = eval_sexpr_assume(ctx, expr, cenv, st, Some(stream))?;
-        let equal = match val {
-            SpecVal::Row(row) if row.v.is_empty() || r_var_idx(&row).is_some() => {
-                st.facts.extend_rows(c.ret_range.rows(&row));
-                st.regs.insert(reg, row);
-                None
-            }
-            SpecVal::Row(row) => Some(row),
+        let row = match eval_sexpr_assume(ctx, expr, cenv, st, Some(stream))? {
+            SpecVal::Row(row) => row,
             used @ SpecVal::Call(..) => {
-                // of a use of a definition the proof says whether it is held (in the result's own row) or opened
-                let row = as_num_with_row(ctx, used.clone(), c.ret_range.hi.map(Int::from), st, Some(stream), 64, true, &rv)?;
-                st.defined_nat.insert(0, (used.clone(), c.ret_range.hi.map(Int::from)));
-                st.eqs.insert(0, (used, SpecVal::Row(rv.clone())));
-                (row != rv).then_some(row)
+                // of a use of a definition the proof says whether it is held (in the row that it has already, else in the result's own) or opened
+                let hi = c.ret_range.hi.map(Int::from);
+                let row = as_num_with_row(ctx, used.clone(), hi.clone(), st, Some(stream), 64, true, &rv)?;
+                st.defined_nat.insert(0, (used.clone(), hi));
+                st.eqs.insert(0, (used, SpecVal::Row(row.clone())));
+                row
             }
             _ => return Err("a function returns a number".to_string()),
         };
-        if let Some(row) = equal {
+        // a number that has a name already, or is a constant, is what the register holds from here on; of any other the two are equal (`Core.Sym.returned`)
+        if row == rv {
+        } else if row.v.is_empty() || r_var_idx(&row).is_some() {
+            st.facts.extend_rows(c.ret_range.rows(&row));
+            st.regs.insert(reg, row);
+        } else {
             st.facts.push(r_sub(&rv, &row));
             st.facts.push(r_sub(&row, &rv));
         }

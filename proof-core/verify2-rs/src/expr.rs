@@ -1423,7 +1423,20 @@ fn check_word32(st: &SymState, a: &Row, stream: &mut ProofStream<'_>) -> Result<
     }
 }
 
-/// Explicit modular 32-bit or 64-bit operation on nonnegative numbers. (`Core.modOp`)
+/// The difference of two numbers as the machine makes it: its remainder by 2^64. (`Core.wrapSub`)
+fn wrap_sub(st: &mut SymState, a: &Row, b: &Row) -> Row {
+    let exact = r_sub(a, b);
+    if in_range_fast(st, &exact) {
+        return exact;
+    }
+    let m64 = pow2(64);
+    let a1 = sym_low(a, &m64, st);
+    let b1 = sym_low(b, &m64, st);
+    sym_low(&r_sub(&r_add(&a1, &r_const(m64.clone())), &b1), &m64, st)
+}
+
+/// Explicit modular 32-bit or 64-bit operation on nonnegative numbers. A difference or a product of words is the low half of the one that the machine makes
+/// of 64 bits, so what a contract says and what an instruction does are one number. (`Core.modOp`)
 fn mod_op(st: &mut SymState, op: &str, a: &Row, b: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     nonneg(st, a, stream)?;
     nonneg(st, b, stream)?;
@@ -1432,9 +1445,8 @@ fn mod_op(st: &mut SymState, op: &str, a: &Row, b: &Row, stream: &mut ProofStrea
     match op {
         "+32" => Ok(sym_low(&r_add(a, b), &w32, st)),
         "-32" => {
-            let a1 = sym_low(a, &w32, st);
-            let b1 = sym_low(b, &w32, st);
-            Ok(sym_low(&r_sub(&r_add(&a1, &r_const(w32.clone())), &b1), &w32, st))
+            let whole = wrap_sub(st, a, b);
+            Ok(sym_low(&whole, &w32, st))
         }
         "*32" if number(a).is_some() => Ok(sym_low(&r_scale(&a.c, b), &w32, st)),
         "*32" if number(b).is_some() => Ok(sym_low(&r_scale(&b.c, a), &w32, st)),
@@ -1445,16 +1457,11 @@ fn mod_op(st: &mut SymState, op: &str, a: &Row, b: &Row, stream: &mut ProofStrea
                     entail(&st.facts, &r_sub(&r_const_u64(M64_U64), r), stream)?;
                 }
             }
-            let product = sym_mul64_known(st, a, b); // (the low half of the product that the machine makes)
+            let product = sym_mul64_known(st, a, b);
             Ok(sym_low(&product, &w32, st))
         }
         "+64" => Ok(sym_low(&r_add(a, b), &m64, st)),
-        "-64" if in_range_fast(st, &r_sub(a, b)) => Ok(r_sub(a, b)),
-        "-64" => {
-            let a1 = sym_low(a, &m64, st);
-            let b1 = sym_low(b, &m64, st);
-            Ok(sym_low(&r_sub(&r_add(&a1, &r_const(m64.clone())), &b1), &m64, st))
-        }
+        "-64" => Ok(wrap_sub(st, a, b)),
         _ => Err(format!("no modular operation: {op}")),
     }
 }

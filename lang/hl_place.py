@@ -67,7 +67,7 @@ def _pure_to_spec(e, bytes_params=()):
         if e.op == "<<" and isinstance(e.right, Num) and 0 <= e.right.val < 64:
             l = _pure_to_spec(e.left, bytes_params)
             if l is not None:
-                return f"({l[0]} * {1 << e.right.val})", l[1]
+                return f"(({l[0]} * {1 << e.right.val}) % {1 << 64})", l[1]      # (what goes over the top is gone)
         if e.op in ("/", "%") and isinstance(e.right, Num) and e.right.val > 0 and (e.right.val & (e.right.val - 1)) == 0:
             l = _pure_to_spec(e.left, bytes_params)
             if l is not None:
