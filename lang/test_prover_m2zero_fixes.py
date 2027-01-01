@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
@@ -16,6 +17,7 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
 import delivered
 import ode_audit
 import ode_tool
+import prove
 from by_hash import by_hash
 
 
@@ -146,6 +148,45 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
                     answer = ode_audit.audit_binary(str(obj),contract=result['contract_b32'],verifier='both')
                     for v in ('lean','rust'):
                         self.assertFalse(answer['verifiers'][v]['ok'])
+
+    def test_a_clear_is_not_repeated(self):
+        # Where the whole register is compared, nothing that is cleared helps. The same `clear` after itself was tried
+        # again and again: hundreds of them, each in a longer proof.
+        source = '''spec fn absent(a: []u8, b: u8, n: nat) -> nat
+    decreases n
+{
+    if n == 0 { 1 } else if a.len < n { 0 } else { if a[n - 1] == b { 0 } else { absent(a, b, n - 1) } }
+}
+
+extern "C" fn find(a: []vartime u8, b: u64) -> u64
+    ensures result <= a.len
+    ensures absent(a, u8(b), result) == 1
+    ensures a.len <= result || a[result] == u8(b)
+    reveal u8(b)
+    stack(0)
+{
+    let c = CUT
+    for i in 0..a.len
+        invariant absent(a, u8(b), i) == 1KEEPS
+    {
+        if a[i] == c { return i }
+    }
+    return a.len
+}
+'''
+        ask, proofs = prove.Prover.ask, []
+        def observe(prover, proof, *args, **kw):
+            proofs.append(proof)
+            return ask(prover, proof, *args, **kw)
+        for target in ('x86_64', 'arm64'):
+            for cut, keeps, right in (('b & 255', ', c == u8(b)', True), ('b', '', False)):
+                with self.subTest(target=target, right=right), tempfile.TemporaryDirectory() as td, \
+                        patch.dict(os.environ, ODE_PROOF_CACHE='0'), patch.object(prove.Prover, 'ask', observe):
+                    path = Path(td)/'find.ode'; path.write_text(source.replace('CUT', cut).replace('KEEPS', keeps)); proofs.clear()
+                    verdict = ode_tool.run_check(str(path), target=target, verifier='lean')['verdict']
+                    self.assertEqual(verdict == 'shown', right, verdict)
+                    for proof in proofs:
+                        self.assertFalse(any(a == b and a.startswith('clear ') for a, b in zip(proof, proof[1:])))
 
     def test_two_packed_words_advance_the_same_recursive_equation(self):
         # A mismatch can be in the second word. Follow the suffix at

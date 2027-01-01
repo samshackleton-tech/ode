@@ -1733,21 +1733,22 @@ class Prover:
         saved_merge = self.merged_weighted
         self.merged_weighted = saved_merge or merge
         committed = [False]
-        gave_up = False
+        left = False                                     # by an exception: what it says of the search so far is for who catches it
         try:
             yield committed
-        except GaveUp:
-            gave_up = True
-            raise
         except NeedSign:
             if not merge:
+                left = True
                 raise
+        except BaseException:
+            left = True
+            raise
         finally:
             self.merged_weighted = saved_merge
             if not committed[0]:
                 self.furthest_root = saved_furthest
                 self.hard_refusal = saved_hard
-                if restore_diag and not gave_up:
+                if restore_diag and not left:
                     b_last, b_proof, b_best, b_best_p, b_in_spec, b_deep, b_deep_p = saved_last
                     fb_proof = fallback_proof if fallback_proof is not None else []
                     self.last, self.last_proof = (b_last, b_proof) if b_last else (fallback_last or "", fb_proof)
@@ -2039,9 +2040,11 @@ class Prover:
                     fail_pc, _, _ = locate(self.statement, self.out)
                     if fail_pc is not None:
                         with self.speculative(restore_diag=True, fallback_last=said, fallback_proof=proof) as ok:
+                            last = len(proof)           # the clears at the end of the proof: one of them again would change nothing
+                            while last and proof[last - 1].startswith("clear "): last -= 1
                             for clear_pc, reg, expr in self.clear_candidates(fail_pc, said):
                                 key = (len(proof), clear_pc, reg, expr)
-                                if key in self.tried_clears: continue
+                                if key in self.tried_clears or f"clear {clear_pc} {reg} {expr}" in proof[last:]: continue
                                 self.tried_clears.add(key)
                                 with self.speculative() as ok_c:
                                     done = self.solve(proof + [f"clear {clear_pc} {reg} {expr}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
