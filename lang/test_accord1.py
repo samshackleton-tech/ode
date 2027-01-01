@@ -105,6 +105,22 @@ class Implements(unittest.TestCase):
                 self.assertEqual(check(code, target, store)[0], 0)
                 self.assertEqual(check(code.replace("0..32", "1..32"), target, store)[0], 1)
 
+    def test_a_small_result_fills_32_bits(self):
+        """C on a Mac uses all 32. So code that leaves something above a number of 8 or 16 bits, or above a truth value, is refused."""
+        for takes, kind, is_, right, wrong in (("x: u64", "u8", "x mod 256", "x & 0xff", "x"), ("x: u64", "u16", "x mod 2**16", "x & 0xffff", "x & 0x1ffff"),
+                                               ("x: u8, y: u8", "i16", "x - y", "(x & 0xff) -% (y & 0xff)", "((x & 0xff) -% (y & 0xff)) & 0xffff"),
+                                               ("x: i32", "i8", "if x < 0 then -1 else 1", "select((x & 0xffffffff) < 0x80000000, 1, 0xffffffff)", "select((x & 0xffffffff) < 0x80000000, 1, 0xff)"),
+                                               ("x: bool", "bool", "(not x)", "(x & 0xff) ^ 1", "(x & 0xff) ^ 0x101")):
+            spec = "accord 1\n\nprocedure spec\n    takes %s\n    returns r: %s\n    ensures r = %s\n" % (takes, kind, is_)
+            names = ", ".join(t.split(":")[0].strip() for t in takes.split(","))
+            with tempfile.TemporaryDirectory() as store:
+                with open(os.path.join(store, "r.acc"), "w", encoding="utf-8") as f: f.write(spec)
+                for target in ("x86_64", "arm64"):
+                    for code, e in ((0, right), (1, wrong)):
+                        with self.subTest(kind=kind, target=target, code=e):
+                            got, said = check('extern "C" fn f(%s) = "%s" {\n    return %s\n}\n' % (names, accord1.ident(spec), e), target, store)
+                            self.assertEqual(got, code, said)
+
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""
         def run(tool, *args):

@@ -273,6 +273,13 @@ def Kind.ofRegister : Kind → Nat → Option Val
   | .bool, n => if n % 256 = 0 then some (.bool false) else if n % 256 = 1 then some (.bool true) else none
   | _, _ => none
 
+/-- The value of what a procedure returns. What has fewer than 32 bits is there as a number of 32 bits, since C on a Mac relies on that. -/
+def Kind.ofResult : Kind → Nat → Option Val
+  | .unsigned w, n => (ofRegister (.unsigned (max w 4)) n).filter (has (.unsigned w))
+  | .signed w, n => (ofRegister (.signed (max w 4)) n).filter (has (.signed w))
+  | .bool, n => if n % 2 ^ 32 = 0 then some (.bool false) else if n % 2 ^ 32 = 1 then some (.bool true) else none
+  | _, _ => none
+
 /-- The array of `n` elements of a kind that is in memory from `at_` on, the lowest byte of each first. -/
 def Kind.inMemory (k : Kind) (mem : Nat → Byte) (at_ n : Nat) : Val :=
   .list ((List.range n).map fun i =>
@@ -311,7 +318,7 @@ def Procedure.before (p : Procedure) (arm : Bool) (s : State) : Option Env := do
 
 /-- The value that it returns, where it returns one. -/
 def Procedure.returned (p : Procedure) (s' : State) : Option (Option Val) :=
-  match p.returns with | none => some none | some k => (k.ofRegister (s'.reg retReg)).map some
+  match p.returns with | none => some none | some k => (k.ofResult (s'.reg retReg)).map some
 
 /-- What the names stand for when it has returned: in `ensures`. `old` is what was there at the call. -/
 def Procedure.after (p : Procedure) (arm : Bool) (s s' : State) : Option Env := do
@@ -368,10 +375,10 @@ structure Procedure.Called (p : Procedure) (defs : List Definition) (arm : Bool)
   budget : Has defs E p.stack (.int n)
   /-- The stack is there, and its pointer is a multiple of 16 but for the address that the call has put on it. -/
   stack : n ≤ s.reg Ode.RSP ∧ s.reg Ode.RSP + slot arm < 2 ^ 64 ∧ (s.reg Ode.RSP + slot arm) % 16 = 0
-  /-- An array is in memory, at a multiple of the size of an element. It ends below the stack that the procedure may use, or begins above the
-  address that it returns to. (An array without elements may be anywhere.) -/
+  /-- An array is in memory, at a multiple of the size of an element, and has at most 2^63 - 1 bytes. It ends below the stack that the procedure
+  may use, or begins above the address that it returns to. (An array without elements may be anywhere.) -/
   arrays : ∀ (k : Nat) (l : Option Nat) (el : Kind) (b m : Nat), p.takes[k]? = some (Kind.list l el) → p.array arm s k = some (b, m) →
-    b + m ≤ 2 ^ 64 ∧ b % el.bytes = 0 ∧ (m = 0 ∨ b + m ≤ s.reg Ode.RSP - n ∨ s.reg Ode.RSP + slot arm ≤ b)
+    b + m ≤ 2 ^ 64 ∧ m < 2 ^ 63 ∧ b % el.bytes = 0 ∧ (m = 0 ∨ b + m ≤ s.reg Ode.RSP - n ∨ s.reg Ode.RSP + slot arm ≤ b)
   /-- What the procedure may change is no part of another array. -/
   apart : ∀ k ∈ p.mayChange, ∀ j, j ≠ k → ∀ a, p.holds arm s k a → ¬ p.holds arm s j a
   /-- And no instruction. -/
@@ -438,6 +445,11 @@ def find.try (a : List Int) (b r : Int) : List (Option Val) :=
 #guard (Kind.unsigned 1).ofRegister 0xABCD09 == some (.int 9)
 #guard (Kind.signed 1).ofRegister 0xFF == some (.int (-1))
 #guard Kind.bool.ofRegister 2 == none
+#guard (Kind.unsigned 1).ofResult 0xABCD00000009 == some (.int 9)
+#guard (Kind.unsigned 1).ofResult 0xABCD09 == none
+#guard (Kind.signed 1).ofResult 0xFFFFFFFF == some (.int (-1))
+#guard (Kind.signed 1).ofResult 0xFF == none
+#guard Kind.bool.ofResult 0x101 == none
 -- Rounding down.
 #guard Op.div.apply (.int (-7)) (.int 2) == some (.int (-4)) && Op.mod.apply (.int (-7)) (.int 5) == some (.int 3)
 

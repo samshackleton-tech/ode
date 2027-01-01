@@ -1081,10 +1081,26 @@ impl Chosen {
         (args.next().is_none() && names.len() == f.args.len() && !names.contains_key("result")).then_some(names)
     }
 
-    /// Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to.
+    /// Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to, and
+    /// that an array has at most 2^63 - 1 bytes.
     fn asked(&self, known: &Known, f: &FnDecl, s: &SExpr) -> bool {
         let flag = matches!(parts(s), ("bin", [o, low, one]) if is(o, "<=") && is_num(one, 1) && known.flag(low).is_some());
-        flag || known.given.iter().any(|e| e.few() && e.cases(true).iter().all(|facts| owed(known, f, facts, s)))
+        let of = |x: &SExpr| match known.means(x)? {
+            Value(Expr(Len, a), _) => match a.first()? {
+                Expr(Old(k), _) => self.contract.takes.get(*k),
+                _ => None,
+            },
+            _ => None,
+        };
+        let most = |x: &SExpr, n: &SExpr| match (of(x), num(n)) {
+            (Some(Kind::List(None, element)), Some(n)) => match **element {
+                Kind::Unsigned(w) | Kind::Signed(w) => n * Int::from(w) >= Int::from(1u64 << 63),
+                _ => false,
+            },
+            _ => false,
+        };
+        let short = matches!(parts(s), ("bin", [o, x, n]) if is(o, "<") && most(x, n));
+        flag || short || known.given.iter().any(|e| e.few() && e.cases(true).iter().all(|facts| owed(known, f, facts, s)))
     }
 
     /// May the trace depend on no more there than here? What is not named there is named here, and each value that is named there is that of
@@ -1182,22 +1198,32 @@ impl Chosen {
         // What was required is still so when it has returned, if `where` gives nothing that may have changed.
         let given = if before == after { known.given.clone() } else { Vec::new() };
         let known = Known { returns: p.returns.as_ref(), here: &after, given, ..known.clone() };
-        // The result has a name of its own. A flag has to be 0 or 1.
+        // The result has a name of its own, and is there as a number of at least 32 bits. Of fewer, it has to be promised that it fits.
         let mut result = known.clone();
         let name = f.result.clone().or_else(|| f.returns.as_ref().map(|_| "result".to_string()));
         let means = match p.returns {
             Some(Kind::Unsigned(8)) => Some(Means::number(leaf(Returned))),
-            Some(Kind::Unsigned(w)) => Some(Low(leaf(Returned), w)),
-            Some(Kind::Signed(w)) => Some(Signed(leaf(Returned), w)),
+            Some(Kind::Unsigned(w)) => Some(Low(leaf(Returned), w.max(4))),
+            Some(Kind::Signed(w)) => Some(Signed(leaf(Returned), w.max(4))),
             Some(Kind::Bool) => Some(Flag(leaf(Returned))),
             _ => None,
         };
         let own = name.as_ref().is_none_or(|x| !known.names.contains_key(x));
-        result.names.extend(name.zip(means));
-        let is_truth = |s: &SExpr| matches!(parts(s), ("bin", [o, low, one]) if is(o, "<=") && is_num(one, 1) && result.flag(low) == Some(&leaf(Returned)));
+        result.names.extend(name.clone().zip(means));
+        let is_result = |s: &SExpr| name.as_ref().is_some_and(|x| *s == s_name(x));
+        let more = |s: &SExpr, up: usize| match parts(s) {
+            ("bin", [o, x, m]) => is(o, "+64") && is_num(m, up) && is_result(x),
+            _ => up == 0 && is_result(s),
+        };
+        // Is it promised that `up` more than the result is less than `n`, in 32 bits?
+        let low = |s: &SExpr, up: usize| matches!(parts(s), ("bin", [o, x, m]) if is(o, "%") && is_num(m, 1 << 32) && more(x, up));
+        let below = |up: usize, n: usize| f.post_facts.iter().any(|s| matches!(parts(s), ("bin", [o, x, m]) if is(o, "<") && is_num(m, n) && low(x, up)));
         let there = match p.returns {
-            None | Some(Kind::Unsigned(_) | Kind::Signed(_)) => true,
-            Some(Kind::Bool) => f.post_facts.iter().any(is_truth),
+            None => true,
+            Some(Kind::Unsigned(w) | Kind::Signed(w)) if w >= 4 => true,
+            Some(Kind::Unsigned(w)) => below(0, 1 << (8 * w)),
+            Some(Kind::Signed(w)) => w > 0 && below(1 << (8 * w - 1), 1 << (8 * w)),
+            Some(Kind::Bool) => below(0, 2),
             _ => false,
         };
         match p.ensures.iter().position(|e| !self.follows(&known, &result, f, 8, &e.settled(&p.may_change))) {

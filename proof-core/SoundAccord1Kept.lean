@@ -202,7 +202,7 @@ theorem Passed.before {arm : Bool} (P : Passed p c arm names ms) {s : State} {E 
 theorem Called.lies {arm : Bool} {entry : Nat} {code : Nat → Prop} {s : State} {E : Env} {n : Nat} (C : p.Called defs arm entry code s E n) {k : Nat} {l : Option Nat} {el : Kind} {b m st : Nat}
     (ht : p.takes[k]? = some (Kind.list l el)) (h : p.array arm s k = some (b, m)) (le : st ≤ n) :
     b + m ≤ 2 ^ 64 ∧ b % el.bytes = 0 ∧ Ode.Apart b m (s.reg Ode.RSP - st) (st + slot arm) := by
-  obtain ⟨h1, h2, h3⟩ := C.arrays k l el b m ht h
+  obtain ⟨h1, _, h2, h3⟩ := C.arrays k l el b m ht h
   have := C.stack.1
   exact ⟨h1, h2, by unfold Ode.Apart; omega⟩
 
@@ -387,7 +387,7 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
     | fixed x' ch n' w' r' =>
       cases kd
       cases at_ List.mem_cons_self
-      exact (C.arrays k _ _ _ _ (P.kind hm) (by rw [P.array s hm]; rfl)).2.1
+      exact (C.arrays k _ _ _ _ (P.kind hm) (by rw [P.array s hm]; rfl)).2.2.1
     | _ => cases kd
   · -- arrays that have to be apart
     obtain ⟨rfl, ne, kx, wx, ky, wy, namedx, namedy, one⟩ := T.disjoint x y g h
@@ -449,6 +449,28 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
             Ode.Value.bin (Ode.Value.name there) (Ode.Value.num (by decide)) (by simp [Ode.binop])
           exact ⟨_, 1, val, Ode.Value.num (by decide), by simp [Ode.binop]; omega⟩
         · cases hf
+      · -- an array has at most 2^63 - 1 bytes
+        rename_i o x n
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨rfl, h⟩ := h
+        split at h
+        · rename_i k d hx
+          split at h
+          · rename_i el hk
+            have most : ((2 ^ 63 : Nat) : Int) ≤ n * el.bytes := of_decide_eq_true h
+            obtain ⟨j, a, ha, hm⟩ := P.name hx
+            cases a <;> simp only [Arg.means, List.mem_cons, Prod.mk.injEq, Means.value.injEq, Expr.len.injEq, Expr.old.injEq, reduceCtorEq, and_false, List.not_mem_nil, or_false, false_or] at hm
+            · rename_i y l r rl
+              obtain ⟨rfl, rfl, _⟩ := hm
+              cases hk.symm.trans (P.kind ha)
+              have less := (C.arrays k _ _ _ _ (P.kind ha) (by rw [P.array s ha]; rfl)).2.1
+              have look : (c.env s).lookup x = some (.int (s.reg rl)) := Ode.envIn_lookup (k := .number) P.once (P.zipped ha (by simp [Arg.given])) rfl
+              have less : (s.reg rl : Int) * ((Kind.unsigned 1).bytes : Int) < n * ((Kind.unsigned 1).bytes : Int) := Int.lt_of_lt_of_le (by exact_mod_cast less) most
+              have less := Int.lt_of_mul_lt_mul_right less (Int.natCast_nonneg _)
+              exact ⟨_, n, Ode.Value.name look, Ode.Value.num (Int.le_trans (Int.natCast_nonneg _) (Int.le_of_lt less)), by simpa [Ode.binop] using less⟩
+            · split at hm <;> simp at hm
+          · cases h
+        · cases h
       · cases h
     · -- what the contract requires
       obtain ⟨g, hg, h⟩ := List.any_eq_true.mp h
@@ -558,46 +580,86 @@ theorem result_look {s s' : State} {x : String} {m : Means} {k : Option Kind} (h
     simp only [h, g, ite_true]
     simp
 
+/-- What is promised of the lowest 32 bits of `up` more than the result. -/
+theorem below_right {s s' : State} {up n : Nat} (post : c.post olds s s') (h : resultThere.below p c up n = true) : (s'.reg c.retReg + up) % 2 ^ 64 % 2 ^ 32 < n := by
+  have back : s'.reg c.retReg < 2 ^ 64 := post.2.2.2.2.2.1 _
+  obtain ⟨f, hf, h⟩ := List.any_eq_true.mp h
+  have h' := post.2.2.2.2.2.2.2.2.2 f hf
+  have look {x : String} (h : resultThere.isResult p c x = true) : (c.postEnv s s').lookup x = some (.int (s'.reg c.retReg)) := by
+    obtain ⟨m, hm⟩ := Option.isSome_iff_exists.mp h; exact result_look hm
+  split at h
+  · rename_i o o' e m k
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, he⟩ := h
+    obtain ⟨u, v, hu, hv, lt⟩ : ∃ u v : Int, Ode.Value olds (c.postEnv s s') (.bin "%" e (.num word32)) (.int u) ∧ Ode.Value olds (c.postEnv s s') (.num n) (.int v) ∧ u < v := by
+      simpa [Ode.Asserts, Ode.binop] using h'
+    cases (Is.num hv).1
+    obtain ⟨y, z, hy, hz, e1⟩ := Is.bin hu
+    cases (Is.num hz).1
+    split at he
+    · obtain ⟨rfl, hx⟩ := by simpa using he
+      cases (Is.name hy).symm.trans (look hx)
+      obtain ⟨_, e1⟩ := binop_mod e1
+      cases e1
+      unfold word32 at lt; omega
+    · simp only [Bool.and_eq_true, beq_iff_eq] at he
+      obtain ⟨⟨rfl, rfl⟩, hx⟩ := he
+      obtain ⟨y', z', hy', hz', e2⟩ := Is.bin hy
+      cases (Is.num hz').1
+      cases (Is.name hy').symm.trans (look hx)
+      cases binop_wrap e2
+      obtain ⟨_, e1⟩ := binop_mod e1
+      cases e1
+      unfold word32 at lt; omega
+    · cases he
+  · cases h
+
+/-- A number of 32 bits that is one of fewer, with a sign. -/
+theorem signed_fits {w n : Nat} (h0 : 0 < w) (h4 : w < 4) (h : (n + 256 ^ w / 2) % 2 ^ 64 % 2 ^ 32 < 256 ^ w) : (Kind.signed w).has (.int (signedOf 4 (n % 256 ^ 4))) = true := by
+  have : w = 1 ∨ w = 2 ∨ w = 3 := by omega
+  unfold Kind.has signedOf
+  rcases this with rfl | rfl | rfl <;> simp only [Nat.reducePow, Nat.reduceDiv] at h ⊢ <;> split <;> simp <;> omega
+
 /-- Where the restated contract is kept there is a result, and its names stand for it. -/
 theorem Restated.result (T : Restated p defs olds c names ms) {s s' : State} (post : c.post olds s s') : ∃ r, p.returned s' = some r ∧ (∀ {κ}, p.returns = some κ → ∃ v, r = some v ∧ κ.has v = true) ∧
-    (∀ {w : Nat}, p.returns = some (Kind.unsigned w) → r = some (.int (s'.reg c.retReg % 256 ^ w : Nat))) ∧
-    (∀ {w : Nat}, p.returns = some (Kind.signed w) → r = some (.int (signedOf w (s'.reg c.retReg % 256 ^ w)))) ∧
-    (p.returns = some Kind.bool → s'.reg c.retReg % 256 ≤ 1 ∧ r = some (.bool (decide (s'.reg c.retReg % 256 = 1)))) := by
+    (∀ {w : Nat}, p.returns = some (Kind.unsigned w) → r = some (.int (s'.reg c.retReg % 256 ^ max w 4 : Nat))) ∧
+    (∀ {w : Nat}, p.returns = some (Kind.signed w) → r = some (.int (signedOf (max w 4) (s'.reg c.retReg % 256 ^ max w 4)))) ∧
+    (p.returns = some Kind.bool → s'.reg c.retReg % 2 ^ 32 ≤ 1 ∧ r = some (.bool (decide (s'.reg c.retReg % 2 ^ 32 = 1)))) := by
   have h := T.there
   unfold resultThere at h
   unfold Procedure.returned
-  rw [T.retReg]
+  rw [← T.retReg]
+  generalize hn : s'.reg c.retReg = n
+  have below {up m : Nat} (h : resultThere.below p c up m = true) : (n + up) % 2 ^ 64 % 2 ^ 32 < m := hn ▸ below_right post h
+  have back : n < 2 ^ 64 := hn ▸ post.2.2.2.2.2.1 _
   split at h
   · rename_i e; rw [e]; exact ⟨_, rfl, by simp, by simp, by simp, by simp⟩
   · rename_i w e; rw [e]
-    have lt := Int.ofNat_lt.mpr (Nat.mod_lt (s'.reg Accord.retReg) (Nat.pow_pos (n := w) (show 0 < 256 by decide)))
-    rw [Int.natCast_pow] at lt
-    exact ⟨_, rfl, fun h => by cases h; exact ⟨_, rfl, unsigned_has (Int.natCast_nonneg _) lt⟩, fun h => by cases h; rfl, by simp, by simp⟩
+    have has : (Kind.unsigned w).has (.int (n % 256 ^ max w 4 : Nat)) = true := by
+      have lt : n % 256 ^ max w 4 < 256 ^ w := by
+        rcases Nat.lt_or_ge w 4 with l | g
+        · rw [Nat.max_eq_right (Nat.le_of_lt l)]
+          have := below (by simpa [Nat.not_le.mpr l] using h)
+          have e4 : 256 ^ 4 = 2 ^ 32 := by decide
+          rw [e4]; omega
+        · rw [Nat.max_eq_left g]; exact Nat.mod_lt _ (Nat.pow_pos (by decide))
+      have lt := Int.ofNat_lt.mpr lt
+      rw [Int.natCast_pow] at lt
+      exact unsigned_has (Int.natCast_nonneg _) lt
+    refine ⟨some (.int (n % 256 ^ max w 4 : Nat)), by simp only [Kind.ofResult, Kind.ofRegister, Option.filter_some, has, ite_true, Option.map_some], fun h => by cases h; exact ⟨_, rfl, has⟩, fun h => by cases h; rfl, by simp, by simp⟩
   · rename_i w e; rw [e]
-    exact ⟨_, rfl, fun h => by cases h; exact ⟨_, rfl, signed_has (by simpa using h) (Nat.mod_lt _ (Nat.pow_pos (by decide)))⟩, by simp, fun h => by cases h; rfl, by simp⟩
-  · rename_i e
-    obtain ⟨f, hf, h⟩ := List.any_eq_true.mp h
-    have low : s'.reg Accord.retReg % 256 ≤ 1 := by
-      have h' := post.2.2.2.2.2.2.2.2.2 f hf
-      split at h
-      · rename_i o o' x m n
-        simp only [Bool.and_eq_true, beq_iff_eq] at h
-        obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hx⟩ := h
-        have look := result_look (s := s) (s' := s') hx
-        obtain ⟨u, v, hu, hv, e⟩ : ∃ u v : Int, Ode.Value olds (c.postEnv s s') (.bin "%" (.name x) (.num 256)) (.int u) ∧ Ode.Value olds (c.postEnv s s') (.num 1) (.int v) ∧ u ≤ v := by
-          simpa [Ode.Asserts, Ode.binop] using h'
-        cases (Is.num hv).1
-        obtain ⟨y, z, hy, hz, e1⟩ := Is.bin hu
-        cases (Is.name hy).symm.trans look
-        cases (Is.num hz).1
-        obtain ⟨_, e1⟩ := binop_mod e1
-        cases e1
-        rw [T.retReg] at e; omega
-      · cases h
-    rw [e]
-    refine ⟨some (.bool (decide (s'.reg Accord.retReg % 256 = 1))), ?_, fun h => by cases h; exact ⟨_, rfl, by unfold Kind.has; rfl⟩, by simp, by simp, fun _ => ⟨low, rfl⟩⟩
-    have : s'.reg Accord.retReg % 256 = 0 ∨ s'.reg Accord.retReg % 256 = 1 := by omega
-    rcases this with e | e <;> simp [Kind.ofRegister, e]
+    have has : (Kind.signed w).has (.int (signedOf (max w 4) (n % 256 ^ max w 4))) = true := by
+      rcases Nat.lt_or_ge w 4 with l | g
+      · rw [Nat.max_eq_right (Nat.le_of_lt l)]
+        have h : 0 < w ∧ resultThere.below p c (256 ^ w / 2) (256 ^ w) = true := by simpa [Nat.not_le.mpr l] using h
+        exact signed_fits h.1 l (below h.2)
+      · rw [Nat.max_eq_left g]; exact signed_has (Nat.lt_of_lt_of_le (by decide) g) (Nat.mod_lt _ (Nat.pow_pos (by decide)))
+    refine ⟨some (.int (signedOf (max w 4) (n % 256 ^ max w 4))), by simp only [Kind.ofResult, Kind.ofRegister, Option.filter_some, has, ite_true, Option.map_some], fun h => by cases h; exact ⟨_, rfl, has⟩, by simp, fun h => by cases h; rfl, by simp⟩
+  · rename_i e; rw [e]
+    have low : n % 2 ^ 32 ≤ 1 := by have := below h; omega
+    refine ⟨some (.bool (decide (n % 2 ^ 32 = 1))), ?_, fun h => by cases h; exact ⟨_, rfl, by unfold Kind.has; rfl⟩, by simp, by simp, fun _ => ⟨low, rfl⟩⟩
+    have : n % 2 ^ 32 = 0 ∨ n % 2 ^ 32 = 1 := by omega
+    rcases this with e | e <;> simp only [Kind.ofResult, e] <;> rfl
   · cases h
 
 /-- What a clause says that the result is, it is where that has the value of the result. -/
@@ -696,14 +758,16 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
         cases List.mem_singleton.mp mem
         have has := Has.result (defs := defs) (E := E1) (number hk)
         by_cases w8 : w = 8
-        · subst w8; rw [Nat.mod_eq_of_lt back] at has; exact ⟨_, rfl, by rw [Int.sub_zero]; exact has⟩
+        · subst w8; rw [show max 8 4 = 8 from rfl, Nat.mod_eq_of_lt back] at has; exact ⟨_, rfl, by rw [Int.sub_zero]; exact has⟩
         · rw [ite_eq_right (by simpa using w8)]; exact ⟨_, rfl, has⟩
       · rename_i hk _
         cases List.mem_singleton.mp mem
         exact ⟨_, rfl, Has.result (signed hk)⟩
       · rename_i hk _
         cases List.mem_singleton.mp mem
-        exact ⟨_, rfl, (truth hk).1, Has.result (truth hk).2⟩
+        have low := (truth hk).1
+        have same : s'.reg c.retReg % 256 = s'.reg c.retReg % 2 ^ 32 := by omega
+        exact ⟨_, rfl, by omega, by rw [same]; exact Has.result (truth hk).2⟩
       · cases mem
   -- an array that may change, and what it is
   have written {x y : Expr} (h : follows.written p defs olds 64 (atReturn p names) c x y = true) : ∃ ds : List Nat, Has defs E1 x (.list (ds.map fun (n : Nat) => .int n)) ∧ Has defs E1 y (.list (ds.map fun (n : Nat) => .int n)) := by
@@ -756,7 +820,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
           obtain ⟨y, hy, h⟩ := any_some h
           obtain ⟨g, hg, h⟩ := any_some h
           have has := Has.result (defs := defs) (E := E1) (number hk)
-          rw [Nat.mod_eq_of_lt back] at has
+          rw [show max 8 4 = 8 from rfl, Nat.mod_eq_of_lt back] at has
           obtain ⟨_, e1, hn⟩ := gives_right (rel (env := c.env s) fun _ h => h) h (post.2.2.2.2.1 g hg)
           cases e1
           exact given_right has hy hn

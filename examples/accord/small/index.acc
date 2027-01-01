@@ -5,7 +5,6 @@ procedure spec
     takes a: []u8, b: u8
     returns index: i64
     may reveal a, b
-    requires len(a) < 2**63
     ensures if index = -1 then every x in a has x != b
     ensures if index != -1 then 0 <= index < len(a) and a[index] = b
     ensures every i in 0..<index has a[i] != b

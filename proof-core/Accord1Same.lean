@@ -788,11 +788,12 @@ def sameArgs (p : Procedure) : Nat → List Kind → List (String × Ode.Kind) �
   | k, .bool :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map ((x, .flag (.old k)) :: ·)
   | _, _, _ => none
 
-/-- What the name of the result stands for. (Where the restated contract gives an equation for it, its name is `result`.) -/
+/-- What the name of the result stands for, which is there as a number of at least 32 bits. (Where the restated contract gives an equation for it,
+its name is `result`.) -/
 def resultNames (c : Contract) (k : Option Kind) : List (String × Means) :=
   match k, c.result.or (if c.returns.isSome then some "result" else none) with
-  | some (.unsigned w), some x => [(x, if w == 8 then .value .result 0 else .low .result w)]
-  | some (.signed w), some x => [(x, .signed .result w)]
+  | some (.unsigned w), some x => [(x, if w == 8 then .value .result 0 else .low .result (max w 4))]
+  | some (.signed w), some x => [(x, .signed .result (max w 4))]
   | some .bool, some x => [(x, .flag .result)]
   | _, _ => []
 
@@ -824,10 +825,14 @@ def owed (fuel : Nat) (off : Expr → SExpr → Option Int) (K : Known) (c : Con
       o == "&&" && owed fuel off K c A a && owed fuel off K c A b || o == "||" && (owed fuel off K c A a || owed fuel off K c A b)
   | _ => false
 
-/-- Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to. -/
+/-- Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to, and that an
+array has at most 2^63 - 1 bytes. -/
 def asked (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (c : Contract) (s : SExpr) : Bool :=
   (match s with
     | .bin o (.bin o' (.name x) (.num m)) (.num n) => o == "<=" && o' == "%" && m == 256 && n == 1 && match K.names.lookup x with | some (.flag _) => true | _ => false
+    | .bin o (.name x) (.num n) => o == "<" && match K.names.lookup x with
+      | some (.value (.len (.old k)) _) => match K.takes[k]? with | some (.list none el) => ((2 ^ 63 : Nat) : Int) ≤ n * el.bytes | _ => false
+      | _ => false
     | _ => false) ||
   K.given.any fun e => e.few && (e.cases true).all fun A => owed fuel (offset defs olds fuel K) K c A s
 
@@ -870,15 +875,23 @@ where
     | .ite t a b => match given a, given b with | some x, some y => some (.ite t x y) | _, _ => none
     | _ => none
 
-/-- Is there a result wherever the restated contract is kept? (A flag has to be 0 or 1.) -/
+/-- Is there a result wherever the restated contract is kept? Of fewer than 32 bits, it has to be promised that it fits: it is there as a number of 32. -/
 def resultThere (p : Procedure) (c : Contract) : Bool :=
   match p.returns with
-  | none | some (.unsigned _) => true
-  | some (.signed w) => 0 < w
-  | some .bool => c.postFacts.any fun s => match s with
-    | .bin o (.bin o' (.name x) (.num m)) (.num n) => o == "<=" && o' == "%" && m == 256 && n == 1 && (resultNames c p.returns).lookup x == some (.flag .result)
-    | _ => false
+  | none => true
+  | some (.unsigned w) => 4 ≤ w || below 0 (256 ^ w)
+  | some (.signed w) => 4 ≤ w || 0 < w && below (256 ^ w / 2) (256 ^ w)
+  | some .bool => below 0 2
   | _ => false
+where
+  /-- Is it promised that `up` more than the result is less than `n`, in 32 bits? -/
+  below (up n : Nat) : Bool := c.postFacts.any fun s => match s with
+    | .bin o (.bin o' e (.num m)) (.num k) => o == "<" && o' == "%" && m == (word32 : Int) && k == (n : Int) && match e with
+      | .name x => up == 0 && isResult x
+      | .bin o (.name x) (.num u) => o == "+64" && u == (up : Int) && isResult x
+      | _ => false
+    | _ => false
+  isResult (x : String) : Bool := ((resultNames c p.returns).lookup x).isSome
 
 /-- What is known when it is called: a parameter and its `old` are one value, and what is required is true. -/
 def atCall (p : Procedure) (names : List (String × Means)) : Known :=

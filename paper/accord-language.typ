@@ -319,9 +319,9 @@ A procedure is a piece of machine code that is called and returns. Accord descri
   [An object], [A pointer to its storage], [Section 5.],
 )
 
-Nothing else can be taken. A result is a number or a `bool`, returned as C returns it. The calling conventions are those of System V for x86-64 and of AAPCS64 for AArch64, and one contract serves both.
+Nothing else can be taken. A result is a number or a `bool`, returned as C returns it. One of fewer than 32 bits is extended to 32, because C on a Mac relies on that. The calling conventions are those of System V for x86-64 and of AAPCS64 for AArch64, and one contract serves both.
 
-The memory that a procedure may change does not overlap any other memory passed to it. The caller must ensure this, and whatever `requires` says. A procedure that works in place takes one array and may change it, as `add_into` does below. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use. It may also read its own return address, arguments passed on the stack, and constants that come with the code; these do not count as stack that it uses. The optional features of a processor are `sse41`, `avx`, `avx2`, `avx512` and `sha` for x86-64, and `sha2` and `sha3` for AArch64.
+No array is longer than `2**63 - 1` bytes, and the memory that a procedure may change does not overlap any other memory passed to it. The caller must ensure this, and whatever `requires` says. A procedure that works in place takes one array and may change it, as `add_into` does below. The procedure in turn restores the registers that the calling convention says it must, and touches no memory but what it is given and the stack that it may use. It may also read its own return address, arguments passed on the stack, and constants that come with the code; these do not count as stack that it uses. The optional features of a processor are `sse41`, `avx`, `avx2`, `avx512` and `sha` for x86-64, and `sha2` and `sha3` for AArch64.
 
 #paired(
   "add_into.acc", written("add_into"),

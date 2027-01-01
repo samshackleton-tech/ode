@@ -78,10 +78,17 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("the opposite", "u8(result) == 1 && a0 % 2 == 0 || u8(result) == 0", "u8(result) == 0 && a0 % 2 == 0 || u8(result) == 1"),
         ("nothing of where the answer is no", "u8(result) == 0 && (a0 % 2 < 0 || 0 < a0 % 2)", "u8(result) == 0"),
         ("the rest of another number", "a0 % 2 == 0", "a0 % 4 == 0"),
-        ("that the answer may be something else than yes or no", "    ensures u8(result) <= 1\n", "")]),
+        ("that the answer may be something else than yes or no", "    ensures u32(result) < 2\n", ""),
+        ("nothing of the 24 bits above it", "u32(result) < 2", "u8(result) < 2")]),
     ("takes a: u64, b: u64 | returns r: u8 | ensures r = (if a < b then 0 else if a = b then 1 else 2)", [
         ("0 where they are equal", "if a0 < a1 { 0 }", "if a0 <= a1 { 0 }"),
-        ("2 and 1 the other way round", "{ 1 } else { 2 }", "{ 2 } else { 1 }")]),
+        ("2 and 1 the other way round", "{ 1 } else { 2 }", "{ 2 } else { 1 }"),
+        ("nothing of the 24 bits above it", "    ensures u32(result) < 256\n", ""),
+        ("that it may have 9 bits", "u32(result) < 256", "u32(result) < 512")]),
+    ("takes x: i32 | returns s: i16 | ensures s = (if x < 0 then -1 else if x = 0 then 0 else 1)", [
+        ("nothing of the 16 bits above it", "    ensures u32(result +% 32768) < 65536\n", ""),
+        ("one number that has more bits", "u32(result +% 32768) < 65536", "u32(result +% 32768) < 65537"),
+        ("other numbers", "result +% 32768", "result +% 32767")]),
     ("takes x: u8 | returns digit: bool | ensures if digit then 48 <= x <= 57 else x < 48 or x > 57", [
         ("one digit less", "u8(a0) <= 57", "u8(a0) <= 58"),
         ("nothing of what is above", " || 57 < u8(a0)", " || 56 < u8(a0)"),
@@ -98,6 +105,7 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("that the array may show", "(a0: []u8", "(a0: []vartime u8")]),
     ("takes a: []u8, i: u64 | returns r: u8 | requires i < len(a) - 3 | may reveal i | ensures r = a[i + 3]", [
         ("more of the caller", "a1 + 3 < a0.len", "a1 + 4 < a0.len"),
+        ("an array with a byte less", "a0.len < 9223372036854775808", "a0.len < 9223372036854775807"),
         ("another element", "a0[a1 + 3]", "a0[a1 + 2]")]),
     ("takes a: []u8 | returns zero: bool | may reveal a | ensures zero = (every x in a has x = 0)", [
         ("all but the first", "f1(a0, 0) == 1", "f1(a0, 1) == 1"),

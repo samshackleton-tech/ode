@@ -394,6 +394,7 @@ def find_contract(cid, dirs):
 
 WIDTH = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 UP = {"i8": 2**7, "i16": 2**15, "i32": 2**31, "i64": 2**63}              # no number is below 0 there: one with a sign is so many more
+SMALL = {"bool": ("result", 2), "u8": ("result", 2**8), "u16": ("result", 2**16), "i8": ("result +% 128", 2**8), "i16": ("result +% 32768", 2**16)}     # a result of fewer than 32 bits is there as a number of 32, which has to fit
 NEG = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
 
@@ -820,6 +821,7 @@ def clauses(c, given, T, name):
         if isinstance(k, tuple) and k[2] not in UP:
             params.append("%s%s: [%s]%s%s" % ("mut " if n in changed else "", g, "" if k[1] is None else k[1], "vartime " if n in shown else "", k[2]))
             S[n] = mine[g] = (g, k)
+            if k[1] is None: asks.append("%s.len < %d" % (g, 2**63 // (WIDTH[k[2]] // 8)))
         elif k in wrap:
             full = everything or k == "u64" and n in shown
             params.append("%s: %su64" % (g, "vartime " if full else "")); S[n] = mine[g] = (wrap[k] % g, k)
@@ -831,10 +833,10 @@ def clauses(c, given, T, name):
     if c["returns"]:
         r, k = c["returns"]
         if k not in wrap: raise Bad("%s: a result of the kind %s is not compiled yet" % (name, k))
-        E["result"] = (wrap[k] % "result", k); rename[r] = ("var", "result")
+        wide = {"u8": "u32", "u16": "u32", "i8": "i32", "i16": "i32"}.get(k, k); E["result"] = (wrap[wide] % "result", k, UP.get(wide, 0)); rename[r] = ("var", "result")
     w = dict(ordered(c["where"])); full = lambda e: put(put_where(e, w), rename)
     lines = ["requires " + x for x in asks] + ["requires " + T.test(full(y), mine) for x in c["requires"] for y in split(x)]
-    if E.get("result", (0, 0))[1] == "bool": lines.append("ensures u8(result) <= 1")
+    if c["returns"] and k in SMALL: lines.append("ensures u32(%s) < %d" % SMALL[k])
     may_change = {g for (n, _), g in zip(c["takes"], given) if n in changed}
     for x in c["ensures"]:
         for y in split(x):
