@@ -152,6 +152,15 @@ class Implements(unittest.TestCase):
                         self.assertEqual(check(text, target, store)[0], 0)
                         self.assertEqual(check(text.replace("a[i] := a[i + k]", "a[i] := a[i]"), target, store)[0], 1)
 
+    def test_a_part_ends_where_an_array_of_the_same_length_does(self):
+        spec = "accord 1\n\nprocedure spec\n    takes dst: []u8, src: []u8, key: u8\n    may change dst\n%s    ensures every i in 0..<len(src) has dst[i] = src[i] xor key\n"
+        code = 'extern "C" fn mask_to(dst, src, key) = "%s" {\n    let k = key & 0xff\n    for i in 0..dst.len\n        invariant every j in 0..<i has dst[j] = src[j] xor key\n    {\n        dst[i] := src[i] ^ k\n    }\n}\n'
+        for requires, want, says in (("    requires len(dst) = len(src)\n", 0, "shown"), ("    requires len(src) = len(dst)\n", 0, "shown"), ("    requires len(src) <= len(dst)\n", 2, "no clause speaks of the elements")):
+            with tempfile.TemporaryDirectory() as store, self.subTest(requires=requires):
+                with open(os.path.join(store, "mask_to.acc"), "w", encoding="utf-8") as f: f.write(spec % requires)
+                got, said = check(code % accord1.ident(spec % requires), "x86_64", store)
+                self.assertEqual(got, want, said); self.assertIn(says, said)
+
     def test_elements_with_a_sign(self):
         """In the proof such an element is so many more than it is. Code that takes its bytes for a number without a sign is refused."""
         spec = "accord 1\n\nprocedure spec\n    takes a: []i%d, k: u64\n    returns n: i64\n    may reveal a, k\n    requires k < len(a)\n" \

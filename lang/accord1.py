@@ -485,6 +485,7 @@ class Terms:
 
     def __init__(s, defs, contract, emitted):
         s.defs, s.contract, s.out, s.done, s.kinds, s.more, s.emitted = defs, contract, [], {}, {}, {}, emitted
+        s.alike = []                                        # the lengths of two arrays, where they are required to be equal
         s.still, s.longer = set(), set()                    # the names that no loop changes, and the words that a loop makes longer (`goes_up`)
 
     def called(s, n):
@@ -852,7 +853,8 @@ def clauses(c, given, T, name):
     w = dict(ordered(c["where"])); full = lambda e: kept(put(put_where(e, w), rename), T.changes)
     lines = ["requires " + x for x in asks] + ["requires " + T.test(full(y), mine) for x in c["requires"] for y in split(x)]
     if c["returns"] and k in SMALL: lines.append("ensures u32(%s) < %d" % SMALL[k])
-    said = [(y, of_array(y, T.changes, mine)) for x in c["ensures"] for y in map(full, split(x))]
+    T.alike = [tuple(y[1:]) for x in c["requires"] for y in map(full, split(x)) if y[0] == "=" and all(z[:2] == ("call", "len") for z in y[1:])]
+    said = [(y, of_array(y, T.changes, mine, alike=T.alike)) for x in c["ensures"] for y in map(full, split(x))]
     lines += ["ensures " + T.array(s, E) for s in in_order([s for _, s in said if s])] + ["ensures " + T.test(y, E) for y, s in said if not s]
     T.whole = [w for y, s in said if not s for w in (ranged(w, mine) for w in every_word(y, T, E)) if names(w[2][1]) <= T.still and T.goes_up(*w)]
     lines += ["reveal " + x for x in reveal] + ["reveal " + T.value(full(e), mine, two_to(T.below(full(e), mine))) for e in c["reveal"] if isinstance(e, tuple) and e[0] != "var"]
@@ -862,9 +864,9 @@ def clauses(c, given, T, name):
     return 'extern "C" fn %s(%s)%s %s ' % (name, ", ".join(params), " -> u64" if c["returns"] else "", " ".join(lines)), mine
 
 
-def of_array(e, may_change, S, loop=False):
+def of_array(e, may_change, S, loop=False, alike=()):
     """(a, part, x), where e says that the array a, which may change, is the list x; or, with `part`, that its elements from one place to before another are.
-    (Of an array of a fixed length, only an invariant says that.)"""
+    (Of an array of a fixed length, only an invariant says that.) `alike` has the lengths that are required to be equal."""
     if e[0] == "=":
         for a, x in (e[1:], e[:0:-1]):
             if a[0] == "var" and a[1] in may_change: return a[1], None, x if S[a[1]][1][1] is not None else by_place(x, a, S)
@@ -875,6 +877,7 @@ def of_array(e, may_change, S, loop=False):
             elif L[0] == "range" and a[0] == "at" and a[1][0] == "var" and a[1][1] in may_change and a[2] == ("var", v): b, part = a[1][1], L[1:]
             else: continue
             n = S[b][1][1]; size = ("call", "len", [("old", b)])
+            if part and ((part[1], size) in alike or (size, part[1]) in alike): part = part[0], size
             if part is None or constant(part[0]) == 0 and (part[1] == size or n is not None and constant(part[1]) == n):
                 return b, None, ("list", v, ("range", ("num", 0), size if n is None else ("num", n)), x)
             if n is None or loop: return b, part, ("list", v, ("range", *part), x)
@@ -917,7 +920,7 @@ def invariants(body, S, T):
         e = kept(invariant(m[2]), T.changes); I = {**{n: (n, "u64") for n in names(e)}, **S}
         array = lambda y: y[0] == "=" and isinstance(T.kind(y[1], I), tuple)          # (which is an equation here too)
         def text(y):
-            s = of_array(y, T.changes, I, True); return T.array(s, I) if s else "%s == %s" % (T.value(y[1], I), T.value(y[2], I)) if array(y) else T.test(y, I)
+            s = of_array(y, T.changes, I, True, T.alike); return T.array(s, I) if s else "%s == %s" % (T.value(y[1], I), T.value(y[2], I)) if array(y) else T.test(y, I)
         return m[1] + "invariant " + ", ".join(map(text, split(e))) + "\n" * m[0].count("\n")
     # A loop with a way out of the function: what the contract says of all the places is, as far as the loop has come, what it says of the rest.
     out, at = [], 0
