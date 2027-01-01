@@ -4,7 +4,7 @@ accord 1
 procedure spec
     takes c: u8
     returns value: i32
-    ensures value = (if 48 <= c <= 57 then c - 48            // 0 to 9
-                     else if 65 <= c <= 70 then c - 55       // A to F
-                     else if 97 <= c <= 102 then c - 87      // a to f
-                     else -1)
+    ensures value = if 48 <= c <= 57 then c - 48             // 0 to 9
+                    else if 65 <= c <= 70 then c - 55        // A to F
+                    else if 97 <= c <= 102 then c - 87       // a to f
+                    else -1

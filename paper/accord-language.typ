@@ -280,14 +280,14 @@ A name followed by parentheses, such as `rotl32(x, 16)`, is a definition applied
   breakable: false,
   ([], [Forms]),
   [Numbers], [`+`, `-`, `*`, `div`, `mod`, and powers, `2**32`. `x**0` is 1. On numbers from 0 up: `xor`, `bitand`, `bitor`.],
-  [True or false], [`=`, `!=`, `<`, `<=`, `>`, `>=`, and chains such as `0 <= i < n`. `and`, `or`, `not`. `if P then Q` says nothing when `P` is false, and is then true.],
+  [True or false], [`=`, `!=`, `<`, `<=`, `>`, `>=`, and chains such as `0 <= i < n`. `and`, `or`, `not`. `if P then Q`, which is true when `P` is false.],
   [Choice], [`if P then x else y`],
-  [Lists], [`[7, 9, 9]`, `"text"` (its bytes), `len(a)`, `a[i]`, `a ++ b` (one after the other), and `lo..<hi` (the numbers `x` with `lo <= x < hi`). `a[0..<4]` is the first four elements: a list of numbers in the brackets gives the list of the elements at those places.],
+  [Lists], [`[7, 9, 9]`, `"text"` (its bytes), `len(a)`, `a[i]`, `a ++ b` (one after the other), and `lo..<hi` (the numbers `x` with `lo <= x < hi`). `a[0..<4]` is the first four elements: a list of places gives the list of the elements there.],
   [Going through a list], [`every x in a has P`, `some x in a has P`, `sum x in a of E`, and `list x in a of E`, the list of the values of `E`. ],
   [Records], [`{ ok = true, used = 2 }`, and `r.used` for a part. The dot also names the state of an object, as in `input.received`.],
 )
 
-*Anything that could be read in two ways needs parentheses or is not allowed.* There is no `^`, which is a power to some readers and an exclusive or to others. `a and b or c` is refused until parentheses say which is meant, as is `a xor b + 1`. An `if`, `every`, `some`, `sum` or `list` reaches as far to the right as it can, so inside a larger expression it too needs parentheses.
+*Anything that could be read in two ways needs parentheses or is not allowed.* There is no `^`, which is a power to some readers and an exclusive or to others. `a and b or c` is refused until parentheses say which is meant, as is `a xor b + 1`. An `if`, `every`, `some`, `sum` or `list` reaches as far to the right as it can. It may end a larger expression, as in `n = sum x in a of x`, but `n = sum x in a of x + 1` is refused until parentheses say whether 1 is added once or for each `x`.
 
 *Some expressions have no value:* `a[i]` where `a` has no such element, `div` or `mod` by a number that is not above zero, a power or a bit operation with a number below zero, and a definition whose `requires` is not met or whose values are not of the kinds that it names. Nor does anything computed from them, with these exceptions. `and` is false when either side is false, and `or` is true when either is true, whatever the other side is. In the same way, `every` is false when one case is false, and `some` is true when one case is true. `if` needs only its condition and the part that it chooses. In a sound contract, every outcome either makes some clause false or gives every clause a value.
 
@@ -442,9 +442,9 @@ place       ::= NAME ( '.' NAME )*
 kind        ::= 'u8' | 'u16' | 'u32' | 'u64' | 'i8' | 'i16' | 'i32' | 'i64' | 'bool' | 'int' | NAME
               | '[' expr? ']' kind | '{' NAME ':' kind, … '}'
 
-expr        ::= 'if' expr 'then' expr ( 'else' expr )?           (no 'if' directly after 'then')
-              | ( 'every' | 'some' ) NAME 'in' bits 'has' expr | ( 'sum' | 'list' ) NAME 'in' bits 'of' expr
-              | test ( 'and' test )* | test ( 'or' test )*
+expr        ::= lead expr | claim expr | 'if' expr 'then' expr | test ( 'and' test )* | test ( 'or' test )*
+lead        ::= 'if' expr 'then' expr 'else' | ( 'sum' | 'list' ) NAME 'in' bits 'of'       (no 'if' directly after 'then')
+claim       ::= ( 'every' | 'some' ) NAME 'in' bits 'has'            (an atom with a lead or a claim ends its expression)
 test        ::= 'not' test | bits ( ( '=' | '!=' ) bits )?
               | bits ( ( '<' | '<=' ) bits )+ | bits ( ( '>' | '>=' ) bits )+
 bits        ::= range | operand ( 'xor' operand )+ | operand ( 'bitand' operand )+ | operand ( 'bitor' operand )+
@@ -454,7 +454,7 @@ product     ::= operand ( '*' operand )* | operand ( 'div' | 'mod' ) operand
 operand     ::= '-' operand | part ( '**' part )?
 part        ::= ( 'old' NAME | atom ) ( '[' expr ']' | '.' NAME )*
 atom        ::= NUMBER | TEXT | 'true' | 'false' | 'storage' | NAME | ( NAME | 'len' ) '(' expr, … ')'
-              | '(' expr ')' | '[' ( expr, … )? ']' | '{' NAME '=' expr, … '}'
+              | '(' expr ')' | '[' ( expr, … )? ']' | '{' NAME '=' expr, … '}' | lead operand | claim test
 
 NAME        ::= a letter or _, then letters, digits and _        NUMBER ::= digits
 ID          ::= 52 of a to z and 2 to 7                          TEXT   ::= characters between two \", where \\n is a line

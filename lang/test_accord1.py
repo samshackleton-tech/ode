@@ -62,11 +62,17 @@ class Names(unittest.TestCase):
         self.assertEqual(accord1.ident(text.replace("index", "place")), accord1.ident(text))
         self.assertNotEqual(accord1.ident(text.replace("may reveal a, b", "may reveal a")), accord1.ident(text))
 
-    def test_a_word_inside_of_an_expression_asks_for_parentheses(self):
-        text = "accord 1\n\nprocedure spec\n    takes a: []u8\n    returns n: u64\n    ensures n = %s\n"
-        for e in ("sum x in a of x", "if len(a) = 0 then 1 else 2"):
-            accord1.ident(text % f"({e})")
-            with self.assertRaisesRegex(accord1.Bad, "needs parentheses: after : u64 ensures n =$"): accord1.ident(text % e)
+    def test_a_word_that_ends_an_expression_needs_no_parentheses(self):
+        """Unless an operator follows that could also be read as outside of it: then they have to say which is meant."""
+        text = "accord 1\n\nprocedure spec\n    takes a: []u8, b: u64\n    returns n: u64\n    ensures %s\n"
+        for same in ("n = (sum x in a of x)", "n = (if b = 0 then 1 else -a[0])", "n = b and (every x in a has x < 3 * b)", "n + 1 = 2 * (sum x in a of (if x < 3 and b = 1 then x else 7))",
+                     "n = (sum x in a of 2**x)", "n = b or not (some x in a has not x = b)", "n = (if b = 0 then b + 1 else (if b = 1 or b = 3 then b - 1 else b))"):
+            self.assertEqual(accord1.ident(text % same.replace("(", "").replace(")", "")), accord1.ident(text % same), same)
+        for two, join, word in (("n = sum x in a of x mod 7", "mod", "sum"), ("n = sum x in a of x + 1", r"\+", "sum"), ("n = if b = 0 then 1 else b - 1", "-", "if"),
+                                ("n = b and every x in a has x < 3 and b = 1", "and", "every"), ("n = b or some x in a has x = b and n = 1", "and", "some"),
+                                ("n = if b = 0 then 1 else 2 and b < 9", "and", "if"), ("n = if b = 0 then 1 else 2 = b", "=", "if")):
+            with self.assertRaisesRegex(accord1.Bad, f"^parentheses have to say whether {join} belongs to the {word}: after "): accord1.ident(text % two)
+        with self.assertRaisesRegex(accord1.Bad, "an if without else needs parentheses"): accord1.ident(text % "n = b and if b = 0 then n = 1")
 
     def test_a_text_is_found_by_its_hash(self):
         cid = accord1.ident(sample("find.acc"))

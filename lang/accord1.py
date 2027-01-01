@@ -31,6 +31,8 @@ def lex(s):
         i = m.end()
     return out + ['<end>']
 COMP = ('=', '!=', '<', '<=', '>', '>=')
+JOINS = COMP + ('+', '-', '*', 'div', 'mod', '**', '++', '..<', 'xor', 'bitand', 'bitor', 'and', 'or')
+WORDS = ('if', 'every', 'some', 'sum', 'list')
 class P:
     def __init__(s, t): s.t, s.i = t, 0
     def pk(s, n=0): return s.t[min(s.i + n, len(s.t) - 1)]
@@ -128,17 +130,21 @@ class P:
         e = s.expr(); s.eat('bytes'); s.eat('of'); s.eat('stack'); return ('stack', e)
     # if and the four words that go through a list reach as far right as they can
     def expr(s):
-        if s.opt('if'):
-            c = s.expr(); s.eat('then')
-            if s.pk() == 'if': raise Bad('an if after then needs parentheses')
-            a = s.expr()
-            return ('if', c, a, s.expr() if s.opt('else') else ('lit', True))
-        if s.pk() in ('every', 'some', 'sum', 'list'):
-            k = s.nx(); v = s.name(); s.eat('in'); L = s.bits(); s.eat('has' if k in ('every', 'some') else 'of'); return (k, v, L, s.expr())
+        if s.pk() in WORDS: return s.word(s.expr, s.expr)
         a = s.comp(); op = s.pk()
         while op in ('and', 'or') and s.pk() == op: s.nx(); a = (op, a, s.comp())
         if s.pk() in ('and', 'or'): raise Bad('and and or together need parentheses')
         return a
+    def word(s, value, test):
+        k = s.nx()
+        if k != 'if':
+            v = s.name(); s.eat('in'); L = s.bits(); holds = k in ('every', 'some'); s.eat('has' if holds else 'of')
+            return (k, v, L, test() if holds else value())
+        c = s.expr(); s.eat('then')
+        if s.pk() == 'if': raise Bad('an if after then needs parentheses')
+        a = s.expr()
+        if s.pk() != 'else' and value != s.expr: raise Bad('inside of an expression, an if without else needs parentheses')
+        return (k, c, a, value() if s.opt('else') else ('lit', True))
     def comp(s):
         if s.opt('not'): return ('not', s.comp())
         a = s.bits(); r = []
@@ -196,8 +202,12 @@ class P:
         if t == '(': e = s.expr(); s.eat(')'); return e
         if t == '[': return ('lst', s.until(']', s.expr))
         if t == '{': return ('new', s.until('}', lambda: (s.name(), s.eat('='), s.expr())))
-        if t in ('if', 'every', 'some', 'sum', 'list'): raise Bad('inside of an expression, %s needs parentheses: after %s' % (t, ' '.join(s.t[max(0, s.i-6):s.i-1])))
-        s.i -= 1; n = s.nx() if t == 'len' and s.pk(1) == '(' else s.name()
+        s.i -= 1
+        if t in WORDS:                                         # at the end of an expression, where nothing after it could be read as outside of it
+            e = s.word(s.un, s.comp)
+            if s.pk() in JOINS: raise Bad('parentheses have to say whether %s belongs to the %s: after %s' % (s.pk(), t, ' '.join(s.t[max(0, s.i-8):s.i])))
+            return e
+        n = s.nx() if t == 'len' and s.pk(1) == '(' else s.name()
         return ('call', n, s.until(')', s.expr)) if s.opt('(') else ('var', n)
 
 

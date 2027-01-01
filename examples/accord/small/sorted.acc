@@ -4,4 +4,4 @@ procedure spec
     takes a: []u8
     returns yes: bool
     may reveal a
-    ensures yes = (every i in 1..<len(a) has a[i - 1] <= a[i])
+    ensures yes = every i in 1..<len(a) has a[i - 1] <= a[i]
