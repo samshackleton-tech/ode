@@ -1,0 +1,19 @@
+extern "C" fn move(a, to, from, n) = "il6fbmv2gu5cyqqhjmkf6du5yu3z6uibc5umuhuomepz3q2z3qma" {
+    if to <= from {
+        for i in 0..n
+            invariant every j in 0..<to has a[j] = old a[j]
+            invariant every j in to..<to + i has a[j] = old a[from + j - to]
+            invariant every j in to + i..<len(a) has a[j] = old a[j]
+        {
+            a[to + i] := a[from + i]
+        }
+    } else {
+        for i in 0..n
+            invariant every j in 0..<to + n - i has a[j] = old a[j]
+            invariant every j in to + n - i..<to + n has a[j] = old a[from + j - to]
+            invariant every j in to + n..<len(a) has a[j] = old a[j]
+        {
+            a[to + n - 1 - i] := a[from + n - 1 - i]
+        }
+    }
+}

@@ -1,0 +1,12 @@
+accord 1
+
+// Moves n bytes from one place of a to another. The two places may overlap.
+procedure spec
+    takes a: []u8, to: u64, from: u64, n: u64
+    may change a
+    may reveal to, from, n
+    requires to + n <= len(a)
+    requires from + n <= len(a)
+    ensures every i in 0..<to has a[i] = old a[i]
+    ensures every i in to..<to + n has a[i] = old a[from + i - to]
+    ensures every i in to + n..<len(a) has a[i] = old a[i]

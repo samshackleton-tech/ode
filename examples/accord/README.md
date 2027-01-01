@@ -117,6 +117,7 @@ The folder [`small`](small) has twelve more contracts to start from, each with i
 | [`index.acc`](small/index.acc) | finds the first byte `b` in `a`, or gives -1 if there is none | [`index.ode`](small/index.ode) |
 | [`load_be.acc`](small/load_be.acc) | reads a 32-bit number, the highest byte first | [`load_be.ode`](small/load_be.ode) |
 | [`mask.acc`](small/mask.acc) | XORs an array with another one of the same length, and its timing shows only how long they are | [`mask.ode`](small/mask.ode) |
+| [`move.acc`](small/move.acc) | moves bytes from one place of an array to another, where the two may overlap | [`move.ode`](small/move.ode) |
 | [`prefix_sum.acc`](small/prefix_sum.acc) | replaces each number of an array by the sum of all numbers up to it | [`prefix_sum.ode`](small/prefix_sum.ode) |
 | [`reverse.acc`](small/reverse.acc) | turns an array around, in place | [`reverse.ode`](small/reverse.ode) |
 | [`sorted.acc`](small/sorted.acc) | says whether an array is in order | [`sorted.ode`](small/sorted.ode) |
@@ -132,7 +133,7 @@ shown: equal (…)
 …
 ```
 
-Where there is no proof yet, the tool shows a call on which the contract is broken, or the step at which the proof stops. A loop needs an `invariant`, which says what is so each time it comes around. [`fill.ode`](small/fill.ode) has the shortest one. Those of [`count.ode`](small/count.ode), [`equal.ode`](small/equal.ode), [`index.ode`](small/index.ode), [`mask.ode`](small/mask.ode), [`prefix_sum.ode`](small/prefix_sum.ode), [`reverse.ode`](small/reverse.ode) and [`sorted.ode`](small/sorted.ode) say more.
+Where there is no proof yet, the tool shows a call on which the contract is broken, or the step at which the proof stops. A loop needs an `invariant`, which says what is so each time it comes around. [`fill.ode`](small/fill.ode) has the shortest one. Those of [`count.ode`](small/count.ode), [`equal.ode`](small/equal.ode), [`index.ode`](small/index.ode), [`mask.ode`](small/mask.ode), [`move.ode`](small/move.ode), [`prefix_sum.ode`](small/prefix_sum.ode), [`reverse.ode`](small/reverse.ode) and [`sorted.ode`](small/sorted.ode) say more.
 
 ## What the tools read so far
 

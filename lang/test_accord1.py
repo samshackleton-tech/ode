@@ -29,6 +29,7 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/index": [("return 0xffffffffffffffff", "return a.len"), ("return i }", "return i + 1 }")],
     "small/load_be": [("<< 16", "<< 15")],
     "small/mask": [("a[i] ^ key[i]", "a[i] & key[i]"), ("0..a.len\n", "0..a.len - 1\n")],
+    "small/move": [("if to <= from {", "if to <= from || from < to {"), ("a[from + i]\n", "a[to + i]\n")],
     "small/prefix_sum": [("a[i] := s", "a[i] := s + 1"), ("0..a.len\n", "1..a.len\n")],
     "small/reverse": [("a[a.len - 1 - i] := x", "a[a.len - 1 - i] := y"), ("let y = a[a.len - 1 - i]", "let y = a[a.len - 2 - i]")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
