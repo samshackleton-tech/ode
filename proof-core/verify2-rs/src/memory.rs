@@ -678,12 +678,12 @@ pub fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size:
 /// value, in this order. (Eight bytes are two words before they are bytes of a value.)
 pub fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let k = st.facts.const_of(&r_sub(o, &p.lo));
+    let values = p.values(&st.facts, true);
     let r = if let (Some(x), Some(k), Some(n)) = (p.num(), &k, number(&p.len)) {
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
-    } else if let Some(Says::Made(list, _, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
+    } else if let Some(Says::Made(list, _, start)) = p.says.iter().find(|x| matches!(x, Says::Made(l, ..) if !(l.array().is_some() && !values.is_empty()))) {
         read_made(ctx, st, list, &r_sub(o, start), size, stream)?
     } else {
-        let values = p.values(&st.facts, true);
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {
             p.says.iter().find_map(|x| match x {
                 Says::Words(ids) if in_words(ids, k, size) => Some((ids, k)),

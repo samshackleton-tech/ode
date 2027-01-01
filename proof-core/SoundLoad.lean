@@ -485,6 +485,8 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
       cases y with
       | num _ | words _ | value _ _ => cases hy
       | made l' by_ start' =>
+        dsimp only at hy; split at hy
+        · cases hy
         obtain ⟨heb, va, w, known⟩ := Says.list?_sound (l := l) (st := start) my hy good
         obtain ⟨ba, bs⟩ := w wq
         refine ⟨List.ne_nil_of_mem my, readMade_sound (opener_sound E DEEP) heb size h H wf pos ba va (bounded_sub ho bs) fun j i m hj hi hm ek => ?_⟩

@@ -1119,6 +1119,9 @@ class Reply:
     sparse_rows: bool = False
     at_pc: int = -1
     at_return: tuple = ()
+    ret_at: tuple = ()                  # outer `retSplit` (item, nvars) when the question is inside `showOwn`
+    own: int = -1                       # where the innermost `showOwn` case began, if the question is inside one
+    beside: tuple = ()                  # rows, each no less than zero where a piece of an array has none of the bytes that were asked about
     case_span: tuple = ()
     thing: tuple = ()
     before: tuple = ()
@@ -1169,8 +1172,8 @@ def parse_reply(said):
     else:
         raw_facts = tuple(l[2:].strip() for l in lines[1:] if l.startswith("f "))
         raw_goals = tuple(l[2:].strip() for l in lines[1:] if l.startswith("g "))
-    at_pc = -1
-    at_return = case_span = thing = before = ()
+    at_pc = own = -1
+    at_return = ret_at = beside = case_span = thing = before = ()
     count = 0
     opened = 0
     held = 0
@@ -1190,6 +1193,12 @@ def parse_reply(said):
                 pass
         elif l.startswith('at-return '):
             at_return = tuple(map(int, l.split()[1:]))
+        elif l.startswith('own '):
+            own = int(l[4:])
+        elif l.startswith('ret-at '):
+            ret_at = tuple(map(int, l.split()[1:]))
+        elif l.startswith('beside '):
+            beside += (l[7:],)
         elif l.startswith('case-span '):
             case_span = tuple(map(int, l.split()[1:]))
         elif l.startswith('thing '):
@@ -1232,6 +1241,9 @@ def parse_reply(said):
         sparse_rows=sparse_rows,
         at_pc=at_pc,
         at_return=at_return,
+        ret_at=ret_at,
+        own=own,
+        beside=beside,
         case_span=case_span,
         thing=thing,
         before=before,
@@ -1568,6 +1580,7 @@ class Prover:
         self.saw_undecided_split = False
         self.merged_weighted = False
         self.split_tries = 0
+        self.by_value = False               # in a case about where written places lie, an array is not tried by its words
         self.tried_each_cuts = set() if has_range_ensures else None
         self.fast_limit_reasons = set()
 
@@ -1579,7 +1592,7 @@ class Prover:
         if self.tried_each_cuts is None:
             return None
         for cut in range(len(proof), max(-1, len(proof) - 24), -1):
-            if cut in self.tried_each_cuts:
+            if (cut, allow_split) in self.tried_each_cuts:
                 continue
             if cut < len(proof) and proof[cut] == "t each":
                 break
@@ -1587,7 +1600,7 @@ class Prover:
                 cand = proof[:cut] + ["t each"]
                 ans = parse_reply(self.ask(cand))
                 if ans.is_shown or ans.is_need():
-                    self.tried_each_cuts.add(cut)
+                    self.tried_each_cuts.add((cut, allow_split))
                     saved_budgets = self.spec_budgets
                     self.spec_budgets = (1, 2, 4)
                     try:
@@ -1628,6 +1641,24 @@ class Prover:
                 return done
         return None
 
+    def _try_alike(self, proof, rep, goal, facts, allow_split, split_depth, in_spec):
+        """In a case two places of an array may be one place, and what was read there before has two unknowns. Say of as few of them as will do that they
+        are one number, if the goal then follows."""
+        found = [(item, parse_row(row, True)) for item, row in self.session.alike(proof)]
+        def enough(those):
+            return refutation(facts + [x for _, r in those for x in (r, klin.Lin([(v, -a) for v, a in r.c], -r.k))] + [negation(goal)]) is not None
+        if not found or not enough(found): return None
+        for x in list(found):
+            fewer = [y for y in found if y is not x]
+            if enough(fewer): found = fewer
+        cand = proof[:[0, *_item_ends(proof)][found[0][0]]] + [line for _, r in found for line in ('t alike', 'K ' + row_text(dict(r.c), r.k))]
+        ans = parse_reply(self.ask(cand))
+        if not ans.is_need() and not ans.is_shown: return None
+        with self.speculative(restore_diag=True) as ok:
+            done = self._solve_from(cand, ans, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+            ok[0] = done is not None
+            return done
+
     def _try_choices(self, proof, rep, goal, allow_split, split_depth, in_spec):
         """Take apart one of the choices known where `rep` began, newest first (`t either k`), or show `goal` before the instruction."""
         cuts = [0, *_item_ends(proof)]
@@ -1651,7 +1682,7 @@ class Prover:
                             return done
         return None
 
-    def _try_return_split(self, proof, question, rows, allow_split, split_depth, in_spec):
+    def _try_return_split(self, proof, question, rows, allow_split, split_depth, in_spec, only_at=None, before=None):
         """Try one pending question at the return. A three-way comparison
         of d with zero uses d ≥ 0, then -d ≥ 0 in its first arm. That gives
         the verifier the equal, greater and less cases, in order. Charge both
@@ -1695,11 +1726,13 @@ class Prover:
             # including immediately after a branch with no arithmetic proof.
             # An r...s...q proof occupies one item no matter how many
             # rows it took. Its interior has no possible insertion point.
-            if question.at_return:
+            if only_at is not None:
+                positions = [only_at]
+            elif question.at_return:
                 positions = [cut]
             else:
                 positions = (i for i in reversed([0, *_item_ends(proof)])
-                             if i == len(proof) or not proof[i].startswith(('K ', 'k ')))
+                             if (before is None or i < before) and (i == len(proof) or not proof[i].startswith(('K ', 'k '))))
             for cut in itertools.islice(positions, 96):
                 cand = proof[:cut] + cases
                 ans = parse_reply(self.ask(cand))
@@ -2126,8 +2159,14 @@ class Prover:
                             if next_rep is not None:
                                 continue
                     done_c = self._try_beside(proof, rep, goals[0], facts, allow_split, split_depth, in_spec) if what == "entail" else None
+                    if done_c is None and what == "entail": done_c = self._try_alike(proof, rep, goals[0], facts, allow_split, split_depth, in_spec)
                     if done_c is None:
                         done_c = self._try_choices(proof, rep, goals[0] if what == "entail" else None, allow_split, split_depth, in_spec)
+                    by_value, self.by_value = self.by_value, True
+                    try:
+                        for row in rep.beside:                   # (two places of an array that were written, and which comes first is not known: one case for each)
+                            if done_c is None: done_c = self._try_return_split(proof, rep, [parse_row(row, True)], True, split_depth, in_spec)
+                    finally: self.by_value = by_value
                     if done_c is not None:
                         return done_c
                     self.fail(proof, said, in_spec=in_spec); return None
@@ -2207,13 +2246,24 @@ class Prover:
                     done_c = self._try_choices(proof, rep, None, allow_split, split_depth, in_spec)
                     if done_c is not None:
                         return done_c
-                    done_split = self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec)
+                    ends = [0, *_item_ends(proof)]
+                    own_cut = ends[rep.own] if rep.own >= 0 else None
+                    if rep.ret_at:
+                        r_item, r_nvars = rep.ret_at
+                        done_split = (self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec, only_at=ends[r_item])
+                                      if all(int(v[1:]) < r_nvars for row in cuts for v, _ in row.c) else None)
+                    else:
+                        done_split = self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec, before=own_cut)
                     if done_split is not None:
                         return done_split
-                    if not in_spec:
+                    if not in_spec or (own_cut is not None and allow_split):
                         done_each = self._try_range_each(proof, said, allow_split, split_depth)
                         if done_each is not None:
                             return done_each
+                    if own_cut is not None:
+                        done_own = self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec, only_at=own_cut)
+                        if done_own is not None:
+                            return done_own
                     self.fail(proof, said, in_spec=in_spec)
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
@@ -2260,11 +2310,12 @@ class Prover:
             elif what in ("words", "value"):                   # is an array worth knowing by its words here? (`Advice.words`)
                 proof = proof + ["t " + what]
             elif what == "either":                             # a promise that its words may show, or its value; parts of an array to be known by the one or the other
-                with self.speculative(restore_diag=True) as ok:
-                    done = self.solve(proof + ["t words"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
-                    if done is not None:
-                        ok[0] = True
-                        return done
+                if not self.by_value:
+                    with self.speculative(restore_diag=True) as ok:
+                        done = self.solve(proof + ["t words"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok[0] = True
+                            return done
                 proof = proof + ["t value"]
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
                 proof = self._samebyte(proof, facts, goals)

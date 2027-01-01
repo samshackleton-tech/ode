@@ -1014,7 +1014,82 @@ theorem suppose_all_shape {promised : Bool} {ctx : Ctx} {env : List (String × S
 
 /-! ## Cases -/
 
+/-- Two reads of one array at one place are one number. -/
+theorem Sym.alike_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {st : State} {r : Row} {items rest : Items}
+    (h : s.alike r items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) : Carried ctx s0 ρ s ρ s' st := by
+  unfold Sym.alike at h
+  cases ha : findSpanVar (r.coeff.findIdx (· == 1)) s.spans with
+  | none => rw [ha] at h; exact (refuse_ok h).elim
+  | some x =>
+  cases hb : findSpanVar (r.coeff.findIdx (· == -1)) s.spans with
+  | none => rw [ha, hb] at h; exact (refuse_ok h).elim
+  | some y =>
+    obtain ⟨src, o, w⟩ := x; obtain ⟨src', o', w'⟩ := y
+    rw [ha, hb] at h; dsimp only at h
+    split at h
+    next hc =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨er, es⟩, ew⟩ := hc
+      subst es ew
+      obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+      obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+      cases V.pure_ok h
+      obtain ⟨_, _, sa, _, _, _, va⟩ := H.spans _ _ _ _ (findSpanVar_mem ha)
+      obtain ⟨_, _, sb, _, _, _, vb⟩ := H.spans _ _ _ _ (findSpanVar_mem hb)
+      obtain ⟨_, rfl⟩ := SpanSource.unique sa sb
+      have g1 := holds_iff.mp ((tightenRow_holds_iff _ ρ).mp (entail_sound e1 ρ H.facts))
+      have g2 := holds_iff.mp ((tightenRow_holds_iff _ ρ).mp (entail_sound e2 ρ H.facts))
+      rw [ev_sub] at g1 g2
+      have zero : ev ρ r = 0 := by rw [er, ev_sub, ev_var, ev_var, va, vb, show ev ρ o' = ev ρ o by omega]; omega
+      have b : bounded s.nvars r := by rw [er]; exact bounded_sub (bounded_var (wf.spans _ _ _ _ (findSpanVar_mem ha)).1) (bounded_var (wf.spans _ _ _ _ (findSpanVar_mem hb)).1)
+      exact carried_addFacts (rows := [r, Lin.scale (-1) r]) (Carried.here H wf)
+        (fun f hf => by rcases List.mem_cons.mp hf with e | hf
+                        · rw [e, holds_iff]; omega
+                        · rw [List.mem_singleton.mp hf, holds_iff, ev_scale]; omega)
+        (fun f hf => by rcases List.mem_cons.mp hf with e | hf
+                        · exact e ▸ b
+                        · rw [List.mem_singleton.mp hf]; exact bounded_scale _ b)
+    next => exact (refuse_ok h).elim
+
 /-- **A thing that is shown in cases is so.** `G`: what is shown. In the state `t`, which has come from `s`, its rows and the thing itself are sound. -/
+theorem Sym.alike_shape {s s' : Sym} {r : Row} {items rest : Items} (h : s.alike r items = .ok (s', rest)) : s'.shape = s.shape := by
+  unfold Sym.alike at h
+  cases ha : findSpanVar (r.coeff.findIdx (· == 1)) s.spans with
+  | none => rw [ha] at h; exact (refuse_ok h).elim
+  | some x =>
+  cases hb : findSpanVar (r.coeff.findIdx (· == -1)) s.spans with
+  | none => rw [ha, hb] at h; exact (refuse_ok h).elim
+  | some y =>
+    rw [ha, hb] at h; dsimp only at h
+    split at h
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+    · exact (refuse_ok h).elim
+
+theorem symAlike_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} :
+    ∀ (fuel : Nat) {s s' : Sym} {items rest : Items}, symAlike fuel s items = .ok (s', rest) →
+      Holds ctx s0 ρ s st → WF ctx s → Carried ctx s0 ρ s ρ s' st
+  | 0, _, _, _, _, h, H, wf => by simp only [symAlike] at h; cases V.pure_ok h; exact Carried.here H wf
+  | fuel + 1, s, s', items, rest, h, H, wf => by
+    simp only [symAlike] at h
+    split at h
+    · split at h
+      · obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
+        have c1 := Sym.alike_sound h1 H wf
+        exact c1.then (symAlike_sound fuel h2 c1.holds c1.wf)
+      · cases h
+    · injection h with h; injection h with h1 _; subst h1; exact Carried.here H wf
+
+theorem symAlike_shape : ∀ (fuel : Nat) {s s' : Sym} {items rest : Items}, symAlike fuel s items = .ok (s', rest) → s'.shape = s.shape
+  | 0, _, _, _, _, h => by simp only [symAlike] at h; cases V.pure_ok h; rfl
+  | fuel + 1, _, _, _, _, h => by
+    simp only [symAlike] at h
+    split at h
+    · split at h
+      · obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
+        exact (symAlike_shape fuel h2).trans (Sym.alike_shape h1)
+      · cases h
+    · injection h with h; injection h with h1 _; subst h1; rfl
+
 theorem byCases_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {row : Option (Sym → Nat → V (Row × Sym))} {goal : Sym → V Sym} {G : Prop}
     {s : Sym} {ρ : Nat → Int} {st : State}
     (hrow : ∀ {t t' : Sym} {ρt : Nat → Int} {k : Nat} {r : Row} {items rest : Items}, Carried ctx s0 ρ s ρt t st → row.getD noRow t k items = .ok ((r, t'), rest) →
@@ -1023,12 +1098,20 @@ theorem byCases_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       ∃ ρ', Carried ctx s0 ρt t ρ' t' st ∧ G) :
     ∀ (n : Nat) {t t' : Sym} {ρt : Nat → Int} {items rest : Items}, Carried ctx s0 ρ s ρt t st → byCases ctx row goal n t items = .ok (t', rest) →
       ∃ ρ', Carried ctx s0 ρt t ρ' t' st ∧ G
-  | 0, _, _, _, _, _, c, h => hgoal c h
+  | 0, _, _, _, _, _, c, h => by
+    simp only [byCases] at h
+    obtain ⟨t0, _, ha, h⟩ := V.bind_ok h
+    have ca := symAlike_sound KNOWN ha c.holds c.wf
+    obtain ⟨ρ', c', g⟩ := hgoal (c.then ca) h
+    exact ⟨ρ', ca.then c', g⟩
   | n + 1, t, t', ρt, _, _, c, h => by
     simp only [byCases] at h
+    obtain ⟨t0, _, ha, h⟩ := V.bind_ok h
+    have ca := symAlike_sound KNOWN ha c.holds c.wf
+    have c0 := c.then ca
     obtain ⟨which, _, _, h⟩ := V.bind_ok h
     have two : ∀ {w : Cases} {it rs : Items}, (do
-        let (r, s) ← w.about (row.getD noRow) t
+        let (r, s) ← w.about (row.getD noRow) t0
         let _ ← byCases ctx row goal n { s with facts := [r] ++ s.facts }
         let _ ← byCases ctx row goal n { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts }
         pure s : V Sym) it = .ok (t', rs) → ∃ ρ', Carried ctx s0 ρt t ρ' t' st ∧ G := by
@@ -1037,31 +1120,33 @@ theorem byCases_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       obtain ⟨_, _, h1, h⟩ := V.bind_ok h
       obtain ⟨_, _, h2, h⟩ := V.bind_ok h
       cases V.pure_ok h
-      obtain ⟨ρ1, c1, br⟩ : ∃ ρ', Carried ctx s0 ρt t ρ' t' st ∧ bounded t'.nvars r := by
+      obtain ⟨ρ1, c1, br⟩ : ∃ ρ', Carried ctx s0 ρt t0 ρ' t' st ∧ bounded t'.nvars r := by
         cases w with
         | either _ => simp only [Cases.about] at h0; exact (refuse_ok h0).elim
-        | row k => exact hrow c h0
+        | row k => exact hrow c0 h0
         | split x =>
           simp only [Cases.about] at h0
           split at h0
-          next hx => cases V.pure_ok h0; exact ⟨ρt, Carried.here c.holds c.wf, by simpa [bounded] using hx⟩
+          next hx => cases V.pure_ok h0; exact ⟨ρt, Carried.here c0.holds c0.wf, by simpa [bounded] using hx⟩
           · exact (refuse_ok h0).elim
-      refine ⟨ρ1, c1, ?_⟩
+      refine ⟨ρ1, ca.then c1, ?_⟩
       by_cases pos : 0 ≤ ev ρ1 r
-      · obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n ((c.then c1).then (supposed c1.holds c1.wf br pos)) h1
+      · obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n ((c0.then c1).then (supposed c1.holds c1.wf br pos)) h1
         exact g
       · have c2 := supposed c1.holds c1.wf (bounded_sub (bounded_const _ _) br) (show 0 ≤ ev ρ1 (Lin.sub (Lin.const (-1)) r) by rw [ev_sub, ev_const]; omega)
-        obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n ((c.then c1).then c2) h2
+        obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n ((c0.then c1).then c2) h2
         exact g
     cases which with
-    | none => exact hgoal c h
+    | none =>
+      obtain ⟨ρ', c', g⟩ := hgoal c0 h
+      exact ⟨ρ', ca.then c', g⟩
     | some w =>
       cases w with
       | row _ => exact two h
       | split _ => exact two h
       | either k =>
         dsimp only at h
-        cases hk : t.choices[k]? with
+        cases hk : t0.choices[k]? with
         | none => rw [hk] at h; exact (refuse_ok h).elim
         | some x =>
           rw [hk] at h
@@ -1071,32 +1156,37 @@ theorem byCases_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           obtain ⟨_, _, h4, h⟩ := V.bind_ok h
           cases V.pure_ok h
           have m := List.mem_of_getElem? hk
-          have hb := c.wf.choices x m
-          obtain ⟨hv, side⟩ := c.holds.choices x m
-          refine ⟨ρt, Carried.here c.holds c.wf, ?_⟩
+          have hb := c0.wf.choices x m
+          obtain ⟨hv, side⟩ := c0.holds.choices x m
+          refine ⟨ρt, ca, ?_⟩
           rcases side with A | A
-          · obtain ⟨_, c1⟩ := suppose_sound E x.env h1 c.holds c.wf hb hv A
-            obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n (c.then c1) h2
+          · obtain ⟨_, c1⟩ := suppose_sound E x.env h1 c0.holds c0.wf hb hv A
+            obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n (c0.then c1) h2
             exact g
-          · obtain ⟨_, c1⟩ := suppose_sound E x.env h3 c.holds c.wf hb hv A
-            obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n (c.then c1) h4
+          · obtain ⟨_, c1⟩ := suppose_sound E x.env h3 c0.holds c0.wf hb hv A
+            obtain ⟨_, _, g⟩ := byCases_sound E hrow hgoal n (c0.then c1) h4
             exact g
 
 theorem byCases_shape {ctx : Ctx} {row : Option (Sym → Nat → V (Row × Sym))} {goal : Sym → V Sym}
     (hrow : ∀ {t t' : Sym} {k : Nat} {r : Row} {items rest : Items}, row.getD noRow t k items = .ok ((r, t'), rest) → t'.shape = t.shape)
     (hgoal : ∀ {t t' : Sym} {items rest : Items}, goal t items = .ok (t', rest) → t'.shape = t.shape) :
     ∀ (n : Nat) {t t' : Sym} {items rest : Items}, byCases ctx row goal n t items = .ok (t', rest) → t'.shape = t.shape
-  | 0, _, _, _, _, h => hgoal h
+  | 0, _, _, _, _, h => by
+    simp only [byCases] at h
+    obtain ⟨_, _, ha, h⟩ := V.bind_ok h
+    exact (hgoal h).trans (symAlike_shape KNOWN ha)
   | n + 1, t, _, _, _, h => by
     simp only [byCases] at h
+    obtain ⟨t0, _, ha, h⟩ := V.bind_ok h
+    have sh := symAlike_shape KNOWN ha
     obtain ⟨which, _, _, h⟩ := V.bind_ok h
     cases which with
-    | none => exact hgoal h
+    | none => exact (hgoal h).trans sh
     | some w =>
       cases w with
       | either k =>
         dsimp only at h
-        cases hk : t.choices[k]? with
+        cases hk : t0.choices[k]? with
         | none => rw [hk] at h; exact (refuse_ok h).elim
         | some x =>
           rw [hk] at h
@@ -1104,7 +1194,7 @@ theorem byCases_shape {ctx : Ctx} {row : Option (Sym → Nat → V (Row × Sym))
           obtain ⟨_, _, _, h⟩ := V.bind_ok h
           obtain ⟨_, _, _, h⟩ := V.bind_ok h
           obtain ⟨_, _, _, h⟩ := V.bind_ok h
-          cases V.pure_ok h; rfl
+          cases V.pure_ok h; exact sh
       | row _ | split _ =>
         obtain ⟨⟨_, _⟩, _, h0, h⟩ := V.bind_ok h
         obtain ⟨_, _, _, h⟩ := V.bind_ok h
@@ -1112,9 +1202,9 @@ theorem byCases_shape {ctx : Ctx} {row : Option (Sym → Nat → V (Row × Sym))
         cases V.pure_ok h
         simp only [Cases.about] at h0
         first
-        | exact hrow h0
+        | exact (hrow h0).trans sh
         | (split at h0
-           · cases V.pure_ok h0; rfl
+           · cases V.pure_ok h0; exact sh
            · exact (refuse_ok h0).elim)
 
 /-- An assertion that the verifier has shown of a state: what it says is so. -/

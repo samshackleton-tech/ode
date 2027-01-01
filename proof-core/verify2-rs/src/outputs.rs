@@ -7,8 +7,8 @@ use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
 use crate::expr::{
-    as_num_with, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, pop_words, read_array, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
+    as_num_with, by_cases, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
+    eval_sexpr_num, expand_eq, find_out_run, holds_spec, has_seq_held, nonneg, pop_words, read_array, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
     NO_NUMBER,
 };
 use crate::lists::{each_of, each_parts, in_order, is_each, Each, ANY, BYTES};
@@ -174,7 +174,11 @@ impl Listed {
                 same_element(ctx, &self.each, &j, stands, own, stream)
             }
             Owed::Fact(mut own, call, n) => {
-                expand_eq(ctx, &call, &SpecVal::Row(n), &mut own, stream)?;
+                // in cases if need be: the element may stand for many, and an `if` in the text choose between them (`Core.showOwn`)
+                let n = SpecVal::Row(n);
+                if !holds_spec(&own.eqs, &call, &n) {
+                    by_cases(ctx, &|st, stream| expand_eq(ctx, &call, &n, st, stream), &mut own, stream)?;
+                }
                 Ok(Vec::new())
             }
             Owed::Part(lo, hi) => {

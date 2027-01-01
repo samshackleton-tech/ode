@@ -1,4 +1,4 @@
-import SoundLoad
+import SoundPlace
 /-!
 # Why the verifier's yes is right, 5b: a list of the specification, and what an `ensures` says
 -/
@@ -603,8 +603,6 @@ theorem Owed.holds_agree {ρ ρ' : Nat → Int} {n : Nat} {ctx : Ctx} {s0 st : S
     cases within with
     | none => exact SFact.holds_agree w.1 a h
     | some _ => exact h
-
-theorem Agree.symm {n : Nat} {ρ ρ' : Nat → Int} (a : Agree n ρ ρ') : Agree n ρ' ρ := fun k hk => (a k hk).symm
 
 theorem Owed.wf_back {ρ ρ' : Nat → Int} {n : Nat} {ctx : Ctx} {s0 st : State} {m : Listed} (hb : EnvB n m.list.env) {o : Owed} (a : Agree n ρ ρ')
     (w : o.wf ctx s0 ρ n m) (h : o.holds ctx s0 ρ' st m) : o.holds ctx s0 ρ st m :=
@@ -1692,6 +1690,19 @@ theorem evalMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ =>
       simp only [evalMut] at h; exact aList h
 
+/-- A fact about an element, shown in a state of its own, holds there. -/
+theorem showOwn_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {w w' : Sym} {goal : SFact} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : showOwn ctx w goal items = .ok (w', rest)) (H : Holds ctx s0 ρ w st) (wf : WF ctx w) (gb : goal.bounded w.nvars) (gv : goal.valid ctx s0 ρ) :
+    goal.holds ctx s0 ρ := by
+  unfold showOwn at h
+  split at h
+  next hs => exact holdsSpec_sound hs H.spec gv
+  next =>
+    obtain ⟨_, _, g⟩ := byCases_sound (row := none) (G := goal.holds ctx s0 ρ) E (fun _ h => by simp [noRow] at h; exact (refuse_ok h).elim) (fun c h => by
+      obtain ⟨ρ2, c2, g⟩ := specGoal_sound E SPEC_FUEL h c.holds c.wf (SFact.bounded_mono c.mono gb) (SFact.valid_agree gb c.agree gv)
+      exact ⟨ρ2, c2, SFact.holds_agree gb (Agree.symm (Agree.trans c.mono c.agree c2.agree)) g⟩) CASES_DEPTH (Carried.here H wf) h
+    exact g
+
 /-- One thing owed is shown: what is left of it speaks of what is there, and where that is so, it is so itself. -/
 theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {s s' : Sym} {o : Owed} {owed : List Owed}
     {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.show1 ctx s o items = .ok ((owed, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars)
@@ -1748,8 +1759,7 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨_, _, h1, h⟩ := V.bind_ok h
       have := V.pure_ok h; injection this with h2 _; injection h2 with h2 h3; subst h2 h3
       refine ⟨ρ, Carried.here H wf, (fun _ m => nomatch m), fun _ ρ' Hw Ww gb gv => ?_⟩
-      obtain ⟨_, c, g⟩ := specGoal_sound E SPEC_FUEL h1 Hw Ww gb gv
-      exact SFact.holds_agree gb (Agree.symm c.agree) g
+      exact showOwn_sound E h1 Hw Ww gb gv
     | none =>
       simp only [Listed.show1] at h
       obtain ⟨s1, _, h1, h⟩ := V.bind_ok h

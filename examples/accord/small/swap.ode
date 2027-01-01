@@ -1,0 +1,6 @@
+extern "C" fn swap(a, i, j) = "bjclqpqyimiyhrdzwafeorzzj6lm7syxoy77dqbbf3rzfiq5qjfq" {
+    let x = a[i]
+    let y = a[j]
+    a[i] := y
+    a[j] := x
+}

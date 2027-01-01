@@ -31,6 +31,133 @@ EITHER = ("fn f\n"
           "t cases 0\n"
           "t left\n"
           "t right\n")
+ALIKE = (
+    "fn f\n"
+    "i 0 4 .lea_idx .r10 .rdi .rdx 0x0\n"
+    "i 4 8 .movzx8 .r9 (.mem .r10 0x0)\n"
+    "i 8 12 .lea_idx .r10 .rdi .rcx 0x0\n"
+    "i 12 16 .movzx8 .r8 (.mem .r10 0x0)\n"
+    "i 16 20 .lea_idx .r10 .rsi .rdx 0x0\n"
+    "i 20 24 .movzx8 .r8 (.mem .r10 0x0)\n"
+    "i 24 26 .mov 32 (.reg .rsi) (.mem .rdi 0x0)\n"
+    "i 26 29 .cmp 64 (.reg .rdx) (.reg .rcx)\n"
+    "i 29 31 .jne 0x23\n"
+    "i 31 34 .mov 64 (.reg .rax) (.reg .r9)\n"
+    "i 34 35 .ret\n"
+    "i 35 38 .mov 64 (.reg .rax) (.reg .r8)\n"
+    "i 38 41 .xor 64 (.reg .rax) (.reg .r8)\n"
+    "i 41 44 .mov 64 (.reg .r10) (.reg .rsi)\n"
+    "i 44 47 .xor 64 (.reg .r10) (.reg .rsi)\n"
+    "i 47 50 .or 64 (.reg .rax) (.reg .r10)\n"
+    "i 50 51 .ret\n"
+    "arg a0 bytes 8\n"
+    "arg a1 bytes 8\n"
+    "arg a2 number\n"
+    "arg a3 number\n"
+    "ask (bin < (name a2) (num 8))\n"
+    "ask (bin < (name a3) (num 8))\n"
+    "hidden a0\n"
+    "hidden a1\n"
+    "resultdep\n"
+    "result result\n"
+    "postfact (bin < (bin % (name result) (num 4294967296)) (num 256))\n"
+    "postfact (bin == (bin % (name result) (num 4294967296)) (ifx (bin == (name a2) (name a3)) (index (name a0) (name a3)) (num 0)))\n"
+    "stack 0\n",
+    "for f\n"
+    "d 0 7:1\n"
+    "d 0 2:1\n"
+    "d -1 2:-1 7:-1\n"
+    "q 0 1 2\n"
+    "d 7 2:-1\n"
+    "d 18446744073709551608 7:-1\n"
+    "d -18446744073709551616 2:1 7:1\n"
+    "q 5 3 4\n"
+    "q 0 1 2\n"
+    "q 5 3 4\n"
+    "d 0 1:1\n"
+    "d -1 1:-1 7:-1\n"
+    "q 0 6 7\n"
+    "d 7 1:-1\n"
+    "d -18446744073709551616 1:1 7:1\n"
+    "q 9 8 4\n"
+    "q 0 6 7\n"
+    "q 9 8 4\n"
+    "t newbyte 0\n"
+    "d 0 6:1\n"
+    "d -1 2:-1 6:-1\n"
+    "q 10 1 11\n"
+    "d 18446744073709551608 6:-1\n"
+    "d -18446744073709551616 2:1 6:1\n"
+    "q 13 3 12\n"
+    "q 10 1 11\n"
+    "q 13 3 12\n"
+    "t live\n"
+    "t neq 0\n"
+    "t alike\n"
+    "d 0 16:-1 17:1\n"
+    "k 14\n"
+    "t eq\n",
+)
+OWN = (
+    "fn f\n"
+    "i 0 1 .ret\n"
+    "arg a0 inout a0_len 4\n"
+    "arg a0_len number\n"
+    "arg a1 number\n"
+    "arg a2 number\n"
+    "ask (bin < (name a0_len) (num 2305843009213693952))\n"
+    "ask (bin == (name a1) (name a2))\n"
+    "ask (bin < (name a2) (name a0_len))\n"
+    "align a0 4\n"
+    "hidden a0\n"
+    "ensures a0 (num 0) (bin * (num 4) (name a0_len)) (call le_bytes (num 4) (each (call f0 (name a1) (name a0) (name a2) (name v0)) v0 (num 0) (name a0_len)))\n"
+    "stack 0\n"
+    "def f0 a0 a1 a2 a3 = (ifx (bin == (name a3) (name a0)) (call .u32 (name a1) (bin * (num 4) (name a2))) (ifx (bin == (name a3) (name a2)) (call .u32 (name a1) (bin * (num 4) (name a0))) (call .u32 (name a1) (bin * (num 4) (name a3)))))\n",
+    "for f\n"
+    "t value\n"
+    "d 0 6:1\n"
+    "d -1 6:-4\n"
+    "q 0 1 | 0 4 1 1 1\n"
+    "d 0 16:1\n"
+    "d -1 16:-4\n"
+    "q 2 3 | 0 4 1 1 1\n"
+    "d -1 6:1 16:-1\n"
+    "d 3 6:-4 16:4\n"
+    "q 4 5 | 1 1 0 4 1\n"
+    "d 0 2:-1 16:1\n"
+    "t split\n"
+    "k 6\n"
+    "d 0 2:1 16:-1\n"
+    "t split\n"
+    "k 7\n"
+    "t open 0\n"
+    "t eq\n"
+    "d 0 1:1\n"
+    "d -1 1:-4\n"
+    "q 8 9 | 0 4 1 1 1\n"
+    "d -1 1:-1 6:1\n"
+    "d 3 1:4 6:-4\n"
+    "q 10 11 | 1 1 0 4 1\n"
+    "t samebyte 17\n"
+    "d 0 1:1 2:-1\n"
+    "d -1 1:-4 16:4\n"
+    "q 7 12 13 | 1 4 2 1 4 0 1 3 1 1\n"
+    "d 0 1:-1 2:1\n"
+    "d -1 1:4 16:-4\n"
+    "q 14 6 15 | 1 4 2 1 4 0 1 3 1 1\n"
+    "t open 0\n"
+    "t gt\n"
+    "t gt\n"
+    "d -1 2:-1 16:1\n"
+    "d 0 1:1 16:-1\n"
+    "q 17 14 16\n"
+    "t open 0\n"
+    "t lt\n"
+    "t lt\n"
+    "d -1 2:1 16:-1\n"
+    "d 0 1:-1 16:1\n"
+    "q 18 12 19\n",
+)
 CASES = [
     ("the assertion has no such comparison", "the assertion has no such comparison", *EITHER, "t cases 0\n", "t cases 4\n"),
     ("the comparison has no such row", "the comparison has no such row", *EITHER, "t cases 0\n", "t cases 1\n"),
@@ -5907,6 +6034,18 @@ CASES = [
         "array st (num 0) (num 16) (name st) all\n"
         "t value\n",
         "(num 16) (name st) all", "(num 16) (with (list (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7)) (num 0) (num 1)) all"),
+    ("alike expects a row", "alike expects a row", *ALIKE, "d 0 16:-1 17:1\nk 14\n", ""),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 1 16:-1 17:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 16:1 17:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 16:-2 17:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 1:-1 2:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 16:-1 99:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 16:-1 18:1\n"),
+    ("alike: these are not two reads of one array, of as many bytes", "alike: these are not two reads of one array, of as many bytes", *ALIKE, "d 0 16:-1 17:1\n", "d 0 16:-1 19:1\n"),
+    ("need entail", "proof ended early", *ALIKE, "t eq\n", "t eq\nt alike\nk 14\n"),
+    ("need entail", "proof ended early", *ALIKE, "t alike\nd 0 16:-1 17:1\nk 14\n", ""),
+    ("split row references an unknown variable", "split row references an unknown variable", *OWN, "d 0 2:-1 16:1\n", "d 0 2:-1 99:1\n"),
+    ("need spec", "proof ended early", *OWN, "t open 0\nt lt\nt lt\nd -1 2:1 16:-1\nd 0 1:-1 16:1\nq 18 12 19\n", ""),
 ]
 
 # (statement, proof): both verifiers show it

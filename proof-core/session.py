@@ -106,6 +106,20 @@ class Session:
             if len(self.batches) > DEPTH: self.begin(lines)
         return said
 
+    def alike(self, lines):
+        """Of the reads known where these lines end, those that are of one place there and have two unknowns: for each two the item before which
+        `t alike` would stand, and its row."""
+        self.ask(lines)
+        if self.p is None: return []
+        self.p.stdin.write(b"alike\n"); self.p.stdin.flush()
+        found = []
+        while True:
+            l = self.p.stdout.readline().decode().strip()
+            if not l: raise RuntimeError("odeprove ended")
+            if l == ".alike": return found
+            _, item, row = l.split(None, 2)
+            found.append((int(item), row))
+
     def close(self):
         if self.p is not None:
             self.p.stdin.close(); self.p.stdout.close(); self.p.wait(); self.p = None

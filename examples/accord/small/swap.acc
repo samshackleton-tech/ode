@@ -1,0 +1,10 @@
+accord 1
+
+// Exchanges elements i and j of a. Where i and j are the same, a is left as it was.
+procedure spec
+    takes a: []u32, i: u64, j: u64
+    may change a
+    may reveal i, j
+    requires i < len(a) and j < len(a)
+    ensures every k in 0..<len(a) has
+        a[k] = if k = i then old a[j] else if k = j then old a[i] else old a[k]

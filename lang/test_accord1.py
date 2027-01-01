@@ -35,6 +35,7 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/prefix_sum": [("a[i] := s", "a[i] := s + 1"), ("0..a.len\n", "1..a.len\n")],
     "small/reverse": [("a[a.len - 1 - i] := x", "a[a.len - 1 - i] := y"), ("let y = a[a.len - 1 - i]", "let y = a[a.len - 2 - i]")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
+    "small/swap": [("a[j] := x", "a[j] := y"), ("a[i] := y", "a[i] := x")],
     "small/upper": [("122 < c", "121 < c"), ("0, 32)", "0, 31)")],
     "small/xor_to": [("        dst[i] := ", "        dst[i] := 0\n        dst[i] := "), ("key & 255", "key & 127")],
 }
@@ -244,6 +245,35 @@ class Implements(unittest.TestCase):
                         code_, said = check(code % (cid, x("k"), x("i")), target, store)
                         self.assertEqual(code_, 0, said)
                         self.assertEqual(check(code % (cid, "a[k]", "a[i]"), target, store)[0], 1)
+
+    def test_swap_of_each_width_and_case(self):
+        """Exchanging two elements works for any two indices (i < j, i = j, i > j), for every width, for fixed arrays, and when a branch handles i = j."""
+        spec = "accord 1\n\nprocedure spec\n    takes a: %s, i: u64, j: u64\n    may change a\n    may reveal i, j\n    requires %s\n" \
+               "    ensures every k in 0..<len(a) has a[k] = if k = i then old a[j] else if k = j then old a[i] else old a[k]\n"
+        plain = 'extern "C" fn swap(a, i, j) = "%s" {\n    let x = a[i]\n    let y = a[j]\n    a[i] := y\n    a[j] := x\n}\n'
+        branch = 'extern "C" fn swap(a, i, j) = "%s" {\n    let x = a[i]\n    let y = a[j]\n    if i == j { a[j] := x; return }\n    a[i] := y\n    a[j] := x\n}\n'
+        empty = 'extern "C" fn swap(a, i, j) = "%s" {\n}\n'
+        cases = [
+            ("[]u8", "i < len(a) and j < len(a)", plain),
+            ("[]u16", "i < len(a) and j < len(a)", plain),
+            ("[]u64", "i < len(a) and j < len(a)", plain),
+            ("[4]u64", "i < 4 and j < 4", plain),
+            ("[]u64", "i < len(a) and j < len(a)", branch),
+            ("[]u32", "i = j and j < len(a)", empty),
+        ]
+        for kind, req, body in cases:
+            text = spec % (kind, req)
+            cid = accord1.ident(text)
+            with tempfile.TemporaryDirectory() as store:
+                with open(os.path.join(store, "swap.acc"), "w", encoding="utf-8") as fp: fp.write(text)
+                for target in ("x86_64", "arm64"):
+                    with self.subTest(kind=kind, req=req, target=target):
+                        got, said = check(body % cid, target, store)
+                        self.assertEqual(got, 0, said)
+        # a wrong swap gets a counterexample where i and j differ
+        got, said = check(sample("small/swap.ode").replace("a[j] := x", "a[j] := y"), "x86_64", os.path.join(SAMPLES, "small"))
+        self.assertEqual(got, 1, said)
+        self.assertIn("refused with a proof: counterexample", said)
 
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""

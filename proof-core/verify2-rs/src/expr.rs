@@ -9,7 +9,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes_rows_in, r_scale, r_scale_i64,
-    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, wrap_by, FactList, Int, Row, M64_U64,
+    r_sub, r_tighten, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, wrap_by, FactList, Int, Row, M64_U64,
     W32_U64,
 };
 use crate::lists::{comes_to, in_order, indexed, is_written, thing_by_thing, Each};
@@ -2067,7 +2067,7 @@ fn has_number(st: &SymState, call: &SpecVal) -> bool {
     reach_calls(&st.eqs, call).iter().any(|c| known_defined_nat(st, c).is_some() || held.iter().any(|(c0, _)| c0 == c))
 }
 
-fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool {
+pub fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool {
     match (lhs, rhs) {
         (SpecVal::Call(_, _), SpecVal::Call(_, _)) => reach_calls(eqs, lhs).contains(rhs),
         (SpecVal::Call(_, _), SpecVal::Row(_)) => {
@@ -2398,6 +2398,40 @@ fn pop_cases(cases: bool, stream: &mut ProofStream<'_>) -> Result<Option<Cases>,
     Ok(Some(cases))
 }
 
+/// Two reads of one array, of as many bytes, at places that are shown to be one place: they read one number. `r` is the one less the other. (Each was given an
+/// unknown of its own, where it was not known at the time that the places are one.) (`Core.Sym.alike`)
+fn alike(st: &mut SymState, r: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    let of = |k: i64| r.v.iter().find(|(_, c)| *c == Int::from(k)).map(|(v, _)| *v);
+    let reads = of(1).zip(of(-1)).filter(|&(a, b)| *r == r_sub(&r_var(a), &r_var(b)));
+    let places = reads.and_then(|(a, b)| find_span_var(a, &st.spans).zip(find_span_var(b, &st.spans)));
+    let Some(((src, o, w), (src2, o2, w2))) = places else { return Err(NOT_ALIKE.to_string()) };
+    if src2 != src || w2 != w {
+        return Err(NOT_ALIKE.to_string());
+    }
+    entail(&st.facts, &r_tighten(&r_sub(&o, &o2)), stream)?;
+    entail(&st.facts, &r_tighten(&r_sub(&o2, &o)), stream)?;
+    st.facts.push(r_scale(&Int::from(-1), r));
+    st.facts.push(r.clone());
+    Ok(())
+}
+
+const NOT_ALIKE: &str = "alike: these are not two reads of one array, of as many bytes";
+
+/// As many `t alike` steps as the proof gives here, at most `KNOWN` of them. (`Core.symAlike`)
+fn sym_alike(st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    for _ in 0..KNOWN {
+        let Some(ProofItem::Tag(name, _)) = stream.peek() else { break };
+        if name != "alike" {
+            break;
+        }
+        stream.pos += 1;
+        let Some(ProofItem::Know(r)) = stream.peek().cloned() else { return Err("alike expects a row (`k ...`)".to_string()) };
+        stream.pos += 1;
+        alike(st, &r, stream)?;
+    }
+    Ok(())
+}
+
 /// What is to be shown of a state.
 type Goal<'g> = dyn Fn(&mut SymState, &mut ProofStream<'_>) -> Result<(), String> + 'g;
 /// The rows of what is to be shown, by their numbers.
@@ -2406,6 +2440,7 @@ type RowOf<'g> = dyn Fn(&mut SymState, &mut ProofStream<'_>, usize) -> Result<Ro
 /// Show something of the state `st` (`goal`), or show it in two cases, one after the other. Both begin with what is known in `st`; and only the thing shown is
 /// taken on from them. (`Core.byCases`)
 fn in_cases(ctx: &FnCtx<'_>, row: Option<&RowOf<'_>>, goal: &Goal<'_>, fuel: usize, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    sym_alike(st, stream)?;
     let cases = if fuel == 0 { None } else { pop_cases(row.is_some(), stream)? };
     let about = match cases {
         None => return goal(st, stream),

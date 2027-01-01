@@ -49,6 +49,8 @@ inductive StepTask where
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List (SExpr × Nat)) (cont : PlaceCont) (unfoldStack : List String := [])
   | specGoalTask (fuel : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : Option String) (after : Sym → Option StepTask) (unfoldStack : List String := []) (retBoundary : Option (Nat × Nat) := none)
   | owed (m : Listed) (owed : List Owed) (s : Sym) (phase : String) (pc : Nat) (after : Sym → StepTask)
+  | ownFact (depth : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : String)                   -- a fact about an element, in a state of its own (`showOwn`)
+  | ownEnd (began : Nat) (thing : Option (Nat × Nat))                                            -- the end of such a fact, or of a case of it: where it began
   | retSplit (depth : Nat) (s : Sym) (pc : Nat) (inSplit : Bool)
   | supposed (promised : Bool) (env : List (String × SVal)) (side : SExpr) (s : Sym) (here : Sym → StepTask)     -- one side of a choice: what is to be shown there
   | within (taken : List Nat)                                                                   -- the choices that are taken apart from here on
@@ -74,6 +76,8 @@ structure DriverState where
   before : Option (Nat × Nat × Nat) := none
   -- The choices that the cases around it take apart.
   taken : List Nat := []
+  -- The current return's `retSplit` item boundary and `nvars` (so splits on variables already in scope there go to the return, not inside `showOwn`).
+  retAt : Option (Nat × Nat) := none
 
 instance : Inhabited DriverState := ⟨{ next := 0, jdone := [], stack := [] }⟩
 
@@ -219,6 +223,15 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (baseNvars : Nat) (g0 :
 private def bothSides (taken : List Nat) (k : Nat) (c : Choice) (s : Sym) (here : Sym → StepTask) : List StepTask :=
   [.within (k :: taken), .supposed c.promised c.env c.left s here, .within (k :: taken), .supposed c.promised c.env c.right s here, .within taken]
 
+/-- What is left to do for the cases that the proof makes here of `s` (`byCases`): for each of them what `here` says. And the state to go on with. -/
+private def caseTasks (row : Sym → Nat → V (Row × Sym)) (taken : List Nat) (s : Sym) (here : Sym → StepTask) : Cases → V (List StepTask × Sym)
+  | .either k => match s.choices[k]? with
+    | none => refuse "no such choice is known"
+    | some c => pure (bothSides taken k c s here, s)
+  | which => do
+    let (r, s) ← which.about row s
+    pure ([here { s with facts := [r] ++ s.facts }, .within taken, here { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts }, .within taken], s)
+
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
   match st.stack with
@@ -261,7 +274,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
               next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) trunk base seen jstack s' pc i :: tail)
               thing := none, before := some (pc, it'.next, s.choices.length), taken := [] }
     | .afterClears fuel trunk base seen jstack s pc i =>
-      let isSplitNext := match it.line it.next with | some (.tag name _) => name == "split" || name == "either" | _ => false
+      let isSplitNext := match it.line it.next with | some (.tag name _) => name == "split" || name == "either" || name == "alike" | _ => false
       let canChunkRet :=
         (!ctx.contract.ensures.isEmpty || ctx.contract.returns.isSome || !ctx.contract.postFacts.isEmpty || isSplitNext) &&
         (match i.need with | none => true | some w => ctx.contract.needs.contains w) &&
@@ -409,24 +422,18 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
     | .factsCases depth p env s facts cont =>
       let promised := match cont with | .promisesDone | .callAsksDone .. | .tailAsksDone .. | .nextFact true .. => true | _ => false
       let branchDone : PlaceCont := if promised then .promisesDone else .checkDone
-      match if depth == 0 then .ok (none, it) else popCases false it with
+      match symAlike KNOWN s it with
       | .error msg => .err msg
-      | .ok (none, it1) =>
-        let thing := if depth > 0 then some (it1.next, s.choices.length) else st.thing
-        .next { st with next := it1.next, thing, stack := .placeFacts p env s (facts.map (·, CASES_DEPTH)) cont :: tail }
-      | .ok (some which, it1) =>
-        let here (t : Sym) := StepTask.factsCases (depth - 1) p env t facts branchDone
-        match which with
-        | .either k =>
-          match s.choices[k]? with
-          | none => .err "refused: no such choice is known"
-          | some c => .next { st with next := it1.next, stack := bothSides st.taken k c s here ++ .finishPlace p env s cont :: tail }
-        | _ =>
-          match which.about noRow s it1 with
+      | .ok (s, it0) =>
+        match if depth == 0 then .ok (none, it0) else popCases false it0 with
+        | .error msg => .err msg
+        | .ok (none, it1) =>
+          let thing := if depth > 0 then some (it1.next, s.choices.length) else st.thing
+          .next { st with next := it1.next, thing, stack := .placeFacts p env s (facts.map (·, CASES_DEPTH)) cont :: tail }
+        | .ok (some which, it1) =>
+          match caseTasks noRow st.taken s (.factsCases (depth - 1) p env · facts branchDone) which it1 with
           | .error msg => .err msg
-          | .ok ((r, s), it2) => .next { st with
-              next := it2.next
-              stack := here { s with facts := [r] ++ s.facts } :: .within st.taken :: here { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } :: .within st.taken :: .finishPlace p env s cont :: tail }
+          | .ok ((cases, s), it2) => .next { st with next := it2.next, stack := cases ++ .finishPlace p env s cont :: tail }
     | .placeFacts p env s rem cont =>
       let promised := match cont with | .promisesDone | .callAsksDone .. | .tailAsksDone .. | .nextFact true .. => true | _ => false
       let branchDone : PlaceCont := if promised then .promisesDone else .checkDone
@@ -437,34 +444,27 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
         | .bin "&&" a b =>
           .next { st with stack := .placeFacts p env s ((a, splitDepth) :: (b, splitDepth) :: rest) cont :: tail }
         | .bin "||" a b =>
-          match if splitDepth == 0 then .ok (none, it) else popCases true it with
+          match symAlike KNOWN s it with
           | .error msg => .err msg
-          | .ok (some which, it1) =>
-            let here (t : Sym) := StepTask.placeFacts p env t [(e, splitDepth - 1)] branchDone
-            match which with
-            | .either k =>
-              match s.choices[k]? with
-              | none => .err "refused: no such choice is known"
-              | some c => .next { st with
-                  next := it1.next, stack := bothSides st.taken k c s here ++ .placeFacts p env s rest cont :: tail }
-            | _ =>
-              match which.about (rowOf ctx env e) s it1 with
-              | .error msg => .err msg
-              | .ok ((r, s), it2) => .next { st with
-                  next := it2.next
-                  stack := here { s with facts := [r] ++ s.facts } :: .within st.taken :: here { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } :: .within st.taken :: .placeFacts p env s rest cont :: tail }
-          | .ok (none, it1) =>
-            let st := { st with next := it1.next, thing := if splitDepth > 0 then some (it1.next, s.choices.length) else st.thing }
-            match pop it1 with
+          | .ok (s, it0) =>
+            match if splitDepth == 0 then .ok (none, it0) else popCases true it0 with
             | .error msg => .err msg
-            | .ok (some (.tag "left" _), it2) =>
-              let next := if rest.isEmpty then cont else .nextFact promised st.taken env rest cont
-              .next { st with next := it2.next, stack := .placeFacts p env s [(a, CASES_DEPTH)] next :: tail }
-            | .ok (some (.tag "right" _), it2) =>
-              let next := if rest.isEmpty then cont else .nextFact promised st.taken env rest cont
-              .next { st with next := it2.next, stack := .placeFacts p env s [(b, CASES_DEPTH)] next :: tail }
-            | .ok (some _, _) => .err "refused: left or right is expected"
-            | .ok (none, _) => match need (α := Sym) s!"disj\nc {(comparisons e).length * 2}" s.facts [] it1 with | .error msg => .err msg | .ok _ => .err "need disj\n"
+            | .ok (some which, it1) =>
+              match caseTasks (rowOf ctx env e) st.taken s (.placeFacts p env · [(e, splitDepth - 1)] branchDone) which it1 with
+              | .error msg => .err msg
+              | .ok ((cases, s), it2) => .next { st with next := it2.next, stack := cases ++ .placeFacts p env s rest cont :: tail }
+            | .ok (none, it1) =>
+              let st := { st with next := it1.next, thing := if splitDepth > 0 then some (it1.next, s.choices.length) else st.thing }
+              match pop it1 with
+              | .error msg => .err msg
+              | .ok (some (.tag "left" _), it2) =>
+                let next := if rest.isEmpty then cont else .nextFact promised st.taken env rest cont
+                .next { st with next := it2.next, stack := .placeFacts p env s [(a, CASES_DEPTH)] next :: tail }
+              | .ok (some (.tag "right" _), it2) =>
+                let next := if rest.isEmpty then cont else .nextFact promised st.taken env rest cont
+                .next { st with next := it2.next, stack := .placeFacts p env s [(b, CASES_DEPTH)] next :: tail }
+              | .ok (some _, _) => .err "refused: left or right is expected"
+              | .ok (none, _) => match need (α := Sym) s!"disj\nc {(comparisons e).length * 2}" s.facts [] it1 with | .error msg => .err msg | .ok _ => .err "need disj\n"
         | _ =>
           let stepA : V (List SFact × Sym) := do
             let (rows, facts, s1) ← assertion false false ctx env s e
@@ -577,30 +577,40 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
     | .retSplit depth s pc inSplit =>
-      match if depth == 0 then .ok (none, it) else popCases false it with
+      match symAlike KNOWN s it with
       | .error msg => .err msg
-      | .ok (none, it1) =>
-        .next { st with
-          next := it1.next
-          thing := if depth > 0 && it1.next == st.next then some (st.next, s.choices.length) else none
-          stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures pc inSplit :: tail }
-      | .ok (some which, it1) =>
-        let here (t : Sym) := StepTask.retSplit (depth - 1) t pc true
-        match which with
-        | .either k =>
-          match s.choices[k]? with
-          | none => .err "refused: no such choice is known"
-          | some c => .next { st with next := it1.next, stack := bothSides st.taken k c s here ++ tail }
-        | _ =>
-          match which.about noRow s it1 with
+      | .ok (s, it0) =>
+        match if depth == 0 then .ok (none, it0) else popCases false it0 with
+        | .error msg => .err msg
+        | .ok (none, it1) =>
+          .next { st with
+            next := it1.next
+            thing := if depth > 0 && it1.next == it0.next then some (it0.next, s.choices.length) else none
+            retAt := if depth > 0 && it1.next == it0.next then some (it0.next, s.nvars) else none
+            stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures pc inSplit :: tail }
+        | .ok (some which, it1) =>
+          match caseTasks noRow st.taken s (.retSplit (depth - 1) · pc true) which it1 with
           | .error msg => .err msg
-          | .ok ((r, s), it2) => .next { st with
-              next := it2.next, stack := here { s with facts := [r] ++ s.facts } :: here { s with facts := [Lin.sub (Lin.const (-1)) r] ++ s.facts } :: tail }
+          | .ok ((cases, _), it2) => .next { st with next := it2.next, stack := cases ++ tail }
     | .supposed promised env side s here =>
       match suppose promised ctx env s side it with
       | .error msg => .err msg
       | .ok (s, it') => .next { st with next := it'.next, stack := here s :: tail }
     | .within taken => .next { st with stack := tail, thing := none, taken }
+    | .ownFact depth s goal pc site =>
+      match symAlike KNOWN s it with
+      | .error msg => .err msg
+      | .ok (s, it0) =>
+        match if depth == 0 then .ok (none, it0) else popCases false it0 with
+        | .error msg => .err msg
+        | .ok (none, it1) =>
+          let opened := match goal with | .value c _ => [c.f] | _ => []
+          .next { st with next := it1.next, stack := .specGoalTask SPEC_FUEL s goal pc (some site) (fun _ => none) opened :: .ownEnd it0.next st.thing :: tail }
+        | .ok (some which, it1) =>
+          match caseTasks noRow st.taken s (.ownFact (depth - 1) · goal pc site) which it1 with
+          | .error msg => .err msg
+          | .ok ((cases, _), it2) => .next { st with next := it2.next, stack := cases ++ .ownEnd it2.next st.thing :: tail }
+    | .ownEnd _ thing => .next { st with stack := tail, thing }
     | .markSplit lo =>
       .next { st with lastSplit := some (lo, st.next), stack := tail }
     | .retMarks s _ =>
@@ -608,7 +618,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
         then s.q.regq.contains RSP && s.q.regq.contains LINK && (!ctx.contract.resultFollowsTrace || s.q.regq.contains 0)
         else s.q.regq.contains RSP && (!ctx.contract.resultFollowsTrace || s.q.regq.contains 0)
       if !marksOk then .err (retMarkRefusal ctx.contract.arm64 ctx.contract.resultFollowsTrace s.q.regq)
-      else .next { st with stack := tail, thing := none, taken := [] }
+      else .next { st with stack := tail, thing := none, taken := [], retAt := none }
     | .retEnsures env s rem pc inSplit =>
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s pc inSplit :: tail }
@@ -621,11 +631,14 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
     | .owed m owed s phase pc after =>
       match owed with
       | [] => .next { st with stack := after s :: tail }
-      | .fact within goal :: rest =>
+      | .fact (some w) goal :: rest =>
+        let own := if holdsSpec w.spec goal then [] else [StepTask.ownFact CASES_DEPTH w goal pc s!"{phase} byte run={m.array ctx} pc={pc}"]
+        .next { st with stack := own ++ .owed m rest s phase pc after :: tail }
+      | .fact none goal :: rest =>
         let run := m.array ctx
         let opened := match goal with | .value c _ => [c.f] | _ => []
-        let then_ (s' : Sym) := some (StepTask.owed m rest (if within.isSome then s else s') phase pc after)
-        .next { st with stack := .specGoalTask SPEC_FUEL (within.getD s) goal pc (some s!"{phase} byte run={run} pc={pc}") then_ opened :: tail }
+        let then_ (s' : Sym) := some (StepTask.owed m rest s' phase pc after)
+        .next { st with stack := .specGoalTask SPEC_FUEL s goal pc (some s!"{phase} byte run={run} pc={pc}") then_ opened :: tail }
       | o :: rest =>
         match m.show1 ctx s o it with
         | .error msg => .err msg
@@ -728,7 +741,41 @@ private def questionPc (direct : Option Nat) : List StepTask → Option Nat
   | .finishPlace p .. :: _ | .written p .. :: _ => some p.pc
   | _ => direct
 
+/-- Where it is not seen which bytes of a part of an array a piece has, and the piece is not shown to have all of them: rows that are no less than zero where it has none,
+since it begins behind them, or ends before them. -/
+private def besideRows (m : Listed) (s : Sym) (lo hi : Row) : List Row :=
+  match (stretches s.facts m.a s.mem lo hi).findSome? fun t => if t.piece.isSome then none else (s.mem.find? fun p => p.area == m.a && !p.apart s.facts t.lo t.hi).map (t, ·) with
+  | some (t, p) => ([Lin.sub p.lo t.hi, Lin.sub t.lo p.hi].map tightenRow).filter fun r => !plain s.facts (Lin.sub (Lin.const (-1)) r)
+  | none => []
+
 private def numbers (ks : List Nat) : String := String.intercalate " " (ks.map toString)
+
+/-- The state of what is to be shown now. -/
+private def symNow : List StepTask → Option Sym
+  | .specGoalTask _ s .. :: _ | .owed _ _ s .. :: _ | .retEnsures _ s .. :: _ | .afterRetEnsures s .. :: _ | .promises s _ :: _
+  | .placeFacts _ _ s .. :: _ | .specFacts _ _ s .. :: _ | .specOne _ s .. :: _ => some s
+  | _ => none
+
+/-- Reads of one array that were given two unknowns, and whose places the facts now say at once to be one place: for each two of them the row that `t alike`
+takes, the widest first. -/
+private def alikeRows (s : Sym) : List Row :=
+  let none_ (x : Row) := plain s.facts x || plain s.facts (tightenRow x)
+  let rows := s.spans.flatMap fun (a, src, o, w) =>
+    if (Lin.isConst o).isSome then []           -- (two places that are numbers are one only where they are one number)
+    else s.spans.filterMap fun (b, src', o', w') =>
+      if w' == w && (b < a || (Lin.isConst o').isSome) && o' != o && src' == src && none_ (Lin.sub o o') && none_ (Lin.sub o' o) &&
+          !plainEq s.facts (Lin.var a) (Lin.var b) then some (w, Lin.sub (Lin.var a) (Lin.var b)) else none
+  (rows.mergeSort fun x y => decide (y.1 ≤ x.1)).map (·.2)
+
+/-- Where the proof runs out: these rows, and before which of its items `t alike` would stand (at the beginning of the innermost case). -/
+private partial def alikeLines (ctx : Ctx) (arr : Array Item) (cur : DriverState) : String :=
+  match stepOnce ctx cur arr with
+  | .next cur => alikeLines ctx arr cur
+  | _ =>
+    let began := (cur.stack.findSome? fun | .ownEnd n _ => some n | _ => none) <|> cur.thing.map (·.1)
+    match began, symNow cur.stack with
+    | some n, some s => String.join ((alikeRows s).map fun r => s!"alike {n} {showRowSparse r}\n")
+    | _, _ => ""
 
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
 `next` strictly advances or 32 straight-line steps elapse while staying strictly below `arr.size`
@@ -742,21 +789,27 @@ partial def advance (ctx : Ctx) (arr : Array Item) (ckpts : Array DriverState)
     | .err msg _ =>
       let msg' :=
         if withPc && msg.startsWith "need entail\n" then
+          let beside := match cur.stack with
+            | .owed m (.part lo hi :: _) s .. :: _ => String.join ((besideRows m s lo hi).map fun r => s!"beside {showRowSparse r}\n")
+            | _ => ""
           match questionPc mpc cur.stack with
-          | some pc => s!"{msg}at {pc}\n"
-          | none => msg
+          | some pc => s!"{msg}at {pc}\n{beside}"
+          | none => msg ++ beside
         else if withPc && (msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
+          let own := match cur.stack.findSome? fun | .ownEnd n _ => some n | _ => none with
+            | some n => s!"own {n}\n" ++ match cur.retAt with | some (rn, nv) => s!"ret-at {rn} {nv}\n" | none => ""
+            | none => ""
           -- A scalar return with no earlier output obligations. The driver
           -- reaches this task only before any case at this return. Give
           -- the producer its item boundary and variables in scope there.
           match cur.stack with
           | .afterRetEnsures s _ false :: _ =>
             if ctx.contract.ensures.isEmpty then
-              s!"{msg}at-return {cur.next} {s.nvars}\n"
-            else msg
+              s!"{msg}at-return {cur.next} {s.nvars}\n{own}"
+            else msg ++ own
           | .specGoalTask _ _ _ _ _ _ _ (some (rNext, rNvars)) :: _ =>
-            s!"{msg}at-return {rNext} {rNvars}\n"
-          | _ => msg
+            s!"{msg}at-return {rNext} {rNvars}\n{own}"
+          | _ => msg ++ own
         else if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
       -- Give the producer the exact slice, never a verdict about another
       -- return. A proposed copy must pass symNext at its new site.
@@ -950,7 +1003,8 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
 next split belongs to a sibling, even if this leaf consumes no items.
 This is advice only; stepOnce separately checks the whole return. -/
 private def caseSpans (ctx : Ctx) (pc fuel : Nat) (s : Sym) (it : Items) :
-    Except String (Array String × Items) :=
+    Except String (Array String × Items) := do
+  let (s, it) ← symAlike KNOWN s it
   match fuel, it.line it.next with
   | n + 1, some (.tag "split" _) => do
     let first := it.next
@@ -1016,7 +1070,7 @@ private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option 
       if let .afterClears _ _ _ _ _ s pc i :: _ := cur.stack then
         match shape i.effect with
         | .ret | .retLink _ =>
-          if match arr[cur.next]? with | some (.tag name _) => name == "split" || name == "either" | _ => false then
+          if match arr[cur.next]? with | some (.tag name _) => name == "split" || name == "either" || name == "alike" | _ => false then
             let (cases, stop) ← caseSpans ctx pc CASES_DEPTH s (itemsAt arr cur.next)
             lines := lines ++ cases
             if let .retSplit .. :: _ := nxt.stack then
@@ -1195,6 +1249,7 @@ def main (args : List String) : IO UInt32 := do
       while true do
         let some command ← nextRecord stdin | break
         match words command with
+        | ["alike"] => say (alikeLines ctx items ckpts.back! ++ ".alike\n")
         | ["lines", count] =>
           let some n := recordNat count | say "refused: expected a decimal record count\n.end\n"; return 2
           let mut batch := Except.ok (ε := String) { baseJob with rowDict := curRowDict }

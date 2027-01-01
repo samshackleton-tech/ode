@@ -3608,7 +3608,7 @@ def Piece.number (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (R
   match p.num?, constOf s.facts (Lin.sub o p.lo), Lin.isConst p.len with
   | some x, some k, some n => pure (partOf s x k.toNat n.toNat size)
   | _, _, _ =>
-    match p.says.findSome? fun x => match x with | .made l _ st => some (l, st) | _ => none with
+    match p.says.findSome? fun x => match x with | .made l _ st => if l.array?.isSome && (find fun _ => true).isSome then none else some (l, st) | _ => none with
     | some (l, st) => readMade ctx (opener ctx DEEP) l size s (Lin.sub o st) size
     | none =>
       match (if size = 8 && words.isSome then none else bytes), words, find fun _ => true with
@@ -4560,6 +4560,32 @@ def popCases (cases : Bool := true) : V (Option Cases) := fun items =>
     | _ => .error "refused: split expects a row (`k ...`)"
   | _ => .ok (none, items)
 
+/-- How many rows the proof file may give at one point, at most. -/
+def KNOWN : Nat := 200
+
+/-- Two reads of one array, of as many bytes, at places that are shown to be one place: they read one number. `r` is the one less the other. (Each was given an
+unknown of its own, where it was not known at the time that the places are one. In a case that the proof makes it may be.) -/
+def Sym.alike (s : Sym) (r : Row) : V Sym :=
+  match findSpanVar (r.coeff.findIdx (· == 1)) s.spans, findSpanVar (r.coeff.findIdx (· == -1)) s.spans with
+  | some (src, o, w), some (src', o', w') =>
+    if r == Lin.sub (Lin.var (r.coeff.findIdx (· == 1))) (Lin.var (r.coeff.findIdx (· == -1))) && src' == src && w' == w then do
+      entail s.facts (tightenRow (Lin.sub o o'))
+      entail s.facts (tightenRow (Lin.sub o' o))
+      pure { s with facts := [r, Lin.scale (-1) r] ++ s.facts }
+    else refuse "alike: these are not two reads of one array, of as many bytes"
+  | _, _ => refuse "alike: these are not two reads of one array, of as many bytes"
+
+/-- As many `t alike` steps as the proof gives here, at most `fuel` of them. -/
+def symAlike : Nat → Sym → V Sym
+  | 0, s => pure s
+  | fuel + 1, s => fun items =>
+    match items.line items.next with
+    | some (.tag "alike" _) =>
+      match items.line (items.next + 1) with
+      | some (.know r) => (s.alike r >>= symAlike fuel) { items with next := items.next + 2 }
+      | _ => .error "refused: alike expects a row (`k ...`)"
+    | _ => .ok (s, items)
+
 /-- How many cases may lie within one another, for one thing to be shown. -/
 def CASES_DEPTH : Nat := 8
 
@@ -4575,8 +4601,9 @@ def noRow (_ : Sym) (_ : Nat) : V (Row × Sym) := refuse "what is to be shown he
 /-- Show something of the state `s` (`goal`), or show it in two cases, one after the other. Both begin with what is known in `s`; and only the thing shown is
 taken on from them. -/
 def byCases (ctx : Ctx) (row : Option (Sym → Nat → V (Row × Sym))) (goal : Sym → V Sym) : Nat → Sym → V Sym
-  | 0, s => goal s
+  | 0, s => do goal (← symAlike KNOWN s)
   | fuel + 1, s => do
+    let s ← symAlike KNOWN s
     match ← popCases row.isSome with
     | none => goal s
     | some (.either k) =>
@@ -4866,6 +4893,10 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
         pure ((← sameElement ctx m.list j x own) ++ last)
   | _, _, _ => refuse (notKnown m.a)
 
+/-- Show a fact about an element in a state of its own, in cases if need be. (The element may stand for many, and an `if` in the text choose between them.) -/
+def showOwn (ctx : Ctx) (within : Sym) (goal : SFact) : V Sym :=
+  if holdsSpec within.spec goal then pure within else byCases ctx none (fun s => specGoal ctx SPEC_FUEL s goal) CASES_DEPTH within
+
 /-- One of these is shown; what it leaves to be shown is given back. Of a part each stretch is looked at: an element is shown where its
 first byte lies. -/
 def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × Sym)
@@ -4895,7 +4926,7 @@ def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × S
     let (x, own) ← l.at ctx j s
     pure (← sameElement ctx m.list j x own, s)
   | .fact (some within) goal => do
-    let _ ← specGoal ctx SPEC_FUEL within goal
+    let _ ← showOwn ctx within goal
     pure ([], s)
   | .fact none goal => do pure ([], ← specGoal ctx SPEC_FUEL s goal)
   | .part lo hi =>
@@ -6035,9 +6066,6 @@ def popWords (want : Unit → String) : V Bool := fun items =>
   | some (.tag "value" _) => .ok (false, { items with next := items.next + 1 })
   | some _ => .error "refused: the proof has to say here whether an array is known by its words"
   | none => .error s!"need {want ()}\n"
-
-/-- How many rows the proof file may give at one point, at most. -/
-def KNOWN : Nat := 200
 
 def Contract.regName (c : Contract) (r : Nat) : String :=
   (if c.arm64 then regNamesArm else regNames).getD r s!"r{r}"

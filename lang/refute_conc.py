@@ -317,11 +317,12 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                         else:
                             env[name] = rng.randint(l, cap_h)
                     else:
-                        env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
+                        p_i = num_idx[name]
+                        env[name] = cands[(ci + (p_i if ci else 0)) % len(cands)] if ci < len(cands) else rng.randint(l, cap_h)
 
         # Sample a position and its slice together, within the same size
         # range. The interpreter still tests every requires clause.
-        for start, width, length in spans:
+        for si, (start, width, length) in enumerate(spans):
             if length not in len_vars or start not in caps or start in len_vars:
                 continue
             low, _, stride = caps[start]
@@ -330,7 +331,9 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
             if length_min <= high:
                 env[length] = max(env[length], length_min)
                 last = (env[length] - width) // stride * stride
-                env[start] = min(env[start], last)
+                if env[start] > last:
+                    steps = (last - low) // stride + 1
+                    env[start] = low + (rng.randrange(steps) if ci >= 9 else ((ci + si) % steps)) * stride
         for one, other in equal:
             if one in env and other in env:
                 env[other] = env[one]
