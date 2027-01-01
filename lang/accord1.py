@@ -196,6 +196,7 @@ class P:
         if t == '(': e = s.expr(); s.eat(')'); return e
         if t == '[': return ('lst', s.until(']', s.expr))
         if t == '{': return ('new', s.until('}', lambda: (s.name(), s.eat('='), s.expr())))
+        if t in ('if', 'every', 'some', 'sum', 'list'): raise Bad('inside of an expression, %s needs parentheses: after %s' % (t, ' '.join(s.t[max(0, s.i-6):s.i-1])))
         s.i -= 1; n = s.nx() if t == 'len' and s.pk(1) == '(' else s.name()
         return ('call', n, s.until(')', s.expr)) if s.opt('(') else ('var', n)
 
@@ -611,6 +612,7 @@ class Terms:
             plus, minus = s.sides(*summed(e), S, up) if not up else s.sides(summed(e)[0], summed(e)[1] + up, S, up); return plus if minus is None else "(%s - %s)" % (plus, minus)
         if k == "lit": return str(e[1]).lower() if isinstance(e[1], bool) else "[" + ", ".join(map(str, e[1])) + "]"
         if k == "var":
+            if e[1] in s.defs: raise Bad("`%s`, a definition without parameters, is not compiled yet" % e[1])
             if e[1] not in S: raise Bad("no name " + e[1])
             return S[e[1]][0]
         if k == "old": return "old(%s)" % e[1]
@@ -632,6 +634,7 @@ class Terms:
                 at = lambda x: s.value(("at", x, ("var", v)), {**S, v: (v, "int")})
                 return "[if %s { %s } else { %s } for %s in 0..%d]" % (s.test(e[1], S), at(e[2]), at(e[3]), v, what[1])
             return "if %s { %s } else { %s }" % (s.test(e[1], S), g(e[2]), g(e[3]))
+        if k == "sum": return s.through(e, S)
         if k == "+" and (r := s.rotation(e[1], e[2])): return "(u32(%s) >>> %d)" % (g(r[0]), r[1])
         if k in ("div", "mod") and (m := constant(e[2])): return s.part(e, S, 0)[0] if s.below(e[1], S) else s.divided(k, g(e[1]), m)
         if k == "mod": return "(%s %% %s)" % (g(e[1]), g(e[2]))
@@ -678,22 +681,26 @@ class Terms:
 
     def through(s, e, S):
         """`every i in lo..<hi has P` is a definition that goes through the numbers one by one: 1 where it holds, and 0 where it does not or where
-        a part of P has no value. It goes up from the first one, or down from the last one (`goes_up`)."""
+        a part of P has no value. And `sum i in lo..<hi of E` adds them up. It goes up from the first one, or down from the last one (`goes_up`)."""
         k, v, L, p = ranged(e, S); up = s.goes_up(k, v, L, p)
         start, end = (L[1], L[2]) if up else (L[2], L[1])
         own = [x for x in mentioned((p, end)) if x != ("var", v) and (x[0] == "old" or x[1] in S)]       # its parameters, by names of their own
         inner = {"x%d" % i: ("x%d" % i, *S[x[1]][1:]) for i, x in enumerate(own)}; inner["n"] = ("n", "int")
         to = {" ".join(x[x[0] == "var":]): ("var", "x%d" % i) for i, x in enumerate(own)}; this = ("var", "n") if up else ("-", ("var", "n"), ("num", 1))
         p = put(put(p, {v: ("var", " ")}), {**to, " ": this}); end = put(end, to); n = ("var", "n")
-        none = "".join("if %s { 0 } else " % g for g in dict.fromkeys("%s.len <= %s" % (s.value(a, inner), s.value(i, inner)) for a, i in places(p)))
+        if k == "sum" and s.below(p, inner): raise Bad("a `sum` of numbers that can be below 0 is not compiled yet")
         name = "%s_%s" % (k, digest(repr((up, sorted(inner.items()), end, p)))[:8])
-        rest = "%s(%s)" % (name, ", ".join(list(inner)[:-1] + ["n + 1" if up else "n - 1"])); yes, no = (rest, "0") if k == "every" else ("1", rest)
+        rest = "%s(%s)" % (name, ", ".join(list(inner)[:-1] + ["n + 1" if up else "n - 1"]))
         if name not in s.done:
             s.done[name] = True
-            s.give(name, "spec fn %s(%s) -> nat\n    decreases %s\n{\n    if %s { %d } else %sif %s { %s } else { %s }\n}" % (
+            if k == "sum": one = "{ %s + %s }" % (rest, s.value(p, inner))
+            else:
+                there = ["if %s.len <= %s { 0 } else " % (s.value(a, inner), s.value(i, inner)) for a, i in places(p)]
+                one = "%sif %s { %s } else { %s }" % ("".join(dict.fromkeys(there)), s.test(p, inner), *((rest, "0") if k == "every" else ("1", rest)))
+            s.give(name, "spec fn %s(%s) -> nat\n    decreases %s\n{\n    if %s { %d } else %s\n}" % (
                 name, ", ".join("%s: %s" % (x[0], s.type(x)) for x in inner.values()), s.sides(*summed(end), inner, 0)[0] + " - n" if up else "n",
                 s.compared("<=", end, n, inner) if up else s.compared("<=", n, end, inner),
-                k == "every", none, s.test(p, inner), yes, no))
+                k == "every", one))
         return "%s(%s)" % (name, ", ".join([s.given(x, S, s.below(x, S)) for x in own] + [s.value(start, S)]))
 
     def goes_up(s, k, v, L, p):
@@ -720,6 +727,12 @@ def words(e, yes=True):
     if k in ("and", "or"): return words(e[1], yes) + words(e[2], yes)
     if k == "if": return words(e[1]) + words(e[1], False) + words(e[2], yes) + words(e[3], yes)
     return []
+
+
+def sums(e):
+    """Each `sum` in e."""
+    if not isinstance(e, (tuple, list)): return []
+    return [e] if e[:1] == ("sum",) else [x for y in e for x in sums(y)]
 
 
 def ranged(e, S):
@@ -770,7 +783,7 @@ def source(text, dirs):
         if c[0] != "procedure": raise Bad("%s: an %s specification is not compiled yet" % (name, c[0]))
         end = closing(text, m.end()); terms = Terms(d, c, emitted); body = text[m.end():end]
         terms.still = set(given) - set(re.findall(r"(\w+)\s*:=", body))
-        terms.longer = {key(*ranged(w, {})) for x in INVARIANT.finditer(body) for w in words(invariant(x[2])) if not names(ranged(w, {})[2][2]) <= terms.still}
+        terms.longer = {key(*ranged(w, {})) for x in INVARIANT.finditer(body) for e in [invariant(x[2])] for w in words(e) + sums(e) if not names(ranged(w, {})[2][2]) <= terms.still}
         head, S = clauses(c[1], given, terms, name)
         out += [text[at:m.start()], head, "\n" * m[0].count("\n"), "{", invariants(body, S, terms)]; at = end; new += terms.out
     return "".join(out) + text[at:] + "\n" + "\n\n".join(new + [""]), made          # (every line stays where it was)

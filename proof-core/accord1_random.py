@@ -92,6 +92,11 @@ class Random:
         if x < 0.33: return "(%s %s %s)" % (number(), self.one("div", "mod"), self.one("1", "2", "3", "256", "2**32"))
         if x < 0.37: return "(%s %s %s)" % (number(), self.one("xor", "bitand", "bitor"), number())
         if x < 0.42: return self.defined("number", number(), number())
+        if x < 0.48 and len(near) < 2:
+            v = "ij"[len(near)]
+            if self.read() and self.chance(0.4): return "(sum %s in %s of %s)" % (v, self.one(*self.read()), self.number((*near, (v, False)), depth + 1, result))
+            ends = [str(self.size), *("len(%s)" % a for a in self.of_kind("[]u8")), *("%s%s" % (w, self.one("", " + 1")) for w, _ in near), number()]
+            return "(sum %s in %s..<%s of %s)" % (v, self.one("0", "0", "0", "1", *self.of_kind("u64")), self.one(*ends), self.number((*near, (v, True)), depth + 1, result))
         return self.leaf(near, result)
 
     def truth(self, near, depth, result=False):
@@ -159,7 +164,7 @@ TOKEN = re.compile(r"\w+(?:\.\w+)*|[^\sA-Za-z_0-9]+|\s+")
 ALIKE = [re.compile(x) for x in (r"[0-9]+$", r"[apv][0-9]$", r"(==|!=|<|<=|>|>=|=)$", r"([-+*/%^&|]|div|mod|xor|bitand|bitor|>>>)$", r"(&&|\|\||and|or)$", r"[ui][0-9]+$|bool$|int$",
                                  r"(every|some|sum|list)$", r"[a-z2-7]{52}$", r"(result|r|old|len)$")]
 RESTATED = "0 1 2 8 32 2147483648 9223372036854775808 +% a0 a1 v0 result u8 u32 u64 == != < <= > >= + - * / % ^ & | && || if else f0 f1 >>> old requires ensures reveal vartime mut .len [ ] ( ) { } , :".split()
-CHOSEN = "0 1 2 8 32 i32 i64 p0 p1 v0 v1 r old len u8 u32 u64 i8 bool int [ ] ( ) , = != < <= + - * div mod ** xor bitand and or not if then else every some list in has of ..< true false ensures requires may reveal change".split()
+CHOSEN = "0 1 2 8 32 i32 i64 p0 p1 v0 v1 r old len u8 u32 u64 i8 bool int [ ] ( ) , = != < <= + - * div mod ** xor bitand and or not if then else every some sum list in has of ..< true false ensures requires may reveal change".split()
 
 
 def changed(r, text, words):

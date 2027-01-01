@@ -1,0 +1,12 @@
+extern "C" fn count(a, b) = "upmhzj6svmpokcuhq7slzeulmkgq2wukn6dh2qhipxy3xaaarpbq" {
+    let c = b & 255
+    var n: u64 := 0
+    for i in 0..a.len
+        invariant n = (sum j in 0..<i of (if a[j] = b then 1 else 0))
+        invariant n <= i
+        invariant c = b
+    {
+        n := n + select(a[i] == c, 1, 0)
+    }
+    return n
+}

@@ -104,11 +104,12 @@ The tool has found a call on which the contract is broken. There is no 1 in `[65
 
 ## Write your own
 
-The folder [`small`](small) has eight more contracts to start from, each with its source:
+The folder [`small`](small) has nine more contracts to start from, each with its source:
 
 | Contract | What the code does | Source |
 |---|---|---|
 | [`clamp.acc`](small/clamp.acc) | brings a number into a range | [`clamp.ode`](small/clamp.ode) |
+| [`count.acc`](small/count.acc) | says how often `b` is in `a`, and its timing shows only how long `a` is | [`count.ode`](small/count.ode) |
 | [`digit.acc`](small/digit.acc) | says whether a byte is one of the characters 0 to 9 | [`digit.ode`](small/digit.ode) |
 | [`equal.acc`](small/equal.acc) | compares two arrays, and its timing does not show where they differ | [`equal.ode`](small/equal.ode) |
 | [`hex.acc`](small/hex.acc) | gives the value of a hexadecimal digit, or -1 for any other character | [`hex.ode`](small/hex.ode) |
@@ -128,7 +129,7 @@ shown: equal (…)
 …
 ```
 
-Where there is no proof yet, the tool shows a call on which the contract is broken, or the step at which the proof stops. A loop needs an `invariant`, which says what is so each time it comes around. [`equal.ode`](small/equal.ode), [`index.ode`](small/index.ode) and [`sorted.ode`](small/sorted.ode) have such lines.
+Where there is no proof yet, the tool shows a call on which the contract is broken, or the step at which the proof stops. A loop needs an `invariant`, which says what is so each time it comes around. [`count.ode`](small/count.ode), [`equal.ode`](small/equal.ode), [`index.ode`](small/index.ode) and [`sorted.ode`](small/sorted.ode) have such lines.
 
 ## What the tools read so far
 
@@ -138,9 +139,9 @@ The report describes the whole language. So far the tools read contracts of proc
 - arrays whose length is part of the contract, such as `[8]u32`, of numbers without a sign,
 - arrays of bytes of any length, `[]u8`, that the procedure only reads,
 
-and that return a number, a truth value, or nothing. What is required and what is promised can be said with `if`, `and`, `or` and `not`, and what is promised also with `every`, `some`, `where`, and definitions. For an array that may change, the contract has to say what all of it is afterwards.
+and that return a number, a truth value, or nothing. What is required and what is promised can be said with `if`, `and`, `or` and `not`, and what is promised also with `every`, `some`, `sum`, `where`, and definitions. For an array that may change, the contract has to say what all of it is afterwards.
 
-`sum`, arrays of any length that change or whose elements are larger than a byte, records, definitions that use themselves, objects and programs are still to come. A contract with something in it that the tools do not read yet is refused.
+Arrays of any length that change or whose elements are larger than a byte, records, definitions that use themselves, objects and programs are still to come. A contract with something in it that the tools do not read yet is refused.
 
 ## What `shown` relies on
 

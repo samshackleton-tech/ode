@@ -1,0 +1,7 @@
+accord 1
+
+// How often is the byte b in a? How long this takes shows how long a is, and nothing more.
+procedure spec
+    takes a: []u8, b: u8
+    returns n: u64
+    ensures n = (sum x in a of (if x = b then 1 else 0))

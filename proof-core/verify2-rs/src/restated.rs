@@ -387,6 +387,14 @@ struct Known<'a> {
     old: bool,        // is there an `old`? (Inside of a definition there is none.)
 }
 
+/// A definition that goes through numbers one by one, where it has come to one of them.
+struct Walk<'a> {
+    one: Known<'a>,     // what is known here
+    again: SExpr,       // the same definition of the number that comes next
+    last: &'a SExpr,    // what it is where none is left,
+    rest: &'a SExpr,    // and where one is
+}
+
 impl<'a> Known<'a> {
     /// The same where these are true too.
     fn and(&self, more: Vec<Expr>) -> Self {
@@ -639,6 +647,14 @@ impl<'a> Known<'a> {
             (Use(k), args) => {
                 let (inside, e, s) = self.inside(depth, *k, args, s)?;
                 inside.offset(depth, e, s)
+            }
+            (Through("sum"), [Expr(Op("..<"), range), body]) => {
+                let (f, args) = s.definition_use()?;
+                self.added(depth, (&range[0], &range[1]), body, f, args).then(|| Int::from(0))
+            }
+            (Through("sum"), [a, body]) => {
+                self.array(a)?;
+                self.offset(depth, &through("sum", &number(0), &len(a), body.at(self.vars, a)), s)
             }
             _ => None,
         };
@@ -900,43 +916,63 @@ impl<'a> Known<'a> {
         (params.len() == args.len() && names.len() == params.len()).then_some(names)
     }
 
-    /// `every v in lo ..< hi has body` (`all`), or `some v …`, against a definition `f` that goes through the numbers from the last one down, or
-    /// from the first one up: it is 1 where that holds, and 0 where it does not or where there is no such place in an array. With `yes`, that
-    /// holds where the definition is 1; else it does not hold where the definition is 0.
-    fn ranged(&self, depth: usize, yes: bool, all: bool, (lo, hi): (&Expr, &Expr), body: &Expr, f: &str, args: &[SExpr]) -> bool {
-        let Some(d) = self.restated.get(f).filter(|_| !is_native(f)) else { return false };
-        let (Some((n, params)), Some((start, args))) = (d.params.split_last(), args.split_last()) else { return false };
-        let Some(names) = self.bindings(depth, params, args) else { return false };
-        let ("ifx", [end, first, rest]) = parts(&d.body) else { return false };
-        let ("bin", [o, x, y]) = parts(end) else { return false };
-        if names.contains_key(n) || !is(o, "<=") || !is_num(first, usize::from(all)) || !few(rest) || !lo.fixed(self.vars) || !hi.fixed(self.vars) {
-            return false;
+    /// The definition `f`, applied to these, as one that goes through the numbers from `lo` up to `hi`: from the last one down, or from the first
+    /// one up. Each way in which it can be read so.
+    fn walks(&self, depth: usize, (lo, hi): (&Expr, &Expr), f: &str, args: &[SExpr]) -> Vec<Walk<'a>> {
+        let Some(d) = self.restated.get(f).filter(|_| !is_native(f)) else { return vec![] };
+        let (Some((n, params)), Some((start, args))) = (d.params.split_last(), args.split_last()) else { return vec![] };
+        let (Some(names), ("ifx", [end, last, rest])) = (self.bindings(depth, params, args), parts(&d.body)) else { return vec![] };
+        let ("bin", [o, x, y]) = parts(end) else { return vec![] };
+        if names.contains_key(n) || !is(o, "<=") || !lo.fixed(self.vars) || !hi.fixed(self.vars) {
+            return vec![];
         }
 
-        [true, false].into_iter().any(|down| {
+        let read = |down: bool| {
             // It is `n`, or where the definition goes down, what is below `n`. The test says that it has come to the other end.
             let (this, above) = (leaf(Var(self.vars)), op("+", &leaf(Var(self.vars)), &number(1)));
+            let (first, at_the_end) = if down { (hi, (&above, lo)) } else { (lo, (hi, &this)) };
             let mut inside = Known { names: names.clone(), vars: self.vars + 1, ..self.clone() };
             inside.names.insert(n.clone(), Value(this.clone(), Int::from(u8::from(down))));
-            let at_the_end = || inside.level(depth, if down { (&above, lo) } else { (hi, &this) }, (x, y));
-            if !self.number(depth, if down { hi } else { lo }, start) || !at_the_end() {
-                return false;
-            }
-
-            let one = inside.and(vec![op("<=", lo, &this), op("<", &this, hi)]);
             let next = s_bin(if down { "-" } else { "+" }, s_name(n), s_num(1));
-            let again = s_call(f, params.iter().map(|p| s_name(p)).chain([next]).collect());
+            (self.number(depth, first, start) && inside.level(depth, at_the_end, (x, y))).then(|| Walk {
+                one: inside.and(vec![op("<=", lo, &this), op("<", &this, hi)]),
+                again: s_call(f, params.iter().map(|p| s_name(p)).chain([next]).collect()),
+                last,
+                rest,
+            })
+        };
+        [true, false].into_iter().filter_map(read).collect()
+    }
+
+    /// `every` one of these numbers has `body` (`all`), or `some` one has it, against such a definition: it is 1 where that holds, and 0 where it
+    /// does not or where there is no such place in an array. With `yes`, that holds where the definition is 1; else it does not hold where the
+    /// definition is 0.
+    fn ranged(&self, depth: usize, yes: bool, all: bool, range: (&Expr, &Expr), body: &Expr, f: &str, args: &[SExpr]) -> bool {
+        self.walks(depth, range, f, args).iter().any(|walk| {
             // Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
-            ends(rest).iter().all(|(facts, end)| {
-                let here = || one.shows(depth, facts, yes, body);
-                if *end == again {
+            let settled = |(facts, end): &(Vec<Fact>, SExpr)| {
+                let here = || walk.one.shows(depth, facts, yes, body);
+                if *end == walk.again {
                     yes != all || here()
                 } else if is_num(end, usize::from(yes)) {
-                    yes != all && here() || one.given.iter().any(|g| one.shows(depth, facts, false, g))
+                    yes != all && here() || walk.one.given.iter().any(|g| walk.one.shows(depth, facts, false, g))
                 } else {
                     is_num(end, usize::from(!yes))
                 }
-            })
+            };
+            is_num(walk.last, usize::from(all)) && few(walk.rest) && ends(walk.rest).iter().all(settled)
+        })
+    }
+
+    /// The `sum` of `body` for each of these numbers, against such a definition: it is what it is of the others, and the number that `body` is.
+    fn added(&self, depth: usize, range: (&Expr, &Expr), body: &Expr, f: &str, args: &[SExpr]) -> bool {
+        self.walks(depth, range, f, args).iter().any(|walk| {
+            let mut there = walk.one.sum_there(depth, walk.rest);
+            let others = |(k, part): &(Int, Part)| *k == Int::from(1) && matches!(part, Part::There(s) if **s == walk.again);
+            let Some(i) = there.parts.iter().position(others) else { return false };
+            there.parts.remove(i);
+            let here = Self::over(there, walk.one.sum(depth, body), |e, s| walk.one.offset(depth, e, s));
+            is_num(walk.last, 0) && here == Some(Int::from(0))
         })
     }
 

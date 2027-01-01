@@ -21,6 +21,7 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "choose": [("u64(x[i]), u64(y[i])", "u64(y[i]), u64(x[i])"), ("let f = c & 255", "let f = c")],
     "quarter_round": [(">>> 25", ">>> 24"), ("s[3] := d", "s[3] := a")],
     "small/clamp": [("select(x < lo, lo, x)", "select(x < lo, hi, x)")],
+    "small/count": [("== c, 1, 0", "== c, 2, 0"), ("0..a.len", "1..a.len"), ("let c = b & 255", "let c = b")],
     "small/digit": [("low <= 57", "low <= 58"), ("c & 255", "c")],
     "small/equal": [("select(a[i] != b[i], 1, differ)", "select(a[i] != b[i], 1, 0)")],
     "small/hex": [("b <= 70", "b <= 71"), ("b -% 87", "b -% 86"), ("0xffffffff", "0xffffffffffff0000"), ("c & 255", "c")],
@@ -61,6 +62,12 @@ class Names(unittest.TestCase):
         self.assertEqual(accord1.ident(text.replace("index", "place")), accord1.ident(text))
         self.assertNotEqual(accord1.ident(text.replace("may reveal a, b", "may reveal a")), accord1.ident(text))
 
+    def test_a_word_inside_of_an_expression_asks_for_parentheses(self):
+        text = "accord 1\n\nprocedure spec\n    takes a: []u8\n    returns n: u64\n    ensures n = %s\n"
+        for e in ("sum x in a of x", "if len(a) = 0 then 1 else 2"):
+            accord1.ident(text % f"({e})")
+            with self.assertRaisesRegex(accord1.Bad, "needs parentheses: after : u64 ensures n =$"): accord1.ident(text % e)
+
     def test_a_text_is_found_by_its_hash(self):
         cid = accord1.ident(sample("find.acc"))
         self.assertEqual(accord1.find_contract(cid, [SAMPLES]), sample("find.acc"))
@@ -82,6 +89,15 @@ class Implements(unittest.TestCase):
                         code, said = check(text.replace(a, b), target, store)
                         self.assertEqual(code, 1, (a, b, said))
                         self.assertIn("refused", said)
+
+    def test_a_sum_opens_its_definition_once_for_each_number(self):
+        spec = "accord 1\n\nprocedure spec\n    takes a: [32]u32\n    returns t: u32\n    ensures t = (sum x in a of x) mod 2**32\n"
+        code = 'extern "C" fn add(a) = "%s" {\n    var t: u64 := 0\n    unroll i in 0..32 { t := (t + a[i]) & 0xffffffff }\n    return t\n}\n' % accord1.ident(spec)
+        with tempfile.TemporaryDirectory() as store:
+            with open(os.path.join(store, "add.acc"), "w", encoding="utf-8") as f: f.write(spec)
+            for target in ("x86_64", "arm64"):
+                self.assertEqual(check(code, target, store)[0], 0)
+                self.assertEqual(check(code.replace("0..32", "1..32"), target, store)[0], 1)
 
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""

@@ -167,6 +167,20 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("another number", "u8(a1) == 0 || u8(a1) == 1", "u8(a1) == 0 || u8(a1) == 2"),
         ("the flag the other way round", "u8(a2) == 1 && a0 < 5", "u8(a2) == 0 && a0 < 5"),
         ("less where it is not set", "a0 < 7 || 7 < a0", "7 < a0")]),
+    # sums
+    ("takes a: []u8, b: u8 | returns n: u64 | may reveal a, b | ensures n = (sum x in a of (if x = b then 1 else 0))", [
+        ("two for each", "{ 1 } else { 0 })", "{ 2 } else { 0 })"),
+        ("those that are another", "a0[a2] == a1", "a0[a2] != a1"),
+        ("every other one", "a2 + 1)", "a2 + 2)"),
+        ("all but the first", "u8(a1), 0)", "u8(a1), 1)"),
+        ("one too many", "{ 0 } else { f0", "{ 1 } else { f0"),
+        ("the others twice", "a2 + 1) +", "a2 + 1) * 2 +")]),
+    ("takes a: [8]u32 | returns t: u32 | ensures t = (sum i in 0..<8 of a[i]) mod 2**32", [
+        ("sixteen bits", "== u32(", "== u16("),
+        ("seven of them", "if 8 <= a1", "if 7 <= a1")]),
+    ("takes a: [8]u32 | may change a | ensures every i in 0..<8 has a[i] = (sum j in 0..<i + 1 of old a[j]) mod 2**32", [
+        ("without the one that is there", "v0 + 1)", "v0)"),
+        ("the same one each time", "+ a0[a1 - 1]", "+ a0[0]")]),
 ]
 SMALL = "definition small(x: u8, half: bool) = (if half then x < 50 else x < 100)\n\n"
 

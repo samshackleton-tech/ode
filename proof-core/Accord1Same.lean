@@ -602,27 +602,48 @@ where
 def Known.next (K : Known) (names : List (String × Means)) (n : String) (down : Bool) : Known :=
   { K with names := (n, .value (.var K.vars) (if down then 1 else 0)) :: names, vars := K.vars + 1 }
 
-/-- `every v in lo ..< hi has body` (`all`), or `some v …`, against a definition that goes through the numbers from the last one down, or from the
-first one up: it is 1 where that holds, and 0 where it does not or where a place of an array is not there. `f`: the definition. `s`: what it is
-applied to. With `yes`, that holds where the definition is 1; else it does not hold where the definition is 0. -/
-def ranged (fuel : Nat) (off : Known → Expr → SExpr → Option Int) (shows : Known → List Fact → Bool → Expr → Bool) (yes : Bool) (K : Known) (all : Bool) (lo hi body : Expr) (f : Def) (s : List SExpr) : Bool :=
+/-- A definition that goes through the numbers of `lo ..< hi`, from the last one down or from the first one up. -/
+structure Walk where
+  one : Known                                  -- what is known where it has come to one of them
+  on : SExpr                                   -- the same definition of the number that comes next
+  last : Int                                   -- what it is where none is left,
+  rest : SExpr                                 -- and where one is
+
+/-- `f`, applied to `s`, as such a definition. -/
+def walks (fuel : Nat) (off : Known → Expr → SExpr → Option Int) (shows : Known → List Fact → Bool → Expr → Bool) (K : Known) (lo hi : Expr) (f : Def) (s : List SExpr) : List Walk :=
   match f.params.reverse, s.reverse with
   | n :: ps, start :: ss =>
-    !ps.contains n && lo.fixed K.vars && hi.fixed K.vars && match bindings (off K) (shows K) K ps.reverse ss.reverse, f.body with
-    | some names, .ifx (.bin o x y) (.num first) rest => [true, false].any fun down =>
+    if ps.contains n || !lo.fixed K.vars || !hi.fixed K.vars then [] else match bindings (off K) (shows K) K ps.reverse ss.reverse, f.body with
+    | some names, .ifx (.bin o x y) (.num last) rest => [true, false].filterMap fun down =>
       let v := Expr.var K.vars
       let next := K.next names n down
-      let one := next.and [.op .le lo v, .op .lt v hi]
       -- It begins at the one end, and the test says that it has come to the other.
-      off K (if down then hi else lo) start == some 0 && o == "<=" && first == (if all then 1 else 0) && few rest
+      if off K (if down then hi else lo) start == some 0 && o == "<="
         && (if down then level next fuel (off next) (.op .add v (.num 1)) lo x y else level next fuel (off next) hi v x y)
-        -- Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
-        && (branches rest).all fun (A, l) =>
-          if l == onwards f ps.reverse n down then yes != all || shows one A yes body
-          else if l == .num (if yes then 1 else 0) then yes != all && shows one A yes body || one.given.any (shows one A false)
-          else l == .num (if yes then 0 else 1)
-    | _, _ => false
-  | _, _ => false
+      then some { one := next.and [.op .le lo v, .op .lt v hi], on := onwards f ps.reverse n down, last := last, rest := rest } else none
+    | _, _ => []
+  | _, _ => []
+
+/-- `every v in lo ..< hi has body` (`all`), or `some v …`, against such a definition: it is 1 where that holds, and 0 where it does not or where a
+place of an array is not there. With `yes`, that holds where the definition is 1; else it does not hold where the definition is 0. -/
+def ranged (fuel : Nat) (off : Known → Expr → SExpr → Option Int) (shows : Known → List Fact → Bool → Expr → Bool) (yes : Bool) (K : Known) (all : Bool) (lo hi body : Expr) (f : Def) (s : List SExpr) : Bool :=
+  (walks fuel off shows K lo hi f s).any fun w => w.last == (if all then 1 else 0) && few w.rest
+    -- Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
+    && (branches w.rest).all fun (A, l) =>
+      if l == w.on then yes != all || shows w.one A yes body
+      else if l == .num (if yes then 1 else 0) then yes != all && shows w.one A yes body || w.one.given.any (shows w.one A false)
+      else l == .num (if yes then 0 else 1)
+
+/-- The other parts, where this expression is one of them. -/
+def others (x : SExpr) : List (Int × Part) → Option (List (Int × Part))
+  | [] => none
+  | p :: m => if p = (1, .inl x) then some m else (others x m).map (p :: ·)
+
+/-- `sum v in lo ..< hi of body`, against such a definition: what it is of the others, and the number that `body` is. -/
+def added (fuel : Nat) (off : Known → Expr → SExpr → Option Int) (shows : Known → List Fact → Bool → Expr → Bool) (K : Known) (lo hi body : Expr) (f : Def) (s : List SExpr) : Bool :=
+  (walks fuel off shows K lo hi f s).any fun w =>
+    let all := sumThere w.one fuel w.rest
+    w.last == 0 && (others w.on all.parts).any fun l => (Sum.mk l all.more).over (off w.one) (sum w.one.array w.one.here fuel body) == some 0
 
 /-! ## What is shown -/
 
@@ -641,6 +662,10 @@ def offset (defs : List Definition) (olds : List Def) : Nat → Known → Expr �
     (sumThere K fuel s).over (fun e s => alike defs fuel K (off K) e s <|> match e, s with
       | .here k, s => K.here[k]?.bind fun e => off K.closed e s
       | .use k as, .call f ss => (inner defs olds fuel (off K) (shows K) K k as f ss).bind fun (K, e, s) => off K e s
+      | .through .sum (.op .range lo hi) body, .call f ss => match Ode.findDef olds f, args ss with
+        | some d, some ss => if !Ode.native f && added fuel off shows K lo hi body d ss then some 0 else none
+        | _, _ => none
+      | .through .sum a body, s => if (K.array a).isSome then off K (.through .sum (.op .range (.num 0) (.len a)) (body.at K.vars a)) s else none
       | .ite c x y, .ifx t a b => if few t then agreed ([(true, a), (false, b)].flatMap fun (v, a) => (cases v t).map fun A =>
           if shows K A true c then off K x a else if shows K A false c then off K y a else none) else none
       | _, _ => none) (sum K.array K.here fuel e)
