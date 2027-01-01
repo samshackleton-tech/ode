@@ -109,7 +109,7 @@ theorem elem_right {env : Nat → List (String × Ode.Val)} (R : ∀ i : Nat, Re
   | depth + 1, e, xs, len, all => by
     have out {i : Nat} {e : Expr} (h : e.fixed 0 = true) : To defs { E with vars := [.int (i : Int)] } E e e := (Alike.none E _).back.to h
     have whole {e : Expr} (he : ∃ k, e = .param k ∨ e = .old k)
-        (h : ∀ i (h : i < xs.length), ∃ s, (K.array e == some (some n) && parameter.width K e == some w && number defs olds fuel K (.index e (.var 0)) s) = true ∧ Is olds (env i) s xs[i]) :
+        (h : ∀ i (h : i < xs.length), ∃ s, (K.array e == some (some n) && (K.element e).any (·.same (.unsigned w)) && number defs olds fuel K (.index e (.var 0)) s) = true ∧ Is olds (env i) s xs[i]) :
         ∃ ds : List Int, Has defs E e (.list (ds.map .int)) ∧ xs = ds.map .int := by
       have fe : e.fixed 0 = true := by obtain ⟨k, rfl | rfl⟩ := he <;> rfl
       obtain ⟨_, h0, _⟩ := h 0 (by omega)
@@ -117,14 +117,14 @@ theorem elem_right {env : Nat → List (String × Ode.Val)} (R : ∀ i : Nat, Re
       obtain ⟨vs, hl, hlen⟩ := (R 0).array h0.1.1
       have hl := out fe _ hl
       have hlen := hlen n rfl
-      refine ⟨vs.map fun (n : Nat) => (n : Int), by simpa [Function.comp_def] using hl, List.ext_getElem (by simp [len, hlen]) fun i h1 h2 => ?_⟩
+      refine ⟨vs, hl, List.ext_getElem (by simp [len, hlen]) fun i h1 h2 => ?_⟩
       obtain ⟨s, hs, is⟩ := h i h1
       simp only [Bool.and_eq_true] at hs
       obtain ⟨d, e1, hd⟩ := number_right (R i) fuel hs.2 is
       obtain ⟨l, j, hl', hj, el⟩ := hd.index_inv
       cases hj.unique (Has.var (v := .int (i : Int)) rfl)
       cases hl.unique (out fe _ hl')
-      have el : (vs.map fun (n : Nat) => Val.int n)[i]? = some (.int d) := by simpa [element] using el
+      have el : (vs.map Val.int)[i]? = some (.int d) := by simpa [element] using el
       rw [e1]
       simp only [List.getElem?_map, Option.map_eq_some_iff, Val.int.injEq] at el
       obtain ⟨x, hx, rfl⟩ := el
@@ -204,7 +204,6 @@ theorem listed_right (R : Related K defs E env) {fuel : Nat} : ∀ {e : Expr} {s
     simp [len l' hl']
   | _ => intro s vs h; simp [items.listed] at h
 
-theorem any_some {α : Type} {o : Option α} {p : α → Bool} (h : o.any p = true) : ∃ x, o = some x ∧ p x = true := by cases o <;> simp_all
 
 /-- A list that is made one by one, or written out. -/
 theorem items_right (R : Related K defs E env) {fuel n w : Nat} (pos : 0 < n) {e : Expr} {s : SExpr} {xs : List Ode.Val}
@@ -288,11 +287,17 @@ theorem bytes_right {defs : List Definition} {olds : List Def} {fuel : Nat} : �
       exact ⟨ds, out _ hds, rest⟩
     · -- an array of the caller
       simp only [Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨_, there, bs, vs, rfl, _, has, len, dig⟩ := R.names h.1
+      obtain ⟨_, there, bs, xs, rfl, _, has, len, dig⟩ := R.names h.1.1
       cases i.name.symm.trans there
-      obtain ⟨vs', has', hlen⟩ := R.array h.2
-      have same : vs' = vs := (List.map_inj_right (fun a b h => Int.ofNat_inj.mp (Val.int.inj h))).mp (Val.list.inj (has'.unique has))
-      exact ⟨vs, has, by rw [← same]; exact hlen n rfl, by simpa using len, dig⟩
+      obtain ⟨_, hel, same⟩ := any_some h.2
+      cases Kind.same_eq same
+      obtain ⟨vs, e, small, hlen⟩ := Kind.numbers (R.width h.1.2 hel has)
+      have e : xs = vs.map fun (n : Nat) => (n : Int) := (List.map_inj_right fun a b h => Val.int.inj h).mp (by simpa [Function.comp_def] using Val.list.inj e)
+      subst e
+      refine ⟨vs, by simpa [Function.comp_def] using has, hlen n rfl, by simpa using len, fun i hi => ?_⟩
+      have := dig i (by simpa using hi)
+      rw [List.getElem_map, Int.emod_eq_of_lt (Int.natCast_nonneg _) (Int.ofNat_lt.mpr (small _ (List.getElem_mem hi)))] at this
+      exact this
     · split at h
       · -- bytes that are made one by one, or written out
         rename_i one; cases eq_of_beq one

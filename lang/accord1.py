@@ -394,6 +394,7 @@ def find_contract(cid, dirs):
 
 WIDTH = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 UP = {"i8": 2**7, "i16": 2**15, "i32": 2**31, "i64": 2**63}              # no number is below 0 there: one with a sign is so many more
+RAISED = {k: "%s(%%s +%%%% %d)" % ("" if k == "i64" else "u" + k[1:], up) for k, up in UP.items()}     # the text of such a number, by that of its bytes
 SMALL = {"bool": ("result", 2), "u8": ("result", 2**8), "u16": ("result", 2**16), "i8": ("result +% 128", 2**8), "i16": ("result +% 32768", 2**16)}     # a result of fewer than 32 bits is there as a number of 32, which has to fit
 NEG = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
@@ -518,7 +519,7 @@ class Terms:
         """The type of a name there, by what S says of it."""
         k = x[1]
         if k == "int" or k in UP or any(x[2:]): return "nat"
-        if isinstance(k, tuple) and k[2] not in UP: return "[%s]%s" % ("" if k[1] is None else k[1], s.type(("", k[2])))
+        if isinstance(k, tuple): return "[%s]%s" % ("" if k[1] is None else k[1], "u" + k[2][1:] if k[2] in UP else s.type(("", k[2])))
         if k in WIDTH or k == "bool": return k
         raise Bad("a value of the kind %s is not compiled yet" % (k,))
 
@@ -586,6 +587,7 @@ class Terms:
             k = e[0]; kind = s.result(e[1]) if k == "call" and e[1] in s.defs else None
             if k in ("var", "old"): return (S.get(e[1], ("", "int")) + (UP.get(s.kind(e, S), 0),))[2]
             if k == "if": return max(s.below(e[2], S), s.below(e[3], S))
+            if k == "at": return UP.get(s.kind(e, S), 0)
             if k == "div" and (m := constant(e[2])): return -(-s.below(e[1], S) // m)
             return s.applied(e, S)[1] if kind == "int" or kind in UP else 0
         lows = [(j, part(x), x) for j, x in parts]
@@ -596,6 +598,7 @@ class Terms:
         """(a text for e, and how much more that is), for one part of a sum. `up`: how much more it should be, where that can be chosen."""
         k, low = e[0], s.below(e, S)
         if k in ("var", "old") and low: return S[e[1]][0], low
+        if k == "at" and low: return RAISED[s.kind(e, S)] % ("u64(%s[%s])" % (s.value(e[1], S), s.value(e[2], S))), low
         if k == "if" and low: up = max(up, two_to(low)); return "(%s)" % s.value(e, S, up), up
         if k == "call" and e[1] in s.defs: return s.applied(e, S)
         if k in ("div", "mod") and (n := s.below(e[1], S)) and (m := constant(e[2])):
@@ -826,13 +829,14 @@ def clauses(c, given, T, name):
     changed, everything = {p[0] for p in c["change"]}, "everything" in c["reveal"]
     shown = {e[1] for e in c["reveal"] if e[0] == "var"} if not everything else {n for n, _ in c["takes"]}
     S, mine, params, asks, reveal = {}, {}, [], [], []
-    wrap = {"u8": "u8(%s)", "u16": "u16(%s)", "u32": "u32(%s)", "u64": "%s", "bool": "u8(%s)", **{k: "%s(%%s +%%%% %d)" % ("" if k == "i64" else "u" + k[1:], up) for k, up in UP.items()}}
+    wrap = {"u8": "u8(%s)", "u16": "u16(%s)", "u32": "u32(%s)", "u64": "%s", "bool": "u8(%s)", **RAISED}
     for (n, t), g in zip(c["takes"], given):
         k = T.resolve(t)
-        if isinstance(k, tuple) and k[2] not in UP:
-            params.append("%s%s: [%s]%s%s" % ("mut " if n in changed else "", g, "" if k[1] is None else k[1], "vartime " if n in shown else "", k[2]))
+        if isinstance(k, tuple) and k[2] in WIDTH or isinstance(k, tuple) and k[2] in UP and n not in changed:
+            of = "u" + k[2][1:]                                 # (the bytes of a number with a sign, as one without)
+            params.append("%s%s: [%s]%s%s" % ("mut " if n in changed else "", g, "" if k[1] is None else k[1], "vartime " if n in shown else "", of))
             S[n] = mine[g] = (g, k)
-            if k[1] is None: asks.append("%s.len < %d" % (g, 2**63 // (WIDTH[k[2]] // 8)))
+            if k[1] is None: asks.append("%s.len < %d" % (g, 2**63 // (WIDTH[of] // 8)))
         elif k in wrap:
             full = everything or k == "u64" and n in shown
             params.append("%s: %su64" % (g, "vartime " if full else "")); S[n] = mine[g] = (wrap[k] % g, k)

@@ -27,7 +27,7 @@ import ode_canon
 OTHER = "refused: the proof is about another contract than the one that was chosen"
 NUMBERS, WORDS = ("u8", "u16", "u32", "u64"), ("+", "*", "+", "-")
 SIGNED = ("i8", "i16", "i32", "i64")
-LONG = tuple("[]" + k for k in NUMBERS)                 # arrays of any length
+LONG = tuple("[]" + k for k in NUMBERS + SIGNED)        # arrays of any length
 COMPARED = ("<", "<=", "=", "!=", ">", ">=")
 ROTL = "definition rotl(x: u32, n: int) = (x * 2**n) mod 2**32 + x div 2**(32 - n)\n    requires 0 <= n < 32\n\n"
 
@@ -38,10 +38,10 @@ class Random:
     def __init__(self, seed):
         self.r = random.Random(seed)
         self.size, self.definitions, self.used = self.one(1, 2, 4, 5, 8), {}, set()
-        arrays = [self.one("[]u8", *LONG) for _ in range(self.one(1, 1, 2))] + ["[%d]%s" % (self.size, k) for k in NUMBERS]
         signs = self.one((), (), SIGNED, ("i64", "i32"))                # (half of them have numbers with a sign)
+        arrays = [self.one("[]u8", *("[]" + k for k in NUMBERS + signs * 2)) for _ in range(self.one(1, 1, 2))] + ["[%d]%s" % (self.size, k) for k in NUMBERS + signs]
         self.params = {n: self.one(*arrays, *NUMBERS, "u64", "bool", *signs * 2) for n in self.r.sample("abcd", self.r.randint(1, 4))}
-        self.changed = [n for n, k in self.params.items() if k[0] == "[" and self.chance(0.4)]
+        self.changed = [n for n, k in self.params.items() if k[0] == "[" and k.split("]")[1] in NUMBERS and self.chance(0.4)]       # (with a sign: read, so far)
         self.result = self.one(None, "u64", "u64", "bool", "bool", "u8", "u16", "u32", *signs * 2)
         self.where = {}
         for k in range(self.one(0, 0, 1, 2)):

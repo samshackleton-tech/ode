@@ -141,7 +141,12 @@ def Known.and (K : Known) (more : List Expr) : Known := { K with given := more.f
 def Known.closed (K : Known) : Known :=
   { K with names := K.names.map fun (x, m) => (x, if m.fixed 0 then m else .other), given := K.given.filter (·.fixed 0), vars := 0 }
 
-/-- If this is an array of numbers without a sign: how long it is, where its kind says that. -/
+/-- The kind of each element of an array that is a parameter. -/
+def Known.element (K : Known) : Expr → Option Kind
+  | .param k | .old k => match K.takes[k]? with | some (.list _ el) => some el | _ => none
+  | _ => none
+
+/-- If this is an array of numbers: how long it is, where its kind says that. -/
 def Known.array (K : Known) (e : Expr) : Option (Option Nat) :=
   match e with
   | .param k => elements K.takes[k]?
@@ -149,7 +154,7 @@ def Known.array (K : Known) (e : Expr) : Option (Option Nat) :=
   | _ => none
 where
   elements : Option Kind → Option (Option Nat)
-    | some (.list n (.unsigned _)) => some n
+    | some (.list n (.unsigned _)) | some (.list n (.signed _)) => some n
     | _ => none
 
 /-! ## Expressions that have a value, whatever is passed -/
@@ -442,20 +447,32 @@ def turned (word : Expr → Bool) (same : Expr → SExpr → Bool) (e : Expr) (s
   | some (x, r), .bin o (.bin o' a (.num m)) (.num k) => o == ">>>32" && o' == "%" && m == (word32 : Int) && word x && same x a && 0 < k && k < 32 && r == 2 ^ k.toNat
   | _, _ => false
 
-/-- An element of an array, which the restated contract has as its bytes. -/
-def place (K : Known) (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Bool :=
+/-- Is `s` what the bytes of an element are as a number without a sign? How many bytes are these? -/
+def placed (K : Known) (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Option Nat :=
   match e, s with
-  | .index a j, .index (.name x) i => K.names.lookup x == some (.array a 1) && same j i
+  | .index a j, .index (.name x) i => if K.names.lookup x == some (.array a 1) && same j i then some 1 else none
   | .index a j, .call v (.cons (.name x) (.cons i .nil)) =>
     match K.names.lookup x with
-    | some (.array a' w) => a == a' && (w == 2 && v == ".u16" || w == 4 && v == ".u32" || w == 8 && v == ".u64") && at_ same w j i
-    | _ => false
-  | _, _ => false
+    | some (.array a' w) => if a == a' && (w == 2 && v == ".u16" || w == 4 && v == ".u32" || w == 8 && v == ".u64") && at_ same w j i then some w else none
+    | _ => none
+  | _, _ => none
 where
   /-- Is `i` the place of the first byte of element `j`, `w` bytes each? -/
   at_ (same : Expr → SExpr → Bool) (w : Nat) (j : Expr) (i : SExpr) : Bool :=
     (match i with | .num n => j.const.any fun (m : Nat) => n == ((w * m : Nat) : Int) | _ => false) ||
     (match i with | .bin o (.num n) i => o == "*" && n == (w : Int) && same j i | _ => false)
+
+/-- An element of an array. One with a sign is there as so many more, as `low` has it. -/
+def place (K : Known) (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Option Int :=
+  match e with
+  | .index a _ => match K.element a with
+    | some (.unsigned w) => if placed K same e s == some w then some 0 else none
+    | some (.signed w) => match s with
+      | .bin o (.bin o' t (.num h)) (.num m) => if o == "%" && o' == "+64" && w ≤ 8 && m == ((256 ^ w : Nat) : Int) && m == 2 * h && placed K same e t == some w then some h else none
+      | .bin o t (.num h) => if o == "+64" && w == 8 && ((256 ^ w : Nat) : Int) == 2 * h && placed K same e t == some w then some h else none
+      | _ => none
+    | _ => none
+  | _ => none
 
 /-- Is this, where it has a value, a number of `w` bytes? -/
 def fits (defs : List Definition) (w : Nat) : Nat → Known → Expr → Bool
@@ -501,8 +518,8 @@ where
 def alike (defs : List Definition) (fuel : Nat) (K : Known) (off : Expr → SExpr → Option Int) (e : Expr) (s : SExpr) : Option Int :=
   let same (e : Expr) (s : SExpr) : Bool := off e s == some 0
   let word := fits defs 4 fuel K
-  low K e s <|> operation off e s <|>
-  if turned word same e s || place K same e s || unfolded defs word same e s then some 0 else none
+  low K e s <|> operation off e s <|> place K same e s <|>
+  if turned word same e s || unfolded defs word same e s then some 0 else none
 
 /-! ## What one fact says -/
 
@@ -541,18 +558,16 @@ def parameter (defs : List Definition) (fuel : Nat) (off : Expr → SExpr → Op
   | .int, s => (off a s).map (.value (.param j))
   | .unsigned w, s => if fits defs w fuel K a then (off a s).map (.value (.param j)) else none
   | .signed w, s => if within w a then (off a s).map (.value (.param j)) else none
-  | .list n (.unsigned u), .name x => match K.names.lookup x, K.array a with
-    | some (.array a' w), some m => if a == a' && (n == none || n == m) && width a == some u then some (.array (.param j) w) else none
+  | .list n el, .name x => match K.names.lookup x, K.array a with
+    | some (.array a' w), some m => if a == a' && (n == none || n == m) && (K.element a).any (·.same el) then some (.array (.param j) w) else none
     | _, _ => none
   | _, _ => none
 where
-  width : Expr → Option Nat
-    | .param k | .old k => match K.takes[k]? with | some (.list _ (.unsigned u)) => some u | _ => none
-    | _ => none
   /-- Is this a number of so many bytes, with a sign? -/
   within (w : Nat) (e : Expr) : Bool := e.whole.any (fun n => (Kind.signed w).has (.int n)) || match e with
     | .param k | .old k => isSigned w K.takes[k]?
     | .result => isSigned w K.returns
+    | .index a _ => isSigned w (K.element a)
     | _ => false
   isSigned (w : Nat) (k : Option Kind) : Bool := match k with | some (.signed u) => u == w | _ => false
 
@@ -751,7 +766,7 @@ def elem (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (n 
     | .ite c a b, .ifx t x y => c.fixed 0 && few t && [(true, x), (false, y)].all fun (v, x) => (cases v t).all fun A =>
         shows defs olds fuel K A true c && elem defs olds fuel K n w depth a x || shows defs olds fuel K A false c && elem defs olds fuel K n w depth b x
     | .through .list (.op .range lo hi) body, s => lo == .num 0 && hi.const == some n && number defs olds fuel K body s
-    | .param _, s | .old _, s => K.array e == some (some n) && parameter.width K e == some w && number defs olds fuel K (.index e (.var 0)) s
+    | .param _, s | .old _, s => K.array e == some (some n) && (K.element e).any (·.same (.unsigned w)) && number defs olds fuel K (.index e (.var 0)) s
     | _, _ => false
 
 /-- Is `s` the list `e` of `n` numbers, made one by one, or written out? -/
@@ -778,7 +793,7 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
       | some k => bytes defs olds fuel depth { K with names := (x, .value (.here k) 0) :: K.names } n w e rest
       | none => false
     | .use k as, .call f ss => (inner defs olds fuel (offset defs olds fuel K) (shows defs olds fuel K) K k as f ss).any fun (K, e, s) => bytes defs olds fuel depth K n w e s
-    | e, .name x => K.names.lookup x == some (.array e w) && K.array e == some (some n)
+    | e, .name x => K.names.lookup x == some (.array e w) && K.array e == some (some n) && (K.element e).any (·.same (.unsigned w))
     | e, s =>
       if w == 1 then items defs olds fuel K n w e s else match s with
         | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && items defs olds fuel K n w e l
@@ -789,15 +804,21 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
 /-- What the restated contract says that the function does with the array `k`. -/
 def use (p : Procedure) (k : Nat) : Ode.Mode := if p.mayChange.contains k then .inout else .read
 
+/-- Is the array `k` one of numbers? (One whose numbers have a sign is only read, so far.) -/
+def counted (p : Procedure) (k : Nat) : Kind → Bool
+  | .unsigned w => 0 < w
+  | .signed w => 0 < w && use p k == .read
+  | _ => false
+
 /-- The arguments of the restated contract that each parameter is given in, and what each of their names stands for. -/
 def sameArgs (p : Procedure) : Nat → List Kind → List (String × Ode.Kind) → Option (List (String × Means))
   | _, [], [] => some []
-  | k, .list none (.unsigned w) :: ks, (x, .array m (.given l each)) :: (l', .number) :: as =>
-    if 0 < w && each == w && l == l' && m == use p k
-    then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) w) :: (l, .value (.len (.old k)) 0) :: ·) else none
-  | k, .list (some n) (.unsigned w) :: ks, (x, .array m (.const size)) :: as =>
-    if 0 < w && 0 < n && size == n * w && m == use p k
-    then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) w) :: ·) else none
+  | k, .list none el :: ks, (x, .array m (.given l each)) :: (l', .number) :: as =>
+    if counted p k el && each == el.bytes && l == l' && m == use p k
+    then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) each) :: (l, .value (.len (.old k)) 0) :: ·) else none
+  | k, .list (some n) el :: ks, (x, .array m (.const size)) :: as =>
+    if counted p k el && 0 < n && size == n * el.bytes && m == use p k
+    then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) el.bytes) :: ·) else none
   | k, .unsigned w :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map ((x, if w == 8 then .value (.old k) 0 else .low (.old k) w) :: ·)
   | k, .signed w :: ks, (x, .number) :: as => if 0 < w then (sameArgs p (k + 1) ks as).map ((x, .signed (.old k) w) :: ·) else none
   | k, .bool :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map ((x, .flag (.old k)) :: ·)

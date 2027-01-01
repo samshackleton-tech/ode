@@ -151,6 +151,22 @@ class Implements(unittest.TestCase):
                         self.assertEqual(check(text, target, store)[0], 0)
                         self.assertEqual(check(text.replace("a[i] := a[i + k]", "a[i] := a[i]"), target, store)[0], 1)
 
+    def test_elements_with_a_sign(self):
+        """In the proof such an element is so many more than it is. Code that takes its bytes for a number without a sign is refused."""
+        spec = "accord 1\n\nprocedure spec\n    takes a: []i%d, k: u64\n    returns n: i64\n    may reveal a, k\n    requires k < len(a)\n" \
+               "    ensures if n = 0 then every x in a has x <= a[k]\n    ensures if n = 1 then some x in a has x > a[k]\n    ensures 0 <= n <= 1\n"
+        code = 'extern "C" fn largest(a, k) = "%s" {\n    let m = %s\n    for i in 0..a.len\n        invariant every j in 0..<i has a[j] <= a[k]\n    {\n        if %s > m { return 1 }\n    }\n    return 0\n}\n'
+        for bits in (8, 16, 32, 64):
+            x = lambda i: "(u64(a[%s]) +%% %d)%s" % (i, 1 << bits - 1, "" if bits == 64 else " & %d" % ((1 << bits) - 1))
+            with tempfile.TemporaryDirectory() as store:
+                with open(os.path.join(store, "largest.acc"), "w", encoding="utf-8") as f: f.write(spec % bits)
+                cid = accord1.ident(spec % bits)
+                for target in ("x86_64", "arm64"):
+                    with self.subTest(bits=bits, target=target):
+                        code_, said = check(code % (cid, x("k"), x("i")), target, store)
+                        self.assertEqual(code_, 0, said)
+                        self.assertEqual(check(code % (cid, "a[k]", "a[i]"), target, store)[0], 1)
+
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""
         def run(tool, *args):

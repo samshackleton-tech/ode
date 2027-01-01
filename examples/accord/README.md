@@ -139,11 +139,11 @@ Where there is no proof yet, the tool shows a call on which the contract is brok
 The report describes the whole language. So far the tools read contracts of procedures that take
 
 - numbers, with or without a sign, and truth values,
-- arrays of numbers without a sign, whose length is part of the contract, as in `[8]u32`, or any number, as in `[]u32`,
+- arrays of numbers, whose length is part of the contract, as in `[8]u32`, or any number, as in `[]u32`; those whose numbers have a sign are only read,
 
 and that return a number, a truth value, or nothing. What is required and what is promised can be said with `if`, `and`, `or` and `not`, and what is promised also with `every`, `some`, `sum`, `where`, and definitions. For an array that may change, the contract has to say what all of it is afterwards.
 
-Arrays of numbers with a sign, records, definitions that use themselves, objects and programs are still to come. A contract with something in it that the tools do not read yet is refused.
+Arrays of numbers with a sign that change, records, definitions that use themselves, objects and programs are still to come. A contract with something in it that the tools do not read yet is refused.
 
 ## What `shown` relies on
 

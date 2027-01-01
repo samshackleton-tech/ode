@@ -455,14 +455,11 @@ impl<'a> Known<'a> {
         self.flag(s) == Some(e) || few(s) && ends(s).iter().all(as_it_is)
     }
 
-    /// If this is an array of numbers without a sign: how many, where its kind says that, and of how many bytes each.
-    fn array(&self, e: &Expr) -> Option<(Option<usize>, usize)> {
+    /// If this is an array of numbers: how many, where its kind says that, and of what kind each.
+    fn array(&self, e: &Expr) -> Option<(Option<usize>, &'a Kind)> {
         let (Param(k) | Old(k)) = e.0 else { return None };
-        match self.takes.get(k) {
-            Some(Kind::List(n, of)) if self.old || e.0 == Param(k) => match **of {
-                Kind::Unsigned(w) => Some((*n, w)),
-                _ => None,
-            },
+        match self.takes.get(k)? {
+            Kind::List(n, of) if (self.old || e.0 == Param(k)) && matches!(**of, Kind::Unsigned(_) | Kind::Signed(_)) => Some((*n, of)),
             _ => None,
         }
     }
@@ -672,8 +669,8 @@ impl<'a> Known<'a> {
             }
             _ => None,
         };
-        let same = || (self.is_element(depth, e, s) || self.unfolded(depth, e, s)).then(|| Int::from(0));
-        self.by_form(depth, e, s).or_else(same).or_else(inside)
+        let unfolded = || self.unfolded(depth, e, s).then(|| Int::from(0));
+        self.by_form(depth, e, s).or_else(|| self.element_there(depth, e, s)).or_else(unfolded).or_else(inside)
     }
 
     /// The same of a choice there: it is so on each side of it. What is given may rule out some of the cases in which a side is taken, or all.
@@ -748,12 +745,31 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// Is this an element of an array, which the restated contract has as its bytes?
-    fn is_element(&self, depth: usize, e: &Expr, s: &SExpr) -> bool {
+    /// An element of an array, which the restated contract has as its bytes. One without a sign is that number, and one with a sign is there as
+    /// one that is passed: `x +% 2**63`, or where it has fewer bytes, `(x +% 2**31) % 2**32`.
+    fn element_there(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
+        let (Index, [a, _]) = e.view() else { return None };
+        match *self.array(a)?.1 {
+            Kind::Unsigned(w) => self.is_element(depth, w, e, s).then(|| Int::from(0)),
+            Kind::Signed(w) => {
+                let half = power(8 * w) / 2;
+                let more = |s: &SExpr| matches!(parts(s), ("bin", [o, x, h]) if is(o, "+64") && num(h).as_ref() == Some(&half) && self.is_element(depth, w, e, x));
+                let there = match parts(s) {
+                    ("bin", [o, x, m]) if is(o, "%") => w <= 8 && num(m) == Some(power(8 * w)) && more(x),
+                    _ => w == 8 && more(s),
+                };
+                there.then_some(half)
+            }
+            _ => None,
+        }
+    }
+
+    /// Are the `w` bytes of this element of an array the number `s`, without a sign?
+    fn is_element(&self, depth: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
         let same = |e: &Expr, s: &SExpr| self.number(depth, e, s);
         match (parts(s), e.view()) {
-            (("index", [x, i]), (Index, [a, j])) => self.means(x) == Some(&Array(a.clone(), 1)) && same(j, i),
-            (("call", [f, x, i]), (Index, [a, j])) => [(2, ".u16"), (4, ".u32"), (8, ".u64")].iter().any(|&(w, view)| {
+            (("index", [x, i]), (Index, [a, j])) => w == 1 && self.means(x) == Some(&Array(a.clone(), 1)) && same(j, i),
+            (("call", [f, x, i]), (Index, [a, j])) => [(2, ".u16"), (4, ".u32"), (8, ".u64")].iter().filter(|(u, _)| *u == w).any(|&(w, view)| {
                 let first_byte = || match parts(i) {
                     ("num", _) => j.constant().is_some_and(|j| num(i) == Some(j * w)),
                     ("bin", [o, n, i]) => is(o, "*") && is_num(n, w) && same(j, i),
@@ -784,9 +800,10 @@ impl<'a> Known<'a> {
     /// Is this a number of `w` bytes, with a sign?
     fn within(&self, w: usize, e: &Expr) -> bool {
         let half = power(8 * w) / 2;
-        let kind = match e.0 {
-            Param(k) | Old(k) => self.takes.get(k),
-            Returned => self.returns,
+        let kind = match e.view() {
+            (Param(k) | Old(k), _) => self.takes.get(*k),
+            (Returned, _) => self.returns,
+            (Index, [a, _]) => self.array(a).map(|(_, kind)| kind),
             _ => None,
         };
         kind == Some(&Kind::Signed(w)) || e.whole().is_some_and(|n| -&half <= n && n < half)
@@ -825,7 +842,7 @@ impl<'a> Known<'a> {
                 Kind::Unsigned(w) if self.fits(depth, *w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::Signed(w) if self.within(*w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::List(n, of) => match (self.means(s)?, self.array(a)?) {
-                    (Array(b, w), (m, u)) if a == b && (n.is_none() || *n == m) && **of == Kind::Unsigned(u) => Array(there, *w),
+                    (Array(b, w), (m, kind)) if a == b && (n.is_none() || *n == m) && **of == *kind => Array(there, *w),
                     _ => return None,
                 },
                 _ => return None,
@@ -1046,7 +1063,7 @@ impl<'a> Known<'a> {
             ((Through("list"), [Expr(Op("..<"), range), body]), _) => {
                 range[0] == number(0) && range[1].constant() == Some(Int::from(n)) && self.number(DEPTH, body, s)
             }
-            ((Param(_) | Old(_), _), _) => self.array(e) == Some((Some(n), w)) && self.number(DEPTH, &element(e, 0), s),
+            ((Param(_) | Old(_), _), _) => self.array(e) == Some((Some(n), &Kind::Unsigned(w))) && self.number(DEPTH, &element(e, 0), s),
             _ => false,
         }
     }
@@ -1074,7 +1091,7 @@ impl<'a> Known<'a> {
                 None => false,
             },
             ((Use(k), args), ("call", _)) => self.inside(DEPTH, *k, args, s).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
-            (_, ("name", _)) => self.means(s) == Some(&Array(e.clone(), w)) && self.array(e) == Some((Some(n), w)),
+            (_, ("name", _)) => self.means(s) == Some(&Array(e.clone(), w)) && self.array(e) == Some((Some(n), &Kind::Unsigned(w))),
             _ if w == 1 => self.items(n, w, e, s),
             (_, ("call", [f, m, l])) => is(f, "le_bytes") && is_num(m, w) && self.items(n, w, e, l),
             _ => false,
@@ -1096,14 +1113,20 @@ impl Chosen {
         for (k, kind) in self.contract.takes.iter().enumerate() {
             let (a, old) = (args.next()?, leaf(Old(k)));
             let does = if self.contract.may_change.contains(&k) { Mode::Inout } else { Mode::Read };
+            // How many bytes each of these has, if they are numbers. (An array whose numbers have a sign is only read, so far.)
+            let bytes = |of: &Kind| match *of {
+                Kind::Unsigned(w) => Some(w),
+                Kind::Signed(w) if does == Mode::Read => Some(w),
+                _ => None,
+            };
             let means = match (kind, &a.kind) {
-                (Kind::List(None, of), ArgKind::Array(mode, Extent::Given(length, each))) if **of == Kind::Unsigned(*each) && *mode == does => {
+                (Kind::List(None, of), ArgKind::Array(mode, Extent::Given(length, each))) if bytes(of) == Some(*each) && *each > 0 && *mode == does => {
                     args.next().filter(|l| l.name == *length && l.kind == ArgKind::Number)?;
                     names.insert(length.clone(), Means::number(len(&old)));
                     Array(old, *each)
                 }
-                (Kind::List(Some(n), of), ArgKind::Array(mode, Extent::Const(size))) if *mode == does => match **of {
-                    Kind::Unsigned(w) if *n > 0 && n.checked_mul(w) == Some(*size) => Array(old, w),
+                (Kind::List(Some(n), of), ArgKind::Array(mode, Extent::Const(size))) if *mode == does => match bytes(of) {
+                    Some(w) if *n > 0 && w > 0 && n.checked_mul(w) == Some(*size) => Array(old, w),
                     _ => return None,
                 },
                 (Kind::Unsigned(8), ArgKind::Number) => Means::number(old),
@@ -1214,7 +1237,7 @@ impl Chosen {
     /// Is `x` an array that may change, and are its bytes there those of `y`?
     fn written(&self, known: &Known, f: &FnDecl, x: &Expr, y: &Expr) -> bool {
         let Param(k) = x.0 else { return false };
-        let Some((Some(n), w)) = known.array(&leaf(Old(k))) else { return false };
+        let Some((Some(n), &Kind::Unsigned(w))) = known.array(&leaf(Old(k))) else { return false };
         f.ensures.iter().any(|(run, lo, hi, value)| {
             known.names.get(run) == Some(&Array(leaf(Old(k)), w)) && is_num(lo, 0) && is_num(hi, n * w) && known.bytes(DEPTH, n, w, y, value)
         })
@@ -1223,7 +1246,7 @@ impl Chosen {
     /// Is `x` an element of an array that may change, and is `y` what it is there?
     fn stands(&self, known: &Known, f: &FnDecl, x: &Expr, y: &Expr) -> bool {
         let (Index, [Expr(Param(k), _), t]) = x.view() else { return false };
-        let Some((_, w)) = known.array(&leaf(Old(*k))) else { return false };
+        let Some((_, &Kind::Unsigned(w))) = known.array(&leaf(Old(*k))) else { return false };
         f.ensures.iter().any(|(run, from, _, value)| {
             let said = things(w, from, value).filter(|_| known.names.get(run) == Some(&Array(leaf(Old(*k)), w)));
             said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).number(DEPTH, y, b))

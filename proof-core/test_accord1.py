@@ -153,6 +153,17 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("the place beside it", "a0[result +% 9223372036854775808 - 9223372036854775808]", "a0[result +% 9223372036854775808 - 9223372036854775807]"),
         ("that it is not there where r is 0", "== 9223372036854775807 &&", "== 9223372036854775808 &&"),
         ("nothing of the places before 1", "result +% 9223372036854775808 <= 9223372036854775808 ||", "result +% 9223372036854775808 <= 9223372036854775809 ||")]),
+    # an array of them is there as its bytes
+    ("takes a: [4]i16, k: u64 | returns x: i32 | requires k < 4 | may reveal k | ensures x = a[k]", [
+        ("the number that the bytes are without a sign", "u16(u64(a0[a1]) +% 32768) + 2147450880", "a0[a1] + 2147483648"),
+        ("one more", "2147450880", "2147450881"),
+        ("the sign of another width", "u16(u64(a0[a1]) +% 32768) + 2147450880", "u8(u64(a0[a1]) +% 128) + 2147483520")]),
+    ("takes a: []i32 | returns yes: bool | may reveal a | ensures yes = (every x in a has x < 0)", [
+        ("that 0 is below 0 too", "+% 2147483648) < 2147483648 {", "+% 2147483648) <= 2147483648 {"),
+        ("nothing of the sign", "u32(u64(a0[a1]) +% 2147483648) < 2147483648 {", "a0[a1] < 2147483648 {"),
+        ("one that is moved by another number", "+% 2147483648) < 2147483648 {", "+% 2147483647) < 2147483648 {")]),
+    ("takes a: [2]i64, b: [2]i64 | returns same: bool | ensures same = (a = b)", [
+        ("the one without a sign and the other with", "u64(a1[a2]) +% 9223372036854775808 {", "u64(a1[a2]) {")]),
     ("takes a: u32, b: i16 | returns r: i64 | ensures r = a - 2 * b + 7", [
         ("one more", "9223372036854841351", "9223372036854841352"),
         ("b once", "u16(a1 +% 32768) * 2", "u16(a1 +% 32768) * 1")]),
