@@ -775,23 +775,45 @@ def _in_words(mode):
     return "read-only" if mode == "ref" else f"`{mode}`"
 
 
-def _check_call_aliasing(call, src):
-    """Enforce capability exclusivity: no variable may appear twice if either use is `out` or `mut`."""
+def _fn_shared_pairs(fn):
+    """Pairs `(a, b)` of parameter names that `fn`'s `requires` lets share bytes (`same_or_disjoint` or `may_overlap`)."""
+    pairs = set()
+    if fn is None:
+        return pairs
+    for cl in fn.contracts:
+        if cl.kind != "requires":
+            continue
+        for e in split_conj_clauses(cl.items):
+            if (isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in SHARED
+                    and len(e.args) == 2 and all(isinstance(x, IdentExpr) for x in e.args)):
+                a, b = e.args[0].name, e.args[1].name
+                pairs.add((a, b)); pairs.add((b, a))
+    return pairs
+
+
+def _check_call_aliasing(call, src, cal=None):
+    shared = _fn_shared_pairs(cal)
     seen = {}
-    for a in call.args:
+    for idx, a in enumerate(call.args):
         if isinstance(a, RefExpr):
+            is_sl = isinstance(a.expr, SliceExpr)
             root = a.expr
             while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
                 root = root.base
             if isinstance(root, IdentExpr):
                 nm = root.name
+                fp = cal.params[idx].name if cal is not None and idx < len(cal.params) else None
                 prev = seen.get(nm)
-                if prev is not None and (prev in ("out", "mut") or a.mode in ("out", "mut")):
-                    raise Ode2TypeErr(
-                        f"{src}: line {call.line}: capability aliasing violation on `{nm}` "
-                        f"(given to the same call as {_in_words(prev)} and as {_in_words(a.mode)})"
-                    )
-                seen[nm] = a.mode
+                if prev is not None:
+                    prev_mode, prev_fp, prev_sl = prev
+                    ok_shared = fp is not None and prev_fp is not None and (prev_fp, fp) in shared
+                    ok_sub = is_sl and prev_sl and ((prev_mode == "ref") != (a.mode == "ref"))
+                    if (prev_mode in ("out", "mut") or a.mode in ("out", "mut")) and not ok_shared and not ok_sub:
+                        raise Ode2TypeErr(
+                            f"{src}: line {call.line}: capability aliasing violation on `{nm}` "
+                            f"(given to the same call as {_in_words(prev_mode)} and as {_in_words(a.mode)})"
+                        )
+                seen[nm] = (a.mode, fp, is_sl)
 
 
 def _infer_expr_type(expr, env_types, tm):
@@ -1196,7 +1218,8 @@ def _check_starts(fn, src):
             raise Ode2TypeErr(f"{src}: line {e.line}: `{e.base.name}.start` is where the array begins: code can compare it with where another one begins, and no more")
 
 
-def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
+def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src, old_caps=None):
+    old_ok = mut_caps if old_caps is None else old_caps
     # Keep declaration identity through lowering. Later declarations can
     # reuse a spelling in a disjoint block with a different layout.
     local_types = {}
@@ -1239,7 +1262,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                         if rt is not None:
                             if rt in outs:
                                 raise Ode2TypeErr(f"{src}: line {a.line}: cannot pass write-only `out` `{rt}` as read-only")
-                            ro_agg_roots.append((a.line, rt))
+                            ro_agg_roots.append((a.line, rt, fp.name, isinstance(a, SliceExpr)))
                         aty = _infer_expr_type(a, cur_env or {}, tm)
                         is_bare_slice = (
                             isinstance(a, IdentExpr) and aty is not None
@@ -1255,22 +1278,25 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     else:
                         new_args.append(a)
                 expr.args = new_args
-            _check_call_aliasing(expr, src)
-            # Also enforce read-only slice vs `out`/`mut` aliasing (`f(s, mut s)`).
-            write_roots = set()
+            _check_call_aliasing(expr, src, cal)
+            # Also enforce read-only slice vs `out`/`mut` aliasing (`f(s, mut s)`), unless callee allows sharing that pair
+            # or both arguments are sub-slices whose disjointness is checked by the verifier.
+            shared_pairs = _fn_shared_pairs(cal)
+            write_roots = {}
             for idx_a, a in enumerate(expr.args):
+                fp_nm = cal.params[idx_a].name if cal is not None and idx_a < len(cal.params) else None
                 if isinstance(a, RefExpr) and a.mode in ("out", "mut"):
                     rt = _place_root_ident(a.expr)
                     if rt is not None:
-                        write_roots.add(rt)
+                        write_roots.setdefault(rt, set()).add((fp_nm, isinstance(a.expr, SliceExpr)))
                 elif cal is not None and idx_a < len(cal.params):
                     fp = cal.params[idx_a]
                     if isinstance(fp.ty.base, RefType) and fp.ty.base.mode in ("out", "mut"):
                         rt = _place_root_ident(a)
                         if rt is not None:
-                            write_roots.add(rt)
-            for ln_a, rt in ro_agg_roots:
-                if rt in write_roots:
+                            write_roots.setdefault(rt, set()).add((fp_nm, isinstance(a, SliceExpr)))
+            for ln_a, rt, r_fp, r_sl in ro_agg_roots:
+                if rt in write_roots and any((w_fp, r_fp) not in shared_pairs and not (w_sl and r_sl) for w_fp, w_sl in write_roots[rt]):
                     raise Ode2TypeErr(f"{src}: line {ln_a}: capability aliasing violation on `{rt}` (passed as both read-only and `out`/`mut` in the same call)")
             # Directional `vartime` call checks when callee signature is known.
             if cal is not None and not has_rev and len(expr.args) == len(cal.params):
@@ -1305,8 +1331,16 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                             raise Ode2TypeErr(f"{src}: line {a.line}: cannot pass value kept out of the trace to `mut` `vartime` parameter `{fp.name}` of `{cal.name}`")
                         if not f_vt and a_ty_vt and (callee_has_ko_in or call_has_ko_in):
                             raise Ode2TypeErr(f"{src}: line {a.line}: cannot pass `vartime` place to `mut` parameter `{fp.name}` of `{cal.name}` that may receive values kept out of the trace")
-            for a in expr.args:
-                if isinstance(a, RefExpr):
+            for idx_a, a in enumerate(expr.args):
+                fp_mode = (cal.params[idx_a].ty.base.mode if cal is not None and idx_a < len(cal.params)
+                           and isinstance(cal.params[idx_a].ty.base, RefType) else None)
+                if isinstance(a, SliceExpr) and fp_mode == "out":
+                    if not has_rev and (not _expr_is_trace_clean(a.lo, cl, tm.structs, tm.fn_trace_ret, mw, tm.consts, cur_env)
+                                        or not _expr_is_trace_clean(a.hi, cl, tm.structs, tm.fn_trace_ret, mw, tm.consts, cur_env)):
+                        raise Ode2TypeErr(f"{src}: line {a.line}: slice bounds may depend on oblivious values kept out of the trace")
+                    _check_expr_caps(a.lo, ro, outs, cl, mw, has_rev, line, cur_env)
+                    _check_expr_caps(a.hi, ro, outs, cl, mw, has_rev, line, cur_env)
+                elif isinstance(a, RefExpr):
                     root = a.expr
                     while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
                         root = root.base
@@ -1398,7 +1432,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
 
     def check_invariants(invs, env):
         for inv in split_conj_clauses(invs):
-            _check_old_usage(inv, mut_caps, None, src)
+            _check_old_usage(inv, old_ok, None, src)
             _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
             _check_given_arrays(inv, {nm: (value_type(ty, tm.consts), None) for nm, ty in env.items()}, spec_types, src)
             # In a whole-array or slice invariant (`b == ...` or `b[lo..hi] == ...`), what `b` held at entry is `old(b)`.
@@ -1799,6 +1833,7 @@ def check_module(file_ast):
                     clean_vars.add(p.name)
 
             has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)
+            old_caps = set(mut_caps) | ({b for _, b in _fn_shared_pairs(fn)} & ro_caps)
             settle_array_parts(fn.contracts, fn.params, consts, src)
             for cl in fn.contracts:
                 if cl.kind == "requires":
@@ -1822,7 +1857,7 @@ def check_module(file_ast):
                         of_array = part is not None or isinstance(whose, IdentExpr) and (whose.name in mut_caps or whose.name in out_caps)
                         _check_promised_size(e, env_types, spec_fns, structs, consts, src)
                         _check_given_arrays(e, {nm: (value_type(ty, consts), None) for nm, ty in env_types.items()}, _types_of(spec_fns, consts), src)
-                        _check_old_usage(e, mut_caps, None, src)
+                        _check_old_usage(e, old_caps, None, src)
                         if of_array:
                             _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, "on the right-hand side of `ensures`", src)
 
@@ -1832,7 +1867,7 @@ def check_module(file_ast):
                 continue
             fn_src = getattr(fn, "_src", src)
             _check_narrow_wraps(fn, tm, fn_src)
-            tm.fn_local_types[fn.name] = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
+            tm.fn_local_types[fn.name] = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src, old_caps)
         except Ode2TypeErr as exc:
             fn_errors.append((fn.name, str(exc)))
 

@@ -1016,6 +1016,53 @@ theorem callerMutAt_marks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   have ad := (E.addr i0).1
   rwa [ev_const, E.addr_add i0, show a.addr ctx s0 o = st.reg r by omega] at this
 
+/-- A caller's mutable run (or sub-slice) that is still as at entry and without marks has no marked byte. -/
+theorem entryMutAt_marks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
+    (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) {r w : Nat} {off : Row} {whole : Bool} {l : RegionLen}
+    (hr : r < ctx.nreg) (hl : ∀ lr u, l = .reg lr u → lr < ctx.nreg) (h : entryMutAt ctx s r (l.rowIn s) true = some (w, off, whole)) :
+    ∀ k, k < l.val st → st.marks.mem (st.reg r + k) = false := by
+  unfold entryMutAt at h
+  cases hf : findOut (s.reg r) ctx.contract.outs 0 with
+  | none => simp [hf] at h
+  | some wh =>
+    cases wh with
+    | frame _ | region _ _ => simp [hf] at h
+    | out w' off' =>
+      simp only [hf] at h
+      cases ho : ctx.contract.outs[w']? with
+      | none => simp [ho] at h
+      | some o =>
+        obtain ⟨nm, r0, len⟩ := o
+        simp only [ho] at h
+        split at h
+        next hc =>
+          injection h with hp; injection hp with hw hp; injection hp with hoff _
+          subst hw hoff
+          simp only [Bool.and_eq_true] at hc
+          obtain ⟨⟨⟨⟨_, h0⟩, h1⟩, h2⟩, hae⟩ := hc
+          obtain ⟨_, _, _, b, _, ee, _, ho', heq⟩ := findOut_spec hf
+          injection ee with e1 e2; subst e1 e2
+          rw [Nat.sub_zero, ho] at ho'; injection ho' with e3; injection e3 with _ e4; injection e4 with e5 _; subst e5
+          have g0 := atOnce_sound h0 H.facts
+          have g2 := atOnce_sound h2 H.facts; rw [ev_sub, ev_add] at g2
+          have e1 : ev ρ (l.rowIn s) = l.val st := by
+            cases l with
+            | const _ => exact ev_const ..
+            | reg lr u =>
+              simp only [RegionLen.rowIn, RegionLen.at, RegionLen.val, ev_scale, ← H.reg lr (hl lr u rfl)]
+              rw [Int.natCast_mul, Int.mul_comm]
+          have e2 := RegionLen.ev_row H.entry len fun r' _ e => outs_reg_lt (List.mem_of_getElem? ho) e
+          have hreg : (st.reg r : Int) = s0.reg r0 + ev ρ off' := by
+            have ha := H.reg r hr; have hb := H.entry r0 (outs_lt (List.mem_of_getElem? ho))
+            have : ev ρ off' = ev ρ (s.reg r) - ρ r0 := by rw [heq, ev_sub, ev_var]
+            omega
+          intro k hk
+          obtain ⟨q, hq, _, hqq⟩ := asAtEntry_sound H.facts hae (ev ρ off' + (k : Int)) (by omega) (by omega) (by rw [ev_add]; omega) (by omega)
+          have := Mm _ _ _ hq (hqq rfl)
+          have ad : (Area.out w').addr ctx s0 (ev ρ off' + (k : Int)) = st.reg r + k := by simp only [Area.addr, Area.base, ho]; omega
+          rwa [ad] at this
+        next => cases h
+
 /-- Bytes where a register points, where `arrayQuiet` says that they may show. -/
 theorem arrayQuiet_marks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {r n : Nat} (hr : r < ctx.nreg) (h : arrayQuiet ctx s r n = true) : ∀ k, k < n → st.marks.mem (st.reg r + k) = false := by
@@ -1064,13 +1111,16 @@ theorem runClean_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       have p3 := plain_sound hp3 _ H.facts
       simp only [Row.holds, hoff, ev_sub, ev_add, ev_var, H.entry b0 hb0, RegionLen.ev_row H.entry l0 hl0, ← len] at p1 p3
       exact given hget h (by omega) (by omega) hst (by rw [hoff, ev_sub, ev_var, H.entry b0 hb0]; omega) (by rw [ev_add]; omega)
-    · split at h
-      · exact arrayQuiet_marks E Mm H wf hr h
-      · cases h
+    · rcases Bool.or_eq_true_iff.mp h with h | h
+      · split at h
+        · exact arrayQuiet_marks E Mm H wf hr h
+        · cases h
+      · obtain ⟨⟨w, off, whole⟩, hw⟩ := Option.isSome_iff_exists.mp h
+        exact entryMutAt_marks E Mm H hr hl hw
 
 /-- An array given to a called function, as `callQuiet` has seen to it: where its contract does not say that it is hidden, it has no mark. -/
 theorem callQuiet_arrays {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {c : Contract} (h : callQuiet ctx s c = true) {x : String} {r : Nat} {l : RegionLen} (hr : r < ctx.nreg) (hx : x ∉ c.hidden) (hm : (x, r, l) ∈ c.inouts) :
+    {c : Contract} (h : callQuiet ctx s c = true) {x : String} {r : Nat} {l : RegionLen} (hr : r < ctx.nreg) (hl : ∀ lr u, l = .reg lr u → lr < ctx.nreg) (hx : x ∉ c.hidden) (hm : (x, r, l) ∈ c.inouts) :
     ∀ k, k < l.val st → st.marks.mem (st.reg r + k) = false := by
   simp only [callQuiet, Bool.and_eq_true] at h
   obtain ⟨⟨⟨_, hio⟩, _⟩, _⟩ := h
@@ -1080,9 +1130,12 @@ theorem callQuiet_arrays {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     | true => exact absurd (List.contains_iff_mem.mp hc) hx
   have g := List.all_eq_true.mp hio (x, r, l) hm
   simp only [no, Bool.false_or] at g
-  cases l with
-  | reg _ => cases g
-  | const _ => exact arrayQuiet_marks E Mm H wf hr g
+  rcases Bool.or_eq_true_iff.mp g with g | g
+  · cases l with
+    | reg _ => cases g
+    | const _ => exact arrayQuiet_marks E Mm H wf hr g
+  · obtain ⟨⟨w, off, whole⟩, hw⟩ := Option.isSome_iff_exists.mp g
+    exact entryMutAt_marks E Mm H hr hl hw
 
 /-- A byte of a read-only region of `ctx.contract` keeps its value through `afterCall` and through the caller's execution. -/
 theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
@@ -1157,7 +1210,7 @@ theorem Begins.quietAt {ctx : Ctx} {p : Program} {s0 st e : State} {c : Contract
     obtain ⟨ra, la⟩ := regions_args hm
     exact there ra ((runClean_sound E M Mm H wf hfound (B.arg r ra).1 fun lr w e => (B.arg lr (la lr w e)).1).2.2 k (B.val la ▸ hk))
   · obtain ⟨ra, la⟩ := inouts_args hm
-    exact there ra (arrays (B.arg r ra).1 hnot hm k (B.val la ▸ hk))
+    exact there ra (arrays (B.arg r ra).1 (fun lr w e => (B.arg lr (la lr w e)).1) hnot hm k (B.val la ▸ hk))
 
 /-- A call the verifier has let through, of the marks: the stack pointer is not marked; what the called
 function's contract asks about marks is so in the state it starts in; and in the state the caller goes on

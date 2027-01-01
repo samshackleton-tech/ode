@@ -206,6 +206,7 @@ mutual
     | .region i => heldRegion ctx i
     | .slice i off len => s!"slice({heldRegion ctx i}, {heldRow off}, {heldRow len})"
     | .inRun w => s!"inRun#{w}"
+    | .inSlice w off len => s!"inSlice#{w}({heldRow off}, {heldRow len})"
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
     | .made _ vals x _ n _ => s!"[.. for {x} in 0..{n}]({String.intercalate ", " (heldList ctx vals)})"

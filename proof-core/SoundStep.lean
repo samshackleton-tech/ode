@@ -4178,6 +4178,9 @@ theorem readStanding_shape {ctx : Ctx} {v : SVal} {s : Sym} {o : Row} {size : Na
     obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
     exact readSpan_shape h
   | inRun _ => exact readInRunSpan_shape h
+  | inSlice _ _ _ =>
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    exact readInRunSpan_shape h
   | mutCall _ _ _ => exact readBaseSpan_shape h
   | _ => exact (refuse_ok h).elim
 

@@ -369,6 +369,149 @@ class AnyLength(unittest.TestCase):
                     self.assertEqual(len({ok for ok, _ in said.values()}), 1, (said, st, pf))
         self.assertGreater(asked, 500)
 
+    def test_calls(self):
+        """Stage 3: calls passing a dynamic array (whole or sub-slice) to be written or read, fixed/frame to dynamic, and `f(a, a)` under shared clauses."""
+        fill = '''fn fill(out a: []u8, b: u64)
+    ensures a == [u8(b) for i in 0..a.len]
+    stack(0)
+{
+    for i in 0..a.len
+        invariant a[0..i] == [u8(b) for j in 0..i]
+    {
+        a[i] := b
+    }
+}
+'''
+        inc32 = '''fn inc(mut a: []u32)
+    ensures a == [u32(old(a)[i] + 1) for i in 0..a.len]
+    stack(0)
+{
+    for i in 0..a.len
+        invariant a[0..i] == [u32(old(a)[j] + 1) for j in 0..i]
+        invariant a[i..a.len] == old(a)[i..a.len]
+    {
+        a[i] := a[i] + 1
+    }
+}
+'''
+        xor_to = '''fn xor_to(mut dst: []u8, src: []u8, key: u64)
+    requires dst.len == src.len, same_or_disjoint(dst, src)
+    ensures dst == [u8(old(src)[i] ^ key) for i in 0..dst.len]
+    stack(0)
+{
+    for i in 0..dst.len
+        invariant dst[0..i] == [u8(old(src)[j] ^ key) for j in 0..i]
+        invariant dst[i..dst.len] == old(dst)[i..dst.len]
+    {
+        dst[i] := src[i] ^ key
+    }
+}
+'''
+        copy_ov = '''fn copy_ov(mut dst: []u8, src: []u8)
+    requires dst.len == src.len, may_overlap(dst, src)
+    ensures dst == [old(src)[i] for i in 0..dst.len]
+    stack(0)
+{
+    if dst.start <= src.start {
+        for i in 0..dst.len
+            invariant dst[0..i] == [old(src)[j] for j in 0..i]
+            invariant dst[i..dst.len] == old(dst)[i..dst.len]
+        {
+            dst[i] := src[i]
+        }
+    } else {
+        for i in 0..dst.len
+            invariant dst[0..dst.len - i] == old(dst)[0..dst.len - i]
+            invariant dst[dst.len - i..dst.len] == [old(src)[j] for j in dst.len - i..dst.len]
+        {
+            dst[dst.len - 1 - i] := src[dst.len - 1 - i]
+        }
+    }
+}
+'''
+        copy_disjoint = '''fn copy_disjoint(out dst: []u8, src: []u8)
+    requires dst.len == src.len
+    ensures dst == [src[i] for i in 0..dst.len]
+    stack(0)
+{
+    for i in 0..dst.len
+        invariant dst[0..i] == [src[j] for j in 0..i]
+    {
+        dst[i] := src[i]
+    }
+}
+'''
+        first_byte = '''fn first_byte(a: []u8) -> u64
+    requires a.len > 0
+    ensures result == a[0]
+    stack(0)
+{
+    return a[0]
+}
+'''
+        cases = [
+            ("wipe", fill + 'extern "C" fn wipe(out a: []u8)\n    ensures a == [0 for i in 0..a.len]\n    stack(64)\n{\n    fill(a, 0)\n}\n',
+             8, lambda a: [0] * len(a), lambda n: []),
+            ("split_fill", fill + 'extern "C" fn split_fill(out a: []u8, n: vartime u64, x: u64, y: u64)\n    requires 0 < n, n < a.len\n    ensures a[0..n] == [u8(x) for i in 0..n], a[n..a.len] == [u8(y) for i in n..a.len]\n    stack(64)\n{\n    fill(a[0..n], x)\n    fill(a[n..a.len], y)\n}\n',
+             8, lambda a, n, x, y: [x & 255] * n + [y & 255] * (len(a) - n), lambda n: [max(1, n // 3), 0x5a, 0xa5] if n >= 2 else None),
+            ("inc_tail", inc32 + 'extern "C" fn inc_tail(mut a: []u32, n: vartime u64)\n    requires n < a.len\n    ensures a[0..n] == old(a)[0..n], a[n..a.len] == [u32(old(a)[i] + 1) for i in n..a.len]\n    stack(64)\n{\n    inc(a[n..a.len])\n}\n',
+             32, lambda a, n: a[:n] + [(x + 1) & 0xffffffff for x in a[n:]], lambda n: [n // 2] if n >= 1 else None),
+            ("xor_self", xor_to + 'extern "C" fn xor_self(mut a: []u8, key: u64)\n    ensures a == [u8(old(a)[i] ^ key) for i in 0..a.len]\n    stack(64)\n{\n    xor_to(a, a, key)\n}\n',
+             8, lambda a, k: [(x ^ k) & 255 for x in a], lambda n: [0x3c]),
+            ("xor_tail", xor_to + 'extern "C" fn xor_tail(mut a: []u8, n: vartime u64, key: u64)\n    requires n < a.len\n    ensures a[0..n] == old(a)[0..n], a[n..a.len] == [u8(old(a)[i] ^ key) for i in n..a.len]\n    stack(64)\n{\n    xor_to(a[n..a.len], a[n..a.len], key)\n}\n',
+             8, lambda a, n, k: a[:n] + [(x ^ k) & 255 for x in a[n:]], lambda n: [n // 2, 0x7e] if n >= 1 else None),
+            ("shift_right", copy_ov + 'extern "C" fn shift_right(mut a: []u8)\n    requires a.len >= 2\n    ensures a[0..1] == old(a)[0..1], a[1..a.len] == [old(a)[i - 1] for i in 1..a.len]\n    stack(64)\n{\n    copy_ov(a[1..a.len], a[0..a.len - 1])\n}\n',
+             8, lambda a: [a[0]] + a[:-1], lambda n: [] if n >= 2 else None),
+            ("copy_halves", copy_disjoint + 'extern "C" fn copy_halves(mut a: []u8, n: vartime u64)\n    requires 0 < n, 2 * n <= a.len\n    ensures a[0..n] == [old(a)[n + i] for i in 0..n], a[n..a.len] == old(a)[n..a.len]\n    stack(64)\n{\n    copy_disjoint(a[0..n], a[n..2 * n])\n}\n',
+             8, lambda a, n: a[n:2 * n] + a[n:], lambda n: [n // 2] if n >= 2 else None),
+        ]
+        r = random.Random(7)
+        for name, source, bits, model, mk_more in cases:
+            for arch in ARCHES:
+                with self.subTest(name, arch=arch), tempfile.TemporaryDirectory(prefix="ode_st3_") as td:
+                    obj, res = pack(td, source, name, arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    if platform.system() != "Linux" or arch != platform.machine(): continue
+                    for n in (0, 1, 2, 3, 7, 16, 33):
+                        more = mk_more(n)
+                        if more is None: continue
+                        a = [r.getrandbits(bits) for _ in range(n)]
+                        self.assertEqual(run(obj, res["symbol"], [(bits, a)], *more), model(a, *more), (name, n, more))
+        # Fixed array -> dynamic callee, stack frame -> dynamic callee, and mutable sub-slice -> read-only callee.
+        extra = [
+            ("clear8", wide(fill, 32) + 'extern "C" fn clear8(out a: [8]u32)\n    ensures a == [0 for i in 0..8]\n    stack(64)\n{\n    fill(a, 0)\n}\n'),
+            ("local_fill", fill + 'extern "C" fn local_fill(v: u64) -> u64\n    ensures result == u8(v)\n    stack(128)\n{\n    var buf: [16]u8\n    fill(buf, v)\n    return buf[7]\n}\n'),
+            ("peek_slice", first_byte + 'extern "C" fn peek_slice(mut a: []u8, n: vartime u64) -> u64\n    requires n < a.len\n    ensures a == [old(a)[i] for i in 0..a.len], result == old(a)[n]\n    stack(64)\n{\n    return first_byte(a[n..a.len])\n}\n'),
+        ]
+        for name, source in extra:
+            for arch in ARCHES:
+                with self.subTest(name, arch=arch):
+                    self.assertEqual(checked(source, arch)["verdict"], "shown")
+        # Refusals: overlapping sub-slices under `same_or_disjoint`, overlapping sub-slices without `may_overlap`,
+        # and passing a modified mutable array to an `inout` callee.
+        bad = [
+            ("bad_same_overlap", xor_to + 'extern "C" fn bad_xor(mut a: []u8, key: u64)\n    requires a.len >= 2\n    ensures a[0..1] == old(a)[0..1], a[1..a.len] == [u8(old(a)[i - 1] ^ key) for i in 1..a.len]\n    stack(64)\n{\n    xor_to(a[1..a.len], a[0..a.len - 1], key)\n}\n'),
+            ("bad_disjoint_overlap", copy_disjoint + 'extern "C" fn bad_copy(mut a: []u8)\n    requires a.len >= 2\n    ensures a[0..1] == old(a)[0..1], a[1..a.len] == [old(a)[i - 1] for i in 1..a.len]\n    stack(64)\n{\n    copy_disjoint(a[1..a.len], a[0..a.len - 1])\n}\n'),
+            ("bad_dirty_inout", inc32 + 'extern "C" fn bad_inc(mut a: []u32)\n    requires a.len >= 1\n    ensures a == [u32(old(a)[i] + 1) for i in 0..a.len]\n    stack(64)\n{\n    a[0] := a[0] + 1\n    inc(a)\n}\n'),
+        ]
+        for name, source in bad:
+            for arch in ARCHES:
+                with self.subTest(name, arch=arch):
+                    self.assertNotEqual(checked(source, arch)["verdict"], "shown")
+        # Random statement/proof mutations on two Stage 3 callers: both verifiers answer alike.
+        for name, source in (("inc_tail", cases[2][1]), ("shift_right", cases[5][1])):
+            for arch in ARCHES:
+                with tempfile.TemporaryDirectory(prefix="ode_st3_") as td:
+                    rows, proof = self.job(td, source, re.findall(r"fn (\w+)", source), arch)
+                statement = "\n".join(rows) + "\n"
+                self.assertTrue(all(ok for ok, _ in verdicts(arch, rows, proof).values()))
+                for _ in range(int(os.environ.get("ODE_ANY_CHANGES", "25"))):
+                    st, pf = statement, proof
+                    if r.random() < 0.5: st = changed(r, st)
+                    else: pf = changed(r, pf)
+                    said = verdicts(arch, st.splitlines(), pf)
+                    self.assertEqual(len({ok for ok, _ in said.values()}), 1, (name, arch, said))
+
 
 del TestArrayParts          # (its own tests are in its own file)
 

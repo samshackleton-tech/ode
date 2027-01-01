@@ -432,6 +432,11 @@ impl World<'_> {
                 let (a, n) = self.run(*w);
                 bytes_at(&self.start.mem, &a, n).map(list_of_bytes)
             }
+            SpecVal::InSlice(w, off, len) => {
+                let (a, _) = self.run(*w);
+                let (base, n) = (a + row(at, off)?, row(at, len)?.to_usize()?);
+                bytes_at(&self.start.mem, &base, n).map(list_of_bytes)
+            }
             SpecVal::Put(base, o, x) => {
                 let Val::List(mut l) = self.value(at, base)? else { return None };
                 *Rc::make_mut(&mut l).get_mut(row(at, o)?.to_usize()?)? = Val::Int(row(at, x)?);

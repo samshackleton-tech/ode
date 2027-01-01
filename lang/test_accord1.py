@@ -275,6 +275,30 @@ class Implements(unittest.TestCase):
         self.assertEqual(got, 1, said)
         self.assertIn("refused with a proof: counterexample", said)
 
+    def test_call_shared_self(self):
+        """An Accord 1 procedure can delegate to a helper with `same_or_disjoint(dst, src)` by passing `a` for both arguments."""
+        spec = ("accord 1\n\nprocedure spec\n    takes a: []u8, key: u8\n    may change a\n    may use 64 bytes of stack\n"
+                "    ensures every i in 0..<len(a) has a[i] = old a[i] xor key\n")
+        body = (
+            'fn xor_to(mut dst: []u8, src: []u8, key: u64)\n'
+            '    requires dst.len == src.len, same_or_disjoint(dst, src)\n'
+            '    ensures dst == [u8(old(src)[i] ^ u8(key)) for i in 0..dst.len]\n'
+            '    stack(0)\n{\n    let k = key & 255\n    for i in 0..dst.len\n'
+            '        invariant dst[0..i] == [u8(old(src)[j] ^ u8(key)) for j in 0..i]\n'
+            '        invariant dst[i..dst.len] == old(dst)[i..dst.len]\n'
+            '    {\n        dst[i] := src[i] ^ k\n    }\n}\n\n'
+            'extern "C" fn mask_self(a, key) = "%s" {\n    xor_to(a, a, key)\n}\n'
+        )
+        cid = accord1.ident(spec)
+        with tempfile.TemporaryDirectory() as store:
+            with open(os.path.join(store, "mask_self.acc"), "w", encoding="utf-8") as fp: fp.write(spec)
+            for target in ("x86_64", "arm64"):
+                with self.subTest(target=target):
+                    got, said = check(body % cid, target, store)
+                    self.assertEqual(got, 0, said)
+            got, said = check((body % cid).replace("dst[i] := src[i] ^ k", "dst[i] := src[i] & k"), "x86_64", store)
+            self.assertEqual(got, 1, said)
+
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""
         def run(tool, *args):

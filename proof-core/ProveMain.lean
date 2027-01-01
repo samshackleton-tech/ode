@@ -48,7 +48,7 @@ inductive StepTask where
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List (SExpr × Nat)) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List (SExpr × Nat)) (cont : PlaceCont) (unfoldStack : List String := [])
   | specGoalTask (fuel : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : Option String) (after : Sym → Option StepTask) (unfoldStack : List String := []) (retBoundary : Option (Nat × Nat) := none)
-  | owed (m : Listed) (owed : List Owed) (s : Sym) (phase : String) (pc : Nat) (after : Sym → StepTask)
+  | owed (m : Listed) (owed : List Owed) (s : Sym) (phase : String) (pc : Nat) (after : Sym → StepTask) (fuel : Nat)
   | ownFact (depth : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : String)                   -- a fact about an element, in a state of its own (`showOwn`)
   | ownEnd (began : Nat) (thing : Option (Nat × Nat))                                            -- the end of such a fact, or of a case of it: where it began
   | retSplit (depth : Nat) (s : Sym) (pc : Nat) (inSplit : Bool)
@@ -153,7 +153,7 @@ def stepArray (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (env : Lis
   | .error msg => .err msg
   | .ok ((none, s'), it') => .next { st with next := it'.next, stack := .written p env s' more cont :: tail }
   | .ok ((some (m, owed), s'), it') =>
-    .next { st with next := it'.next, stack := .owed m owed s' (contPhase cont) p.pc (fun s'' => .written p env s'' more cont) :: tail }
+    .next { st with next := it'.next, stack := .owed m owed s' (contPhase cont) p.pc (fun s'' => .written p env s'' more cont) (s'.mem.length + 3) :: tail }
 
 /-- The slots of the frame, eight bytes each and at multiples of eight, where something else may stand now than this piece. Where its ends are no numbers,
 the numbers that they are seen to lie between. -/
@@ -627,22 +627,26 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) : StepOut :=
         | .error msg => .err msg
         | .ok ((none, s'), it') => .next { st with next := it'.next, stack := .retEnsures env s' more pc inSplit :: tail }
         | .ok ((some (m, owed), s'), it') =>
-          .next { st with next := it'.next, stack := .owed m owed s' "ensures-return" pc (fun s'' => .retEnsures env s'' more pc inSplit) :: tail }
-    | .owed m owed s phase pc after =>
-      match owed with
-      | [] => .next { st with stack := after s :: tail }
-      | .fact (some w) goal :: rest =>
+          .next { st with next := it'.next, stack := .owed m owed s' "ensures-return" pc (fun s'' => .retEnsures env s'' more pc inSplit) (s'.mem.length + 3) :: tail }
+    | .owed m owed s phase pc after fuel =>
+      match fuel, owed with
+      | _, [] => .next { st with stack := after s :: tail }
+      | 0, _ => .err "an array comes to no end"
+      | fuel' + 1, .fact (some w) goal :: rest =>
         let own := if holdsSpec w.spec goal then [] else [StepTask.ownFact CASES_DEPTH w goal pc s!"{phase} byte run={m.array ctx} pc={pc}"]
-        .next { st with stack := own ++ .owed m rest s phase pc after :: tail }
-      | .fact none goal :: rest =>
+        .next { st with stack := own ++ .owed m rest s phase pc after (fuel' + 1) :: tail }
+      | fuel' + 1, .fact none goal :: rest =>
         let run := m.array ctx
         let opened := match goal with | .value c _ => [c.f] | _ => []
-        let then_ (s' : Sym) := some (StepTask.owed m rest s' phase pc after)
+        let then_ (s' : Sym) := some (StepTask.owed m rest s' phase pc after (fuel' + 1))
         .next { st with stack := .specGoalTask SPEC_FUEL s goal pc (some s!"{phase} byte run={run} pc={pc}") then_ opened :: tail }
-      | o :: rest =>
+      | fuel' + 1, o :: rest =>
         match m.show1 ctx s o it with
         | .error msg => .err msg
-        | .ok ((more, s'), it') => .next { st with next := it'.next, stack := .owed m (more ++ rest) s' phase pc after :: tail }
+        | .ok ((more, s'), it') =>
+          let nextTask := if rest.isEmpty then .owed m more s' phase pc after fuel'
+            else .owed m more s' phase pc (fun s'' => .owed m rest s'' phase pc after (fuel' + 1)) fuel'
+          .next { st with next := it'.next, stack := nextTask :: tail }
     | .afterRetEnsures s pc inSplit =>
       let fin : V (Option SFact × Sym) := do
         symRetRange ctx s
@@ -736,7 +740,7 @@ def curPc (st : DriverState) : Option Nat :=
 its effects. Carry the origin through every return and place task. -/
 private def questionPc (direct : Option Nat) : List StepTask → Option Nat
   | .retSplit _ _ pc _ :: _ | .retEnsures _ _ _ pc _ :: _ | .afterRetEnsures _ pc _ :: _ | .promises _ pc :: _
-  | .specGoalTask _ _ _ pc _ _ _ _ :: _ | .owed _ _ _ _ pc _ :: _ => some pc
+  | .specGoalTask _ _ _ pc _ _ _ _ :: _ | .owed _ _ _ _ pc _ _ :: _ => some pc
   | .factsCases _ p .. :: _ | .placeFacts p .. :: _ | .specFacts p .. :: _ | .specOne _ _ _ p .. :: _
   | .finishPlace p .. :: _ | .written p .. :: _ => some p.pc
   | _ => direct
@@ -936,7 +940,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
     site.map fun s => s!"{s}{suf}"
   | .retEnsures _ _ (e :: _) _ _ =>
     some s!"ensures-return run={e.run}"
-  | .owed m owed _ phase pc _ =>
+  | .owed m owed _ phase pc _ _ =>
     let run := m.array ctx
     let at_ := match owed with
       | .element j :: _ | .run _ j _ :: _ | .alike _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.list.eb : Int)

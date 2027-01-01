@@ -961,6 +961,9 @@ theorem SVal.key?_sound {v : SVal} {k : Key} {s : Sym} {ρ : Nat → Int} (H : H
     have lt : ∀ r w, n = .reg r w → r < ctx.nreg := fun r _ e => outs_reg_lt (List.mem_of_getElem? hr) e
     exact ⟨⟨bounded_const _ _, RegionLen.row_bounded wf.regs n lt⟩,
       by simp only [Key.val, semv, hr, RegionLen.ev_row H.entry n lt, ev_const, Int.toNat_natCast, Int.toNat_zero, Nat.add_zero, Val.bytes, List.map_map]; rfl⟩
+  | inSlice w off len =>
+    obtain ⟨⟨x, b, l⟩, hr, h⟩ := Option.map_eq_some_iff.mp h; subst h
+    exact ⟨bv, by simp only [Key.val, semv, hr, sliceBytes, Val.bytes, List.map_map]; rfl⟩
   | _ => cases h
 
 theorem holdAll_sound {one : SVal → Sym → Option (Key × Sym)}

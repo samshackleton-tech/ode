@@ -42,6 +42,7 @@ pub enum SpecVal {
     /// (What a definition is used with is shared: after many rounds one use stands in another, many deep.)
     Call(String, Rc<[SpecVal]>),
     InRun(usize),
+    InSlice(usize, Row, Row),
     Put(Rc<SpecVal>, Row, Row),
     MutCall(u128, String, Rc<[SpecVal]>),
     /// The bytes of a list made thing by thing, all of whose things have a value.
@@ -318,6 +319,7 @@ impl<'a> FnCtx<'a> {
         match sv {
             SpecVal::Buf(a) => whole(self.buf_len.get(a)?),
             SpecVal::Slice(a, _, len) if self.buf_len.contains_key(a) => whole(len),
+            SpecVal::InSlice(w, _, len) if self.outs_list.get(*w).is_some() => whole(len),
             SpecVal::InRun(w) => self.out_size(*w).map(|n| n as u128),
             SpecVal::Put(base, _, _) => self.mut_val_len(base),
             SpecVal::MutCall(n, _, _) => Some(*n),

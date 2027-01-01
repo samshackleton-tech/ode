@@ -168,6 +168,19 @@ theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v 
     unfold sliceBytes at hc; rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
     injection hc with hc
     rw [show s0.reg base + (ev ρ off + ev ρ o).toNat + j = s0.reg base + (ev ρ off).toNat + ((ev ρ o).toNat + j) by omega]; exact hc
+  | inSlice k off len =>
+    obtain ⟨_, _, e1, h⟩ := V.bind_ok h; obtain ⟨_, _, e2, h⟩ := V.bind_ok h; obtain ⟨_, _, e3, h⟩ := V.bind_ok h
+    have g1 := entail_sound e1 ρ H.facts; have g2 := entail_sound e2 ρ H.facts; have g3 := entail_sound e3 ρ H.facts
+    simp only [ev_sub, ev_add, ev_const] at g3
+    have bo' := bounded_add bv.1 bo
+    obtain ⟨ρ', c, b, nm, base, rl, ho, _, _, e⟩ := readInRunSpan_sound E h H wf bo' (fun ha => by cases ha)
+    rw [← ev_agree bo' c.agree, ev_add] at e
+    have le : (ev ρ o).toNat + size ≤ (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat).length := by simp [sliceBytes]; omega
+    refine ⟨_, by simp only [semv, ho], g2, le, ρ', c, b, ?_⟩
+    rw [e, load_eq_loadN_bytes (bs := sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat) (o := (ev ρ o).toNat) size le fun j hj c' hc => ?_]
+    unfold sliceBytes at hc; rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
+    injection hc with hc
+    rw [show s0.reg base + (ev ρ off + ev ρ o).toNat + j = s0.reg base + (ev ρ off).toNat + ((ev ρ o).toNat + j) by omega]; exact hc
   | inRun k =>
     obtain ⟨ρ', c, b, nm, base, n, ho, g1, g2, e⟩ := readInRunSpan_sound E h H wf bo (fun ha nm' base' n' ho' => by
       obtain ⟨bs, hbs, ho0, hle⟩ := hass ha

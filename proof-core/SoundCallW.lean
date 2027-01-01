@@ -828,7 +828,7 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
     rw [houts, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; exact ⟨h1, h2⟩
   refine A.pre E H hq (fun r l m => (regions r l m).handed E A.here) (fun x r' m hm => ?_)
     (fun x r' m hm => by obtain ⟨rfl, rfl⟩ := single hm; exact K.handed E A.here) (by rw [houts]; exact List.pairwise_singleton _ _)
-    (fun x r' m hm r'' l m' => A.extra.one.elim (fun one => by obtain ⟨rfl, rfl⟩ := single hm; exact (regions r'' l m').apart E one hs K) fun one => A.extra.apart one hm m')
+    (fun x r' m hm r'' l m' => Or.inl (A.extra.one.elim (fun one => by obtain ⟨rfl, rfl⟩ := single hm; exact (regions r'' l m').apart E one hs K) fun one => A.extra.apart one hm m'))
   rcases hio with hio | ⟨hio, h⟩
   · rw [hio] at hm; cases hm
   · rw [hio, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; subst h1 h2; exact h
@@ -1249,7 +1249,7 @@ theorem symCallWrites_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
   | none => simp only [hsp] at h; exact (refuse_ok h).elim
   | some sp =>
   cases hwr : c.writes with
-  | none => simp only [hsp, hwr] at h; exact (refuse_ok h).elim
+  | none => simp only [hsp, hwr] at h; exact symCallDyn_sound E hsp h H wf hq W X
   | some x =>
   obtain ⟨r, n, parts⟩ := x
   simp only [hsp, hwr] at h

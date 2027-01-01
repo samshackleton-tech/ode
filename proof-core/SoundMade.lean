@@ -753,7 +753,7 @@ theorem Piece.values_sound {facts : Facts} {p : Piece} {all : Bool} {v : SVal} {
 /-- An array is a list of so many things, and so is a list written out. -/
 theorem SVal.count?_sound {ρ : Nat → Int} : ∀ {v : SVal} {n : Nat}, v.count? ctx = some n → v.valid ctx s0 ρ → ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ things.length = n
   | .items l, n, h, _ => by injection h with h; subst h; exact ⟨semvList ctx s0 ρ l, by simp only [semv], by rw [semvList_eq, List.length_map]⟩
-  | .region r, n, h, valid | .slice r _ _, n, h, valid | .inRun r, n, h, valid | .made _ _ _ _ _ _, n, h, valid | .put _ _ _, n, h, valid | .mutCall _ _ _, n, h, valid => by
+  | .region r, n, h, valid | .slice r _ _, n, h, valid | .inRun r, n, h, valid | .inSlice r _ _, n, h, valid | .made _ _ _ _ _ _, n, h, valid | .put _ _ _, n, h, valid | .mutCall _ _ _, n, h, valid => by
     obtain ⟨bs, hlen, _, hs⟩ := SVal.mut_bytes h valid
     exact ⟨_, hs, by rw [List.length_map]; exact hlen⟩
   | .lin _, _, h, _ | .bool _, _, h, _ => by cases h
@@ -828,7 +828,7 @@ theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y �
     cases v' with
     | mutCall _ _ _ | made _ _ _ _ _ _ => exact list h
     | lin _ | bool _ | items _ => cases h
-    | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
+    | region _ | slice _ _ _ | inRun _ | inSlice _ _ _ | put _ _ _ => exact array rfl h
 
 /-- Where a piece says of an array what it could say of the list of its bytes, that is so of a byte where what the list says of it is. -/
 theorem Says.array_so {l : Each} {v : SVal} {x : String} {st : Row} (he : l.env = [(x, v)]) (h : (Says.value v st).list? ctx = some (l, st)) {ρ : Nat → Int} (valid : v.valid ctx s0 ρ)
@@ -867,6 +867,6 @@ theorem Says.array_so {l : Each} {v : SVal} {x : String} {st : Row} (he : l.env 
     have := List.sizeOf_lt_of_mem (List.of_mem_zip m).2
     simp only [SVal.made.sizeOf_spec] at this; omega
   | lin _ | bool _ | items _ => cases h
-  | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
+  | region _ | slice _ _ _ | inRun _ | inSlice _ _ _ | put _ _ _ => exact array rfl h
 
 end Ode

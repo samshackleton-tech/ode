@@ -559,6 +559,9 @@ fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) => {
             b1 == b2 && row_plain_eq(facts, o1, o2) && row_plain_eq(facts, l1, l2)
         }
+        (SpecVal::InSlice(w1, o1, l1), SpecVal::InSlice(w2, o2, l2)) => {
+            w1 == w2 && row_plain_eq(facts, o1, o2) && row_plain_eq(facts, l1, l2)
+        }
         (SpecVal::MutCall(n1, f1, a1), SpecVal::MutCall(n2, f2, a2)) => {
             n1 == n2 && f1 == f2 && mut_args_plain_eq(facts, a1, a2)
         }
@@ -603,6 +606,10 @@ fn mut_arg_eq(facts: &FactList, a: &SpecVal, b: &SpecVal, stream: &mut ProofStre
     match (a, b) {
         (SpecVal::Row(r1), SpecVal::Row(r2)) => entail_eq(facts, r1, r2, stream),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
+            entail_eq(facts, o1, o2, stream)?;
+            entail_eq(facts, l1, l2, stream)
+        }
+        (SpecVal::InSlice(w1, o1, l1), SpecVal::InSlice(w2, o2, l2)) if w1 == w2 => {
             entail_eq(facts, o1, o2, stream)?;
             entail_eq(facts, l1, l2, stream)
         }
@@ -687,6 +694,12 @@ fn read_standing(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size:
             read_buf_span(ctx, st, a, &r_add(off, o), size, false, stream)
         }
         SpecVal::InRun(w) => read_in_run_span(ctx, st, *w, o, size, assumed, stream),
+        SpecVal::InSlice(w, off, len) => {
+            entail(&st.facts, off, stream)?;
+            entail(&st.facts, o, stream)?;
+            entail(&st.facts, &r_sub(len, &r_add(o, &r_const_u64(size as u64))), stream)?;
+            read_in_run_span(ctx, st, *w, &r_add(off, o), size, false, stream)
+        }
         SpecVal::MutCall(n, _, _) => read_base_span(st, v, &r_const_u64(*n as u64), o, size, assumed, stream),
         _ => Err("a byte of what is no run of bytes".to_string()),
     }
@@ -793,6 +806,18 @@ fn same_spec_val(
         (SpecVal::Buf(b1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
             entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
             entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)
+        }
+        (SpecVal::InSlice(w1, o1, l1), SpecVal::InSlice(w2, o2, l2)) if w1 == w2 => {
+            entail_eq(&st.facts, o1, o2, stream)?;
+            entail_eq(&st.facts, l1, l2, stream)
+        }
+        (SpecVal::InSlice(w1, o1, l1), SpecVal::InRun(w2)) if w1 == w2 && ctx.outs_list.get(*w1).is_some() => {
+            entail_eq(&st.facts, o1, &r_const_i64(0), stream)?;
+            entail_eq(&st.facts, l1, &ctx.outs_list[*w1].len.row(), stream)
+        }
+        (SpecVal::InRun(w1), SpecVal::InSlice(w2, o2, l2)) if w1 == w2 && ctx.outs_list.get(*w1).is_some() => {
+            entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
+            entail_eq(&st.facts, &ctx.outs_list[*w1].len.row(), l2, stream)
         }
         _ if mut_arg_plain_eq(&st.facts, a1, a2) => Ok(()),
         _ => Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
@@ -1486,7 +1511,7 @@ fn word_turn(st: &mut SymState, op: &str, a: &Row, n: &Row, stream: &mut ProofSt
 }
 
 pub fn is_byte_array(v: &SpecVal) -> bool {
-    matches!(v, SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_))
+    matches!(v, SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::InSlice(..) | SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_))
 }
 
 /// `.u16`, `.u32`, `.u64`: how many bytes each reads as one number. (`Contract.viewWidth`)
@@ -1711,6 +1736,12 @@ pub(crate) fn eval_sexpr_mode(
                             let run = ctx.outs_list.get(*w).ok_or("no such mutable run of bytes")?;
                             return Ok((SpecVal::Row(run.len.row()), None));
                         }
+                        SpecVal::InSlice(w, _, slen) if ctx.outs_list.get(*w).is_some() => {
+                            if let Some(ref mut strm) = stream {
+                                entail(&st.facts, slen, strm)?;
+                            }
+                            return Ok((SpecVal::Row(slen.clone()), None));
+                        }
                         SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_) => {
                             if let Some(n) = ctx.mut_val_len(&args[0]) {
                                 return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
@@ -1785,6 +1816,24 @@ pub(crate) fn eval_sexpr_mode(
                         entail(&st.facts, &r_sub(&slen, &hi), strm)?;
                     }
                     Ok((SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)), None))
+                }
+                SpecVal::InRun(w) if ctx.outs_list.get(w).is_some() => {
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &lo, strm)?;
+                        entail(&st.facts, &r_sub(&hi, &lo), strm)?;
+                        entail(&st.facts, &r_sub(&ctx.outs_list[w].len.row(), &hi), strm)?;
+                    }
+                    let slen = r_sub(&hi, &lo);
+                    Ok((SpecVal::InSlice(w, lo, slen), None))
+                }
+                SpecVal::InSlice(w, off, slen) if ctx.outs_list.get(w).is_some() => {
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &off, strm)?;
+                        entail(&st.facts, &lo, strm)?;
+                        entail(&st.facts, &r_sub(&hi, &lo), strm)?;
+                        entail(&st.facts, &r_sub(&slen, &hi), strm)?;
+                    }
+                    Ok((SpecVal::InSlice(w, r_add(&off, &lo), r_sub(&hi, &lo)), None))
                 }
                 v => Ok((cut_out(ctx, &v, &lo, &hi)?, None)),
             }
@@ -2180,7 +2229,7 @@ fn env_nonneg_b(st: &SymState, env: &HashMap<String, SpecVal>) -> bool {
 
 fn is_flat_bytes(v: &SpecVal) -> bool {
     match v {
-        SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::MutCall(..) => true,
+        SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::InSlice(..) | SpecVal::MutCall(..) => true,
         SpecVal::Put(base, _, _) => is_flat_bytes(base),
         _ => false,
     }
@@ -3549,6 +3598,7 @@ pub fn key_of(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<FlatKey> {
         SpecVal::Buf(a) => FlatKey::Span(base(a)?, r_const_i64(0), ctx.buf_len.get(a)?.clone()),
         SpecVal::Slice(a, off, len) => FlatKey::Span(base(a)?, off.clone(), len.clone()),
         SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|o| FlatKey::Span(o.base, r_const_i64(0), o.len.row()))?,
+        SpecVal::InSlice(w, off, len) => ctx.outs_list.get(*w).map(|o| FlatKey::Span(o.base, off.clone(), len.clone()))?,
         _ => return None,
     })
 }

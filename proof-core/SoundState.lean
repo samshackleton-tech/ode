@@ -124,7 +124,7 @@ def Flag.bounded (n : Nat) : Flag → Prop
 mutual
 def SVal.bounded (n : Nat) : SVal → Prop
   | .lin r => Ode.bounded n r
-  | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
+  | .slice _ off len | .inSlice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args | .made _ args _ _ _ _ => SVal.boundedList n args
   | .items l => SVal.boundedList n l
@@ -308,6 +308,10 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
   | .slice k off len =>
     match ctx.contract.regions[k]? with
     | some (base, _) => .bytes (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat)
+    | none => .bytes []
+  | .inSlice w off len =>
+    match ctx.contract.outs[w]? with
+    | some (_, base, _) => .bytes (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat)
     | none => .bytes []
   | .bool b => .bool b
   | .inRun w =>
@@ -772,7 +776,7 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
     semv ctx s0 ρ v = semv ctx s0 ρ' v
   | .lin r, hb, a => by simp only [semv]; rw [ev_agree hb a]
   | .region k, _, _ => rfl
-  | .slice k off len, hb, a => by simp only [semv]; rw [ev_agree hb.1 a, ev_agree hb.2 a]
+  | .slice k off len, hb, a | .inSlice k off len, hb, a => by simp only [semv]; rw [ev_agree hb.1 a, ev_agree hb.2 a]
   | .bool b, _, _ => rfl
   | .inRun _, _, _ => rfl
   | .put base o v, hb, a => by
@@ -796,7 +800,7 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     v.bounded n → Agree n ρ ρ' → (v.valid ctx s0 ρ ↔ v.valid ctx s0 ρ')
   | .lin _, _, _ => Iff.rfl
   | .region _, _, _ => Iff.rfl
-  | .slice _ _ _, _, _ => Iff.rfl
+  | .slice _ _ _, _, _ | .inSlice _ _ _, _, _ => Iff.rfl
   | .bool _, _, _ => Iff.rfl
   | .inRun _, _, _ => Iff.rfl
   | .put base o v, hb, a => by
@@ -962,7 +966,7 @@ mutual
 theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded n → v.bounded m
   | .lin _, hb => Ode.bounded_mono h hb
   | .region _, _ => trivial
-  | .slice _ _ _, hb => ⟨Ode.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
+  | .slice _ _ _, hb | .inSlice _ _ _, hb => ⟨Ode.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | .bool _, _ => trivial
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
@@ -1620,6 +1624,14 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
       exact ⟨sliceBytes s0.mem (s0.reg p.1) (ev ρ off).toNat (ev ρ len).toNat, by simp [sliceBytes, ev_isConst (ρ := ρ) hm],
         fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, by simp only [semv, hr]⟩
     · cases hl
+  | .inSlice w off len, n, hl, _ => by
+    simp only [mutValLen] at hl
+    split at hl
+    · next p m ho hm =>
+      injection hl with hl; subst hl
+      exact ⟨sliceBytes s0.mem (s0.reg p.2.1) (ev ρ off).toNat (ev ρ len).toNat, by simp [sliceBytes, ev_isConst (ρ := ρ) hm],
+        fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, by simp only [semv, ho]⟩
+    · cases hl
   | .made names vals x b m eb, n, hl, _ => by
     simp only [mutValLen, Option.some.injEq] at hl; subst hl
     refine ⟨madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b m eb, by simp [madeBytes], ?_, by simp only [semv]⟩
@@ -1728,7 +1740,7 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
   | .lin r1, b, h => by
     cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
     simp only [semv, plainEq_sound h ρ hf]
-  | .slice k1 o1 l1, b, h => by
+  | .slice k1 o1 l1, b, h | .inSlice k1 o1 l1, b, h => by
     cases b <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨rfl, ho⟩, hl⟩ := h
     simp only [semv, plainEq_sound ho ρ hf, plainEq_sound hl ρ hf]
@@ -1773,7 +1785,7 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Fact
     cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
     simp only [semv, entailEq_sound hf h1 h2]
-  | .slice k1 o1 l1, b, _, _, h => by
+  | .slice k1 o1 l1, b, _, _, h | .inSlice k1 o1 l1, b, _, _, h => by
     cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     next k2 o2 l2 =>
     by_cases hne : (k1 != k2) = true

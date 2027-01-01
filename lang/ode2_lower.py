@@ -490,20 +490,20 @@ class DirectLowerer:
                     isinstance(callee_fn.params[idx].ty.base, SliceType)
                     or (
                         isinstance(callee_fn.params[idx].ty.base, RefType)
-                        and callee_fn.params[idx].ty.base.mode in ("in", "ro", "ref")
+                        and callee_fn.params[idx].ty.base.mode in ("in", "ro", "ref", "out", "mut")
                         and isinstance(callee_fn.params[idx].ty.base.inner.base, SliceType)
                     )
                 )
             ):
-                # Passing a byte sub-slice `buf[lo..hi]` to a read-only `[]u8` parameter supplies `(buf + lo, hi - lo)`.
+                # Passing a sub-slice `buf[lo..hi]` to a `[]T` parameter supplies `(buf + lo * eb, hi - lo)`.
                 p_sl = callee_fn.params[idx].ty.base
                 if isinstance(p_sl, RefType):
                     p_sl = p_sl.inner.base
-                el_b = p_sl.elem.base
-                if isinstance(el_b, IntType) and el_b.name == "u8":
+                eb = self._array_elem_bytes(TypeRef(base=p_sl, line=a.line))
+                if eb in (1, 2, 4, 8):
                     lo_ir = self._lower_expr_ir(inner.lo, ctx)
                     hi_ir = self._lower_expr_ir(inner.hi, ctx)
-                    out.append(H.BinOp("+", H.Var(inner.base.name, a.line), lo_ir, a.line))
+                    out.append(H.BinOp("+", H.Var(inner.base.name, a.line), self._ir_stride(lo_ir, eb, a.line), a.line))
                     out.append(H.BinOp("-", hi_ir, lo_ir, a.line))
                     continue
                 out.append(self._lower_expr_ir(a, ctx))
@@ -1202,6 +1202,9 @@ class DirectLowerer:
                             acc_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, e.rhs.args[1].elems, env_types, eb_v)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
+                            if lnm in _given_lengths(env_types):
+                                acc_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
+                                continue
                             eb = self._array_elem_bytes(env_types[lnm])
                             if eb not in (1, 2, 4, 8):
                                 raise Ode2LowerErr(f"{self.src}: line {e.line}: unsupported comprehension element width {eb} on `{lnm}`")

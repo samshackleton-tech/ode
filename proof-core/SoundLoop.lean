@@ -348,7 +348,10 @@ theorem Listed.show1_shape {ctx : Ctx} {m : Listed} {s s' : Sym} {o : Owed} {owe
   | part lo hi =>
     simp only [Listed.show1] at h
     vsplit at h
-    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      split at h
+      · obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
+      · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
     · obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
 
 theorem showsIn_shape {ctx : Ctx} {m : Listed} : ∀ (fuel : Nat) {owed : List Owed} {s s' : Sym} {items rest : Items},
@@ -1855,7 +1858,7 @@ theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true →
   | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
   | .items l, h => svalListScoped_bounded l h
   | .region _, _ => trivial
-  | .slice _ o l, h => by
+  | .slice _ o l, h | .inSlice _ o l, h => by
     simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
     exact h
   | .bool _, _ => trivial

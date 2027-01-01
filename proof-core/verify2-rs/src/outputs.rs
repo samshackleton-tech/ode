@@ -12,7 +12,7 @@ use crate::expr::{
     NO_NUMBER,
 };
 use crate::lists::{each_of, each_parts, in_order, is_each, Each, ANY, BYTES};
-use crate::memory::{load_at, not_known, number, read_piece, stretches, Area, Stretch};
+use crate::memory::{at_once, load_at, not_known, number, read_piece, stretches, Area, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{sexpr_is_num, FnCtx, RegionLen, SpecVal, SymState};
 
@@ -186,9 +186,16 @@ impl Listed {
                 let over = |t: &Stretch<'_>| st.mem.iter().find(|p| p.area == self.area && !p.apart(&st.facts, &t.lo, &t.hi)).cloned();
                 if let Some((t, p)) = parts.iter().filter(|t| t.piece.is_none()).find_map(|t| over(t).map(|p| (t, p))) {
                     // it is not seen which of these bytes the piece has: it is shown to have all of them
-                    let (from, to) = (r_sub(&t.lo, &p.lo), r_sub(&p.hi(), &t.hi));
+                    let (from, to, span) = (r_sub(&t.lo, &p.lo), r_sub(&p.hi(), &t.hi), r_sub(&t.hi, &t.lo));
                     entail(&st.facts, &from, stream)?;
                     entail(&st.facts, &to, stream)?;
+                    let need_span = !at_once(&st.facts, &span);
+                    if need_span {
+                        entail(&st.facts, &span, stream)?;
+                    }
+                    if need_span {
+                        st.facts.push(span);
+                    }
                     st.facts.push(to);
                     st.facts.push(from);
                     return Ok(vec![Owed::Part(lo, hi)]);

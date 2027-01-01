@@ -1760,17 +1760,17 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -
                 "for h16\nfor caller\n",
             ),
             (
-                "9b_length_mismatch",
-                ("not known as one array",),
+                "9b_length_too_short",
+                ("not seen to lie in a run given to write",),
                 helper16
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
                 "i 4 9 .call h16\n"
                 "i 9 13 .add 64 (.reg .rsp) (.imm 8)\n"
                 "i 13 14 .ret\n"
-                "arg st inout 32\n"
+                "arg st inout 8\n"
                 "hidden st\n"
-                "ensures st (num 0) (num 32) (with (name st) (num 0) (num 7))\n"
+                "ensures st (num 0) (num 8) (with (name st) (num 0) (num 7))\n"
                 "stack 16\n",
                 "for h16\nfor caller\n",
             ),
@@ -1841,6 +1841,24 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -
                     any(s in out_r.lower() for s in expect_subs),
                     f"{label} rust msg: {out_r}",
                 )
+        # Positive Stage 3 control: passing prefix `st[0..16]` of `inout 32` to `h16` (`inout 16`)
+        # is sound and accepted by both verifiers.
+        with self.subTest(wire_pos_c="9b_prefix_subslice"):
+            stmt32 = (
+                helper16
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 9 .call h16\n"
+                "i 9 13 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 13 14 .ret\n"
+                "arg st inout 32\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 32) (with (name st) (num 0) (num 7))\n"
+                "stack 16\n"
+            )
+            ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt32, "for h16\nfor caller\n")
+            self.assertTrue(ok_l, f"accord-verify-lean refused 9b_prefix_subslice: {out_l}")
+            self.assertTrue(ok_r, f"accord-verify-rust refused 9b_prefix_subslice: {out_r}")
 
     def test_12_phase2_local_stack_arenas_and_native_exec(self):
         """Phase 2 Controls P1, P2, P4: local stack mutable byte arenas (`var st: [N]u8`)

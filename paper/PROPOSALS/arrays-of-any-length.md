@@ -1,6 +1,6 @@
 # Proposal: an array of any length that may change
 
-Status: accepted. Stages 0 to 2 (Section 7) are built, with both verifiers and the theorems. Sections 1 to 6 are the proposal as it was decided: "today" in them is the day before.
+Status: accepted. Stages 0 to 3 (Section 7) are built, with both verifiers and the theorems. Sections 1 to 6 are the proposal as it was decided: "today" in them is the day before.
 
 ## 1. Motivation
 

@@ -340,7 +340,7 @@ fn spec_val_scoped(n: usize, v: &SpecVal) -> bool {
         SpecVal::Row(r) | SpecVal::Bit(r) => r.max_var() <= n,
         SpecVal::Items(l) => l.iter().all(|v| spec_val_scoped(n, v)),
         SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,
-        SpecVal::Slice(_, o, l) => o.max_var() <= n && l.max_var() <= n,
+        SpecVal::Slice(_, o, l) | SpecVal::InSlice(_, o, l) => o.max_var() <= n && l.max_var() <= n,
         SpecVal::Made(list) => list.env.iter().all(|(_, v)| spec_val_scoped(n, v)),
         SpecVal::Call(_, args) | SpecVal::MutCall(_, _, args) => args.iter().all(|v| spec_val_scoped(n, v)),
         SpecVal::Put(base, o, v) => spec_val_scoped(n, base) && o.max_var() <= n && v.max_var() <= n,

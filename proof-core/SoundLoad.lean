@@ -964,7 +964,7 @@ decreasing_by subst_vars; simp only [SVal.put.sizeOf_spec]; omega
 
 theorem Sym.lay_terms (s : Sym) (a : Area) (lo : Row) (n : Nat) (quiet : Bool) : ∀ v : SVal, (s.lay a lo n quiet v).terms = s.terms
   | .put base _ _ => Sym.lay_terms s a lo n quiet base
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .inRun _ | .mutCall _ _ _ | .made _ _ _ _ _ _ | .items _ => rfl
+  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .inRun _ | .inSlice _ _ _ | .mutCall _ _ _ | .made _ _ _ _ _ _ | .items _ => rfl
 
 theorem WF.lay {s : Sym} (wf : WF ctx s) {a : Area} {lo : Row} {n : Nat} {quiet : Bool} (blo : bounded s.nvars lo) (v : SVal) (hb : v.bounded s.nvars) :
     WF ctx (s.lay a lo n quiet v) ∧ (s.lay a lo n quiet v).nvars = s.nvars := by

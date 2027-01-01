@@ -284,7 +284,7 @@ impl Says {
 
 /// The bytes from `lo` to before `hi` of the run number `w` of those given to write are as they were at entry, as many of them as it has (nobody changes one that
 /// lies before or after it): the newest piece that may have some of them has them all, and says so. `quiet`: and they do not depend on what is kept out of the trace. (`Core.asAtEntry`)
-fn as_at_entry(st: &SymState, w: usize, len: RegionLen, lo: &Row, hi: &Row, quiet: bool) -> bool {
+pub fn as_at_entry(st: &SymState, w: usize, len: RegionLen, lo: &Row, hi: &Row, quiet: bool) -> bool {
     let Some(p) = st.mem.iter().find(|p| p.area == Area::Out(w) && !p.apart(&st.facts, lo, hi)) else { return false };
     let from_start = p.lo.v.is_empty() && p.lo.c.is_zero();
     p.says.iter().any(|x| x.at_entry(w, len)) && (p.quiet || !quiet) && (from_start || at_once(&st.facts, &r_sub(lo, &p.lo)))

@@ -478,6 +478,9 @@ private theorem isFlatBytes_list {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
   | .inRun w, _ => by
     simp only [semv]
     split <;> exact ⟨_, rfl, fun z hz => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hz; trivial⟩
+  | .inSlice w off len, _ => by
+    simp only [semv]
+    split <;> exact ⟨_, rfl, fun z hz => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hz; trivial⟩
   | .mutCall _ f args, _ =>
     ⟨(mutCallBytes ctx.defs f (semvList ctx s0 ρ args)).map fun b : Nat => .int b, rfl,
       fun z hz => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hz; trivial⟩
@@ -507,6 +510,7 @@ theorem envNonnegB_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
       | bool _ => trivial
       | made _ _ _ _ _ _ => exact Val.nonneg_bytes _
       | inRun _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
+      | inSlice _ _ _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
       | put base pv vv =>
         cases hml : mutValLen ctx base with
         | none => simp [SVal.valid, hml] at hsv
