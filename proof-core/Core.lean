@@ -4806,7 +4806,7 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
     let inside := constOf s.facts (Lin.sub z first)                 -- (how many of these end in it too)
     let last := if over = 0 || inside.any (· < 0) then [] else [Owed.element z]
     let j := Lin.var s.nvars                                        -- (one that stands for all of these)
-    let own : Sym := { s with nvars := s.nvars + 1, facts := [j, Lin.sub (Lin.const ((m.list.n : Int) - 1)) j, Lin.sub j first, Lin.sub (Lin.sub z j) (Lin.const 1)] ++ s.facts }
+    let own (_ : Unit) : Sym := { s with nvars := s.nvars + 1, facts := [j, Lin.sub (Lin.const ((m.list.n : Int) - 1)) j, Lin.sub j first, Lin.sub (Lin.sub z j) (Lin.const 1)] ++ s.facts }
     if p.says.any fun y => y.list? ctx == some (m.list, Lin.const m.o) then pure last
     else match p.says.findSome? fun y => (y.list? ctx).filter fun (l, st) =>
         l.eb == m.list.eb && decide (m.list.n ≤ l.n) && st == Lin.const m.o && !l.writtenOut && !m.list.writtenOut, inside with
@@ -4815,7 +4815,7 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
       | some v, some _, true => pure (.run v first n.toNat :: last)
       | _, _, _ => pure ((List.range n.toNat).map (fun k => .element (Lin.add first (Lin.const (k : Nat)))) ++ last)
     | none, none => do
-      let (x, own) ← p.read ctx own (Lin.add (Lin.const m.o) (Lin.scale (m.list.eb : Int) j)) m.list.eb
+      let (x, own) ← p.read ctx (own ()) (Lin.add (Lin.const m.o) (Lin.scale (m.list.eb : Int) j)) m.list.eb
       pure ((← sameElement ctx m.list j (.val (.lin x)) own) ++ last)
     | some (l, _), _ => do
       valuesNonneg s (l.env.map (·.2))
@@ -4824,7 +4824,7 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
         | some n => pure ((List.range n.toNat).map (fun k => .alike l (Lin.add first (Lin.const (k : Nat)))) ++ last)
         | none => refuse "each is only for ranges of at most 32 elements"
       else do
-        let (x, own) ← l.at ctx j own
+        let (x, own) ← l.at ctx j (own ())
         pure ((← sameElement ctx m.list j x own) ++ last)
   | _, _, _ => refuse (notKnown m.a)
 
