@@ -8,10 +8,10 @@ use num_traits::ToPrimitive;
 
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Row};
 use crate::accord_read::{atom, s_name, s_num, slist};
-use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, DEEP, LIST};
+use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, LIST};
 use crate::memory::{Area, Piece, Says};
 use crate::outputs::NO_LIST;
-use crate::parser::{ProofStream, SExpr};
+use crate::parser::{DefDecl, ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
 
 /// A list of `count` numbers of `elem` bytes each. Number `x` is what `body` gives, the names of `env` standing for these values. (`Core.Each`)
@@ -288,7 +288,7 @@ pub fn promised(
     quiet: bool, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let lo = r_const_i64(at);
-    let followed = if !is_value(e) && is_each(ctx, DEEP, BYTES, e) {
+    let followed = if !is_value(e) && is_each(ctx, e) {
         Followed::List((in_order(env), e))
     } else {
         eval_mut(ctx, n, MutMode::Place(true), 200, env, st, e, stream)?
@@ -311,65 +311,88 @@ pub fn promised(
     Ok(())
 }
 
-/// Does `e` evaluate to a list/byte-run (rather than a scalar number)? (`Core.returnsList`)
-fn returns_list(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
-    if fuel == 0 { return false; }
+/// Puts the definitions that an expression uses, with the language's own, among `names`. (`Core.SExpr.calls`)
+fn calls(e: &SExpr, names: &mut Vec<String>) {
+    if let ("call", [f, ..]) = parts(e) { names.extend(f.as_atom().map(str::to_string)); }
+    e.as_list().into_iter().flatten().for_each(|x| calls(x, names));
+}
+
+/// Puts there the definitions that an expression is a use of in the end: behind its `let`s, either way of an `if`, and in what `le_bytes` is given.
+/// (`Core.SExpr.ends`)
+fn ends(e: &SExpr, names: &mut Vec<String>) {
+    match parts(e) {
+        ("let", [_, _, rest]) => ends(rest, names),
+        ("ifx", [_, a, b]) => {
+            ends(a, names);
+            ends(b, names);
+        }
+        ("call", [f, _, x]) if f.as_atom() == Some("le_bytes") => ends(x, names),
+        ("call", [f, ..]) => names.extend(f.as_atom().map(str::to_string)),
+        _ => {}
+    }
+}
+
+/// The definitions that `next` names in an expression, and in the text of one that it has named: each is looked at once. (`Core.reached`)
+fn reached<'c>(ctx: &'c FnCtx<'_>, next: fn(&SExpr, &mut Vec<String>), e: &SExpr) -> HashMap<&'c str, &'c DefDecl> {
+    let (mut names, mut found) = (vec![], HashMap::new());
+    next(e, &mut names);
+    while let Some(f) = names.pop() {
+        if let Some((f, d)) = ctx.defs.get_key_value(&f) {
+            if found.insert(f.as_str(), d).is_none() { next(&d.body, &mut names); }
+        }
+    }
+    found
+}
+
+/// Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? (`Core.comesTo`)
+pub fn comes_to(ctx: &FnCtx<'_>, f: &str, e: &SExpr) -> bool {
+    reached(ctx, ends, e).contains_key(f)
+}
+
+/// Is it a list in the end, by its text? (`Core.SExpr.isList`)
+fn is_list(e: &SExpr) -> bool {
     match parts(e) {
         ("list", _) | ("each", [_, _, _, _]) | ("slice", [_, _, _]) | ("with", [_, ..]) => true,
-        ("let", [_, _, rest]) => returns_list(ctx, fuel, rest),
-        ("ifx", [_, a, b]) => returns_list(ctx, fuel, a) || returns_list(ctx, fuel, b),
-        ("call", [f, ..]) => match f.as_atom().unwrap_or("") {
-            "le_bytes" => true,
-            fname if is_native(fname) => false,
-            fname => ctx.defs.get(fname).is_some_and(|d| !uses(&d.body, fname) && returns_list(ctx, fuel - 1, &d.body)),
-        },
+        ("let", [_, _, rest]) => is_list(rest),
+        ("ifx", [_, a, b]) => is_list(a) || is_list(b),
+        ("call", [f, ..]) => f.as_atom() == Some("le_bytes"),
         _ => false,
     }
 }
 
-/// Can `eval_sexpr` evaluate `e` without branching on `ifx`, hitting an `each`, entering a recursive definition,
-/// or calling a composed list-returning definition whose body is not `is_written`? (`Core.pureVal`)
-fn pure_val(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
-    if fuel == 0 { return false; }
+/// Is it worked out without a choice: with no `if` in it, and no list made thing by thing? (`Core.SExpr.isPlain`)
+fn is_plain(e: &SExpr) -> bool {
     match parts(e) {
-        ("name", _) | ("num", _) => true,
         ("ifx", [_, _, _]) | ("each", [_, _, _, _]) => false,
-        ("call", [f, args @ ..]) => {
-            let fname = f.as_atom().unwrap_or("");
-            args.iter().all(|a| pure_val(ctx, fuel, a))
-                && (is_native(fname)
-                    || ctx.defs.get(fname).is_some_and(|d| {
-                        !uses(&d.body, fname)
-                            && (is_written(&d.body) || !returns_list(ctx, fuel - 1, &d.body))
-                            && pure_val(ctx, fuel - 1, &d.body)
-                    }))
-        }
-        ("let", [_, a, b]) | ("bin", [_, a, b]) | ("index", [a, b]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b),
-        ("slice", [a, b, c]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b) && pure_val(ctx, fuel, c),
-        ("list", xs) => xs.iter().all(|x| pure_val(ctx, fuel, x)),
-        ("with", [a, ps @ ..]) => pure_val(ctx, fuel, a) && ps.iter().all(|p| pure_val(ctx, fuel, p)),
-        _ => e.as_list().is_none_or(|xs| xs.iter().all(|x| pure_val(ctx, fuel, x))),
+        _ => e.as_list().is_none_or(|xs| xs.iter().all(is_plain)),
     }
 }
 
-/// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? (`Core.isEach`)
-pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: usize, e: &SExpr) -> bool {
-    if fuel == 0 { return false; }
+/// Is it worked out without a choice, with the definitions that it uses? None of them uses itself, or gives a list that is not written out. (`Core.pureVal`)
+fn pure_val(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
+    let gives_list = |e: &SExpr| is_list(e) || reached(ctx, ends, e).values().any(|d| is_list(&d.body));
+    is_plain(e) && reached(ctx, calls, e).iter().all(|(f, d)| is_plain(&d.body) && !uses(&d.body, f) && (is_written(&d.body) || !gives_list(&d.body)))
+}
+
+/// Is each of its ends a list made thing by thing, an array or a list written out, or the use of a definition? What comes before is worked out without a
+/// choice. (`Core.endsEach`)
+fn ends_each(ctx: &FnCtx<'_>, of: usize, e: &SExpr) -> bool {
     match parts(e) {
-        ("let", [_, val, rest]) => pure_val(ctx, fuel, val) && is_each(ctx, fuel, of, rest),
-        ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
+        ("let", [_, val, rest]) => pure_val(ctx, val) && ends_each(ctx, of, rest),
+        ("ifx", [_, a, b]) => ends_each(ctx, of, a) && ends_each(ctx, of, b),
         ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
-            f if is_native(f) => given_of(of, f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
-            f => args.iter().all(|a| pure_val(ctx, fuel, a)) && gives_each(ctx, fuel - 1, of, f),
+            f if is_native(f) => given_of(of, f, args).is_some_and(|(of, e)| ends_each(ctx, of, e)),
+            f => ctx.defs.contains_key(f) && args.iter().all(|a| pure_val(ctx, a)),
         },
-        ("list", elems) => elems.iter().all(|x| pure_val(ctx, fuel, x)),
+        ("list", elems) => elems.iter().all(|x| pure_val(ctx, x)),
         _ => things_of(of, e).is_some() || is_array(e),
     }
 }
 
-/// Is what the definition `f` gives such a list, by its text? What a definition gives that uses itself is one value.
-fn gives_each(ctx: &FnCtx<'_>, fuel: usize, of: usize, f: &str) -> bool {
-    ctx.defs.get(f).is_some_and(|d| !uses(&d.body, f) && is_each(ctx, fuel, of, &d.body))
+/// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? What a definition gives
+/// that uses itself is one value. (`Core.isEach`)
+pub fn is_each(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
+    ends_each(ctx, BYTES, e) && reached(ctx, ends, e).iter().all(|(f, d)| !uses(&d.body, f) && ends_each(ctx, BYTES, &d.body))
 }
 
 /// The head of an expression, and what comes after it.

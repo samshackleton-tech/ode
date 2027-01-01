@@ -743,8 +743,8 @@ structure Advice where
   returned : Sym → Ensure → String := fun _ _ => "value"
   deriving Inhabited
 
-/-- How many definitions deep a text is looked at. -/
-def DEEP : Nat := 8
+/-- So many uses of definitions may be opened one inside another. -/
+def DEEP : Nat := 64
 
 /-- The instructions by their places, so that the one at a place is found at once. -/
 def indexed (code : List (Nat × Instr)) : Std.HashMap Nat Instr := code.foldr (fun p m => m.insert p.1 p.2) ∅
@@ -3011,19 +3011,28 @@ def constDefNum (d : Def) (vs : List SVal) : Option Int :=
 
 A 32-bit word is an integer in `0..2^32`. On symbols it is an `SVal.lin` row below `2^32`. -/
 
-/-- Does an expression use the definition `fnName`? -/
-def exprCallsFn (fnName : String) : SExpr → Bool
-  | .num _ | .name _ | .nil => false
-  | .bin _ a b => exprCallsFn fnName a || exprCallsFn fnName b
-  | .ifx c a b => exprCallsFn fnName c || exprCallsFn fnName a || exprCallsFn fnName b
-  | .index a i => exprCallsFn fnName a || exprCallsFn fnName i
-  | .call f args => f == fnName || exprCallsFn fnName args
-  | .list xs => exprCallsFn fnName xs
-  | .cons a rest => exprCallsFn fnName a || exprCallsFn fnName rest
-  | .letx _ e rest => exprCallsFn fnName e || exprCallsFn fnName rest
-  | .each e _ a b => exprCallsFn fnName e || exprCallsFn fnName a || exprCallsFn fnName b
-  | .slice a lo hi => exprCallsFn fnName a || exprCallsFn fnName lo || exprCallsFn fnName hi
-  | .withx a puts => exprCallsFn fnName a || exprCallsFn fnName puts
+/-- The definitions that an expression uses, with the language's own. -/
+def SExpr.calls : SExpr → List String
+  | .num _ | .name _ | .nil => []
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => a.calls ++ b.calls
+  | .ifx a b c | .each a _ b c | .slice a b c => a.calls ++ b.calls ++ c.calls
+  | .call f args => f :: args.calls
+  | .list xs => xs.calls
+
+/-- Does the definition use itself? -/
+def Def.usesItself (d : Def) : Bool := d.body.calls.contains d.name
+
+/-- Of the definitions `left`, those that are named, and those that `next` names in the text of one of them: each is looked at once. -/
+def reached (next : SExpr → List String) (left : List Def) : List String → List Def
+  | [] => []
+  | f :: more =>
+    match h : left.find? (·.name == f) with
+    | some d => d :: reached next (left.filter (·.name != f)) (next d.body ++ more)
+    | none => reached next left more
+  termination_by names => (left.length, names.length)
+  decreasing_by
+    · exact Prod.Lex.left _ _ (by simpa using ⟨d, List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩)
+    · exact Prod.Lex.right _ (Nat.lt_succ_self _)
 
 /-- Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
 array's address, the number of the word, and from which of its bytes on. -/
@@ -3475,7 +3484,7 @@ def openCallWith (ctx : Ctx) (deeper : Deeper) (s : Sym) (c : SCall) : V (Sym ×
 /-- Opening a use of a definition, the uses met inside it opened in turn where the proof says so, to so many deep. -/
 def opener (ctx : Ctx) : Nat → Deeper
   | 0 => ⟨fun _ _ => refuse "definitions opened one inside another, too many deep", fun _ _ _ => refuse "definitions opened one inside another, too many deep"⟩
-  | n + 1 => ⟨openCallWith ctx (opener ctx n), sevalWith ctx (opener ctx n) false⟩
+  | n + 1 => ⟨fun s c => openCallWith ctx (opener ctx n) s c, fun env s e => sevalWith ctx (opener ctx n) false env s e⟩      -- (each made when it is needed)
 
 /-- Where a value becomes held (the result of a call; an element of a list a definition makes, read): the proof says whether it is
 held, or its definition opened. `heldAs`: a row the value has already (a call's result); held, it is that row. The question says that it
@@ -4597,58 +4606,50 @@ def SExpr.isArray : SExpr → Bool
   | .name _ | .slice (.name _) _ _ => true
   | _ => false
 
-/-- Does `e` evaluate to a list/byte-run (rather than a scalar number)? -/
-def returnsList (ctx : Ctx) : Nat → SExpr → Bool
-  | 0, _ => false
-  | fuel + 1, e =>
-    let rec go : SExpr → Bool
-      | .list _ | .each _ _ _ _ | .slice _ _ _ | .withx _ _ => true
-      | .letx _ _ rest => go rest
-      | .ifx _ a b => go a || go b
-      | .call f _ =>
-        if f == "le_bytes" then true
-        else if native f then false
-        else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && returnsList ctx fuel d.body
-      | _ => false
-    go e
+/-- The definitions that an expression is a use of in the end: behind its `let`s, either way of an `if`, and in what `le_bytes` is given. -/
+def SExpr.ends : SExpr → List String
+  | .letx _ _ rest => rest.ends
+  | .ifx _ a b => a.ends ++ b.ends
+  | .call "le_bytes" (.cons _ (.cons e .nil)) => e.ends
+  | .call f _ => [f]
+  | _ => []
 
-/-- Can `seval` evaluate `e` without branching on `ifx`, hitting an `each`, entering a recursive definition,
-or calling a composed list-returning definition whose body is not `.isWritten`? -/
-def pureVal (ctx : Ctx) : Nat → SExpr → Bool
-  | 0, _ => false
-  | fuel + 1, e =>
-    let rec go : SExpr → Bool
-      | .name _ | .num _ | .nil => true
-      | .ifx _ _ _ | .each _ _ _ _ => false
-      | .bin _ a b | .index a b | .cons a b => go a && go b
-      | .slice a b c => go a && go b && go c
-      | .list a => go a
-      | .letx _ a b => go a && go b
-      | .withx a b => go a && go b
-      | .call f args =>
-        go args && (native f || (findDef ctx.defs f).any fun d =>
-          !exprCallsFn f d.body && (d.body.isWritten || !returnsList ctx fuel d.body) && pureVal ctx fuel d.body)
-    go e
+/-- Is it a list in the end, by its text? -/
+def SExpr.isList : SExpr → Bool
+  | .list _ | .each _ _ _ _ | .slice _ _ _ | .withx _ _ => true
+  | .letx _ _ rest => rest.isList
+  | .ifx _ a b => a.isList || b.isList
+  | .call f _ => f == "le_bytes"
+  | _ => false
+
+/-- Is it worked out without a choice: with no `if` in it, and no list made thing by thing? -/
+def SExpr.isPlain : SExpr → Bool
+  | .name _ | .num _ | .nil => true
+  | .ifx _ _ _ | .each _ _ _ _ => false
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => a.isPlain && b.isPlain
+  | .slice a b c => a.isPlain && b.isPlain && c.isPlain
+  | .list a | .call _ a => a.isPlain
+
+/-- Is it worked out without a choice, with the definitions that it uses? None of them uses itself, or gives a list that is not written out. -/
+def pureVal (ctx : Ctx) (e : SExpr) : Bool :=
+  e.isPlain && (reached SExpr.calls ctx.defs e.calls).all fun d => d.body.isPlain && !d.usesItself &&
+    (d.body.isWritten || !(d.body.isList || (reached SExpr.ends ctx.defs d.body.ends).any (·.body.isList)))
+
+/-- Is each of its ends a list made thing by thing, an array or a list written out, or the use of a definition? What comes before is worked out without a choice. -/
+def endsEach (ctx : Ctx) (of : Nat) : SExpr → Bool
+  | .letx _ val rest => pureVal ctx val && endsEach ctx of rest
+  | .ifx _ a b => endsEach ctx of a && endsEach ctx of b
+  | .call "le_bytes" (.cons (.num size) (.cons inner .nil)) =>
+    of == 1 && (size == 1 || size == 2 || size == 4 || size == 8) && endsEach ctx size.toNat inner
+  | .call f args => !native f && (findDef ctx.defs f).isSome && pureVal ctx args
+  | e => (thingsOf of e).isSome || match e with
+    | .list xs => pureVal ctx xs
+    | e => e.isArray
 
 /-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? What a definition gives
 that uses itself is one value. -/
-def isEach (ctx : Ctx) : Nat → Nat → SExpr → Bool
-  | 0, _, _ => false
-  | fuel + 1, of, e =>
-    let rec go (of : Nat) : SExpr → Bool
-      | .letx _ val rest => pureVal ctx (fuel + 1) val && go of rest
-      | .ifx _ a b => go of a && go of b
-      | .call "le_bytes" (.cons (.num size) (.cons inner .nil)) =>
-        match of with
-        | 1 => (size == 1 || size == 2 || size == 4 || size == 8) && go (size.toNat) inner
-        | _ => false
-      | .call f args =>
-        if native f then false
-        else pureVal ctx (fuel + 1) args && (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
-      | e => (thingsOf of e).isSome || match e with
-        | .list xs => pureVal ctx (fuel + 1) xs
-        | e => e.isArray
-    go of e
+def isEach (ctx : Ctx) (e : SExpr) : Bool :=
+  endsEach ctx 1 e && (reached SExpr.ends ctx.defs e.ends).all fun d => !d.usesItself && endsEach ctx 1 d.body
 
 /-- The value that `e` is, an array or a list written out of such things, as a list made thing by thing. -/
 def valueOf (ctx : Ctx) (errMsg : String) (of : Nat) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (Each × Sym) := do
@@ -4911,15 +4912,7 @@ def mutArgsEq (facts : Facts) : List SVal → List SVal → V Unit
 end
 
 /-- Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? -/
-def comesTo (ctx : Ctx) (f : String) : Nat → SExpr → Bool
-  | 0, _ => false
-  | fuel + 1, e =>
-    let rec go : SExpr → Bool
-      | .letx _ _ rest => go rest
-      | .ifx _ a b => go a || go b
-      | .call g _ => g == f || (!native g && (findDef ctx.defs g).any fun d => comesTo ctx f fuel d.body)
-      | _ => false
-    go e
+def comesTo (ctx : Ctx) (f : String) (e : SExpr) : Bool := (reached SExpr.ends ctx.defs e.ends).any (·.name == f)
 
 /-- The definitions that a value is made of. -/
 def SVal.uses : SVal → List String
@@ -4944,7 +4937,7 @@ def evalMutArg (ctx : Ctx) (actBase : SVal) : Nat → Sym → SRes → V (SVal �
     match findAnyMutCallIn s.facts c.f c.args actBase with
     | some m => pure (m, s)
     | none =>
-      match (findDef ctx.defs c.f).filter fun d => d.params.length == c.args.length && !exprCallsFn c.f d.body && actBase.uses.any fun g => comesTo ctx g DEEP d.body with
+      match (findDef ctx.defs c.f).filter fun d => d.params.length == c.args.length && !d.usesItself && actBase.uses.any fun g => comesTo ctx g d.body with
       | some d => throughLets ctx (evalMutArg ctx actBase fuel) (d.params.zip c.args) s d.body
       | none => argumentV ctx (opener ctx DEEP) s (.tail c hi)
   | _, s, r => argumentV ctx (opener ctx DEEP) s r
@@ -5124,7 +5117,7 @@ to it, it is that array with these places replaced. -/
 def opened (ctx : Ctx) (n : Nat) (s : Sym) (whole : SVal) (e : SExpr) : V (SVal × Sym) :=
   match whole with
   | .mutCall _ f vs =>
-    match (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    match (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f e with
     | some d => do
       match ← evalMut ctx n (.place true) MUT_FUEL (d.params.zip vs) s d.body with
       | (.inl v, s) => pure (v, s)
@@ -5148,7 +5141,7 @@ def sameAt (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (a : Area) (o : I
 /-- Is what an output holds known as what a definition gives that the text comes to? -/
 def standsAs (ctx : Ctx) (s : Sym) (w n : Nat) (e : SExpr) : Bool :=
   match baseAt ctx s (.out w) (Lin.const 0) n false s.mem with
-  | some (.mutCall _ f _) => comesTo ctx f DEEP e
+  | some (.mutCall _ f _) => comesTo ctx f e
   | _ => false
 
 /-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is one value, and is compared at once
@@ -5158,7 +5151,7 @@ def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
     let stands := standsAs ctx s w n e.value
-    let one := (stands || !isEach ctx DEEP 1 e.value) && e.lo == .num 0 && e.hi == .num (n : Int)
+    let one := (stands || !isEach ctx e.value) && e.lo == .num 0 && e.hi == .num (n : Int)
     let list (names : List (String × SVal)) (x : SExpr) (s : Sym) := do
       let (l, _, s) ← eachOf ctx NO_LIST LIST 1 names s x
       let (o, s) ← evalEnsureBounds ctx env s e (l.n * l.eb)
@@ -7051,7 +7044,7 @@ def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a 
   let list (env : List (String × SVal)) (s : Sym) (e : SExpr) := do
     let (l, by_, s) ← eachOf ctx NO_LIST LIST 1 env s e
     pure (says [l.says ctx by_ (Lin.const lo)] s)
-  if !e.isValue && isEach ctx DEEP 1 e then list env s e
+  if !e.isValue && isEach ctx e then list env s e
   else match ← evalMut ctx n (.place true) MUT_FUEL env s e with
     | (.inl v, s) => match v with
       | .mutCall _ f vs => pure (says (listsBy ctx f vs n lo ++ [.value v (Lin.const lo)]) s)
@@ -7751,7 +7744,7 @@ def Sym.general (ctx : Ctx) (p : Place) (s : Sym) : Sym :=
 def PlaceArray.place (ctx : Ctx) (c : PlaceArray) : Option (Area × Int × Nat) := arrayAt ctx c.array
 
 /-- Is it a list, by its text? Then it is shown element by element, and any part of it may be said. Any other is one value, of which all has to be said. -/
-def PlaceArray.isList (ctx : Ctx) (c : PlaceArray) : Bool := isEach ctx DEEP 1 c.what
+def PlaceArray.isList (ctx : Ctx) (c : PlaceArray) : Bool := isEach ctx c.what
 
 /-- Why it is refused that what the array holds there may show in the trace. -/
 def PlaceArray.mayShow (p : Place) (c : PlaceArray) : String :=

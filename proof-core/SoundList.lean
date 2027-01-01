@@ -2413,7 +2413,7 @@ theorem opened_shape {ctx : Ctx} {n : Nat} {s s' : Sym} {whole v : SVal} {e : SE
   cases whole with
   | mutCall len f vs =>
     simp only [opened] at h
-    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f e with
     | some d =>
       simp only [hq] at h
       obtain ⟨⟨r, s1⟩, _, h1, h⟩ := V.bind_ok h
@@ -2431,7 +2431,7 @@ theorem opened_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   cases whole with
   | mutCall len f vs =>
     simp only [opened] at h
-    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f DEEP e with
+    cases hq : (findDef ctx.defs f).filter fun d => d.body.isReplaced && !comesTo ctx f e with
     | some d =>
       simp only [hq] at h
       have hd : findDef ctx.defs f = some d := (Option.filter_eq_some_iff.mp hq).1

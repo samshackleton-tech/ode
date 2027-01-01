@@ -192,7 +192,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
       | .same a b => acc + (if a == c || b == c then 1 else 0)
       | _ => acc) 0
     let (isRec, forward) := match findDef ctx.defs c.f with
-      | some d => (if exprCallsFn c.f d.body then 1 else 0, if canForward d.body then 1 else 0)
+      | some d => (if d.usesItself then 1 else 0, if canForward d.body then 1 else 0)
       | none => (0, 0)
     let nearGoal := if goalVars.isEmpty then 0 else
       if s.spec.any (fun | .value c' v => c' == c && (rVars v).any goalVars.contains | _ => false)
@@ -279,18 +279,17 @@ def SExpr.endName : SExpr → Option String
   | .name x => some x
   | _ => none
 
+/-- What an expression is in the end: behind its `let`s (of one that is a name given by the last of them, what that stands for), either way of an `if`. -/
+def SExpr.lasts : SExpr → List SExpr
+  | .letx x a rest => rest.lasts ++ if rest.endName == some x then a.lasts else []
+  | .ifx _ a b => a.lasts ++ b.lasts
+  | e => [e]
+
 /-- Is it, by its text, an array of 32-bit elements? Then its words are what a proof goes by first. -/
-def ofWords (defs : List Def) : Nat → SExpr → Bool
-  | 0, _ => false
-  | fuel + 1, e =>
-    let rec go : SExpr → Bool
-      | .letx x a rest => go rest || (rest.endName == some x && go a)
-      | .ifx _ a b => go a || go b
-      | .call "le_bytes" (.cons (.num 4) _) => true
-      | .withx _ (.cons (.call ".u32" _) _) => true
-      | .call f _ => !native f && (findDef defs f).any fun d => ofWords defs fuel d.body
-      | _ => false
-    go e
+def ofWords (defs : List Def) (e : SExpr) : Bool :=
+  let words (e : SExpr) := e.lasts.any fun | .call "le_bytes" (.cons (.num 4) _) | .withx _ (.cons (.call ".u32" _) _) => true | _ => false
+  let uses (e : SExpr) := e.lasts.filterMap fun | .call f _ => some f | _ => none
+  words e || (reached uses defs (uses e)).any (words ·.body)
 
 /-- How to show a promise first: by its words where they stand already and show it, or where its text is of 32-bit elements and the array is not known as what it
 says; and then by its value too (`either`), if the array is known as one or the text is a list. -/
@@ -299,8 +298,8 @@ def returnWay (ctx : Ctx) (s : Sym) (e : Ensure) : String :=
   | none => "value"
   | some (w, n) =>
     let stand := s.mem.any fun p => p.area == .out w && p.hasWords
-    if (ofWords ctx.defs DEEP e.value && !standsAs ctx s w n e.value) || (stand && symEnsureBytesW ctx (s.touchNamed ctx e.run) e) then
-      if isEach ctx DEEP 1 e.value || (baseAt ctx s (.out w) (Lin.const 0) n false s.mem).isSome then "either" else "words"
+    if (ofWords ctx.defs e.value && !standsAs ctx s w n e.value) || (stand && symEnsureBytesW ctx (s.touchNamed ctx e.run) e) then
+      if isEach ctx e.value || (baseAt ctx s (.out w) (Lin.const 0) n false s.mem).isSome then "either" else "words"
     else "value"
 
 /-- The advice `odeprove` gives the verifier's rules to print. An array that is made of 32-bit elements, by the text, is first tried by its words. -/
@@ -312,8 +311,8 @@ def adviceFor (ctx : Ctx) : Advice :=
     spanSplit := fun s src o w => some (spanSplitGoals s src o w),
     specMeta := specMetaFor ctx,
     heldMeta := heldMetaFor ctx
-    named := fun x => if ofWords ctx.defs DEEP x then "words" else "value"
-    placed := fun x can => if ofWords ctx.defs DEEP x && can () then "words" else "value"
+    named := fun x => if ofWords ctx.defs x then "words" else "value"
+    placed := fun x can => if ofWords ctx.defs x && can () then "words" else "value"
     returned := returnWay ctx }
 
 /-- Extract variable indices (`>= 16`) mentioned in `gs ...` goal lines of a `need ...` refusal. -/

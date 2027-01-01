@@ -10,7 +10,7 @@ use crate::arith::{pow2, r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var,
 use crate::calls::{call_promise, name_words, put_unread};
 use crate::expr::{
     check_facts, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, pop_words, row_plain_eq, same_at, suppose,
-    words_stand_at, Followed, MutMode, NamedList, DEEP, LIST,
+    words_stand_at, Followed, MutMode, NamedList, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{load_at, lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
@@ -130,7 +130,7 @@ impl PlaceArray {
 
     /// Is it a list, by its text? Then it is shown element by element, and any part of it may be said. Any other is one value, of which all has to be said.
     fn is_list(&self, ctx: &FnCtx<'_>) -> bool {
-        is_each(ctx, DEEP, BYTES, &self.what)
+        is_each(ctx, &self.what)
     }
 
     /// Why it is refused that what the array holds there may show in the trace.

@@ -12,7 +12,7 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, wrap_by, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::lists::{in_order, indexed, is_written, thing_by_thing, Each};
+use crate::lists::{comes_to, in_order, indexed, is_written, thing_by_thing, Each};
 use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, Says};
 use crate::accord_read::parts;
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
@@ -3594,7 +3594,8 @@ pub fn pop_words(stream: &mut ProofStream<'_>) -> Result<bool, String> {
 // Place / loop invariant helpers (`wrote` range)
 // ---------------------------------------------------------------------------
 
-pub const DEEP: usize = 8;
+/// So many uses of definitions may be opened one inside another. (`Core.DEEP`)
+pub const DEEP: usize = 64;
 
 pub const NO_NUMBER: &str = "a number is expected (or a use of a definition whose value is held)";
 
@@ -3640,7 +3641,7 @@ fn eval_mut_arg(
     if let Some(found) = find_any_mut_call_in(&st.facts, f, args, act_base) {
         return Ok(found);
     }
-    let follow = |d: &&DefDecl| d.params.len() == args.len() && !uses(&d.body, f) && made_of(act_base, &|g| comes_to(ctx, g, DEEP, &d.body));
+    let follow = |d: &&DefDecl| d.params.len() == args.len() && !uses(&d.body, f) && made_of(act_base, &|g| comes_to(ctx, g, &d.body));
     let Some(def) = ctx.defs.get(f).filter(follow) else { return argument_v(ctx, st, raw, hi, Some(stream)) };
     let mut env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(args.iter().cloned()).collect();
     let mut text = &def.body;
@@ -3857,25 +3858,11 @@ fn is_replaced(e: &SExpr) -> bool {
     }
 }
 
-/// Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? (`Core.comesTo`)
-pub fn comes_to(ctx: &FnCtx<'_>, f: &str, fuel: usize, e: &SExpr) -> bool {
-    fuel > 0
-        && match crate::lists::parts(e) {
-            ("let", [_, _, rest]) => comes_to(ctx, f, fuel, rest),
-            ("ifx", [_, a, b]) => comes_to(ctx, f, fuel, a) || comes_to(ctx, f, fuel, b),
-            ("call", [g, ..]) => {
-                let g = g.as_atom().unwrap_or("");
-                g == f || !is_native(g) && ctx.defs.get(g).is_some_and(|d| comes_to(ctx, f, fuel - 1, &d.body))
-            }
-            _ => false,
-        }
-}
-
 /// An array that is known as what a definition gives, to be compared with `e`: where the definition replaces some places of an array and `e` does not come to
 /// it, it is that array with these places replaced. (`Core.opened`)
 fn opened(ctx: &FnCtx<'_>, n: usize, st: &mut SymState, whole: &SpecVal, e: &SExpr, stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
     let SpecVal::MutCall(_, f, vs) = whole else { return Ok(whole.clone()) };
-    let Some(d) = ctx.defs.get(f).filter(|d| is_replaced(&d.body) && !comes_to(ctx, f, DEEP, e)) else { return Ok(whole.clone()) };
+    let Some(d) = ctx.defs.get(f).filter(|d| is_replaced(&d.body) && !comes_to(ctx, f, e)) else { return Ok(whole.clone()) };
     let env: HashMap<String, SpecVal> = d.params.iter().cloned().zip(vs.iter().cloned()).collect();
     match eval_mut(ctx, n, MutMode::Place(true), 200, &env, st, &d.body, stream)? {
         Followed::Value(v) => Ok(v),
@@ -3886,7 +3873,7 @@ fn opened(ctx: &FnCtx<'_>, n: usize, st: &mut SymState, whole: &SpecVal, e: &SEx
 /// Is what an output holds known as what a definition gives that the text comes to? (`Core.standsAs`)
 pub fn stands_as(ctx: &FnCtx<'_>, st: &SymState, w: usize, n: usize, e: &SExpr) -> bool {
     let held = base_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem);
-    matches!(held, Some(SpecVal::MutCall(_, f, _)) if comes_to(ctx, &f, DEEP, e))
+    matches!(held, Some(SpecVal::MutCall(_, f, _)) if comes_to(ctx, &f, e))
 }
 
 /// What an array holds at `area` from `start` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing,

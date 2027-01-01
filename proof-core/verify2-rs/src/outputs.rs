@@ -240,7 +240,7 @@ pub fn check_ensures(
     }
     let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
     let mut list = (in_order(env), value);
-    if (stands_as(ctx, st, w, n, value) || !is_each(ctx, DEEP, BYTES, value)) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
+    if (stands_as(ctx, st, w, n, value) || !is_each(ctx, value)) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
         match same_at(ctx, env, st, Area::Out(w), &Int::zero(), n, value, stream)? {
             Some((_, None)) => return Ok(()),
             Some((_, Some(followed))) => list = followed,
