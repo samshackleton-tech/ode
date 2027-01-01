@@ -97,7 +97,7 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("1 where it is another number", "a0[a1] == 3 && result == 1", "a0[a1] == 4 && result == 1"),
         ("that the array may show", "(a0: []u8", "(a0: []vartime u8")]),
     ("takes a: []u8, i: u64 | returns r: u8 | requires i < len(a) - 3 | may reveal i | ensures r = a[i + 3]", [
-        ("more of the caller", "a0.len - 3", "a0.len - 4"),
+        ("more of the caller", "a1 + 3 < a0.len", "a1 + 4 < a0.len"),
         ("another element", "a0[a1 + 3]", "a0[a1 + 2]")]),
     ("takes a: []u8 | returns zero: bool | may reveal a | ensures zero = (every x in a has x = 0)", [
         ("all but the first", "f1(a0, 0) == 1", "f1(a0, 1) == 1"),
@@ -130,6 +130,43 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("the other number", "u8(a0), ", "u8(a1), "),
         ("one more", "a0 < 50", "a0 < 51"),
         ("the two bounds the other way round", "{ a0 < 50 } else { a0 < 100 }", "{ a0 < 100 } else { a0 < 50 }")]),
+    # with a sign: no number is below 0 there, and so each is so many more
+    ("takes a: i64, b: i64 | returns m: i64 | ensures m <= a and m <= b and (m = a or m = b)", [
+        ("nothing of the sign", "<= a0 +% 9223372036854775808", "<= a0"),
+        ("one that is moved by another number", "<= a0 +% 9223372036854775808", "<= a0 +% 9223372036854775807"),
+        ("one that is larger", "<= a0 +%", "<= 1 + a0 +%")]),
+    ("takes x: i32 | returns s: i32 | ensures s = (if x < 0 then -1 else if x = 0 then 0 else 1)", [
+        ("0 for what is below 0", "{ 2147483647 }", "{ 2147483648 }"),
+        ("that 0 is below 0", "< 2147483648 {", "<= 2147483648 {"),
+        ("the sign of 16 bits", "u32(a0 +% 2147483648) < 2147483648", "u16(a0 +% 32768) < 32768")]),
+    ("takes a: []u8, b: u8 | returns r: i64 | may reveal a, b | ensures if r = -1 then every x in a has x != b else a[r] = b | ensures every i in 0..<r has a[i] != b", [
+        ("the place beside it", "a0[result +% 9223372036854775808 - 9223372036854775808]", "a0[result +% 9223372036854775808 - 9223372036854775807]"),
+        ("that it is not there where r is 0", "== 9223372036854775807 &&", "== 9223372036854775808 &&"),
+        ("nothing of the places before 1", "result +% 9223372036854775808 <= 9223372036854775808 ||", "result +% 9223372036854775808 <= 9223372036854775809 ||")]),
+    ("takes a: u32, b: i16 | returns r: i64 | ensures r = a - 2 * b + 7", [
+        ("one more", "9223372036854841351", "9223372036854841352"),
+        ("b once", "u16(a1 +% 32768) * 2", "u16(a1 +% 32768) * 1")]),
+    ("takes y: i32 | returns leap: bool | ensures leap = (y mod 4 = 0 and (y mod 100 != 0 or y mod 400 = 0))", [
+        ("the remainder of the next year", "+ 52) % 100", "+ 53) % 100"),
+        ("that of another number", "% 400 == 0", "% 200 == 0")]),
+    ("takes c: i32 | returns f: i32 | requires -100 <= c <= 100 | ensures f = (c * 9) div 5 + 32", [
+        ("one more", "* 9 + 3) / 5", "* 9 + 8) / 5"),
+        ("a quotient that is rounded elsewhere", "* 9 + 3) / 5", "* 9 + 2) / 5")]),
+    # where the last place may be below the first, and sums in which something is taken away
+    ("takes a: []u8 | returns sorted: bool | may reveal a | ensures sorted = (every i in 0..<len(a) - 1 has a[i] <= a[i + 1])", [
+        ("nothing of the last two", "if a0.len <= a1 + 1 { 1 }", "if a0.len <= a1 + 2 { 1 }"),
+        ("nothing of the first two", "f0(a0, 0) == 1", "f0(a0, 1) == 1")]),
+    ("takes a: []u8, n: u64 | returns k: u64 | requires n <= len(a) | ensures every i in 0..<k - n has a[i + n] = 0", [
+        ("nothing where n is smaller than k", "result <= a1 ||", "a1 <= result ||"),
+        ("one place less", "result - a1) == 1", "result - a1 - 1) == 1")]),
+    # what is asked of the caller
+    ("takes a: u64, b: u64 | returns q: u64 | requires b != 0 | ensures q = a div b", [
+        ("more", "a1 < 0 || 0 < a1", "a1 < 0 || 1 < a1")]),
+    ("takes x: u64, mode: u8, c: bool | returns r: u64 | requires mode = 0 or mode = 1 | requires if c then x < 5 else x != 7 | ensures r = x", [
+        ("one of the two", "u8(a1) == 0 || u8(a1) == 1", "u8(a1) == 0"),
+        ("another number", "u8(a1) == 0 || u8(a1) == 1", "u8(a1) == 0 || u8(a1) == 2"),
+        ("the flag the other way round", "u8(a2) == 1 && a0 < 5", "u8(a2) == 0 && a0 < 5"),
+        ("less where it is not set", "a0 < 7 || 7 < a0", "7 < a0")]),
 ]
 SMALL = "definition small(x: u8, half: bool) = (if half then x < 50 else x < 100)\n\n"
 

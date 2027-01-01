@@ -216,8 +216,8 @@ theorem items_right (R : Related K defs E env) {fuel n w : Nat} (pos : 0 < n) {e
     obtain ⟨⟨⟨⟨rfl, rfl⟩, none⟩, fx⟩, h⟩ := h
     have vars : E.vars = [] := List.eq_nil_of_length_eq_zero (R.vars.trans none)
     obtain ⟨len, all⟩ := Ode.Value.each_inv i
-    have inner (i : Nat) : Related { K with names := (v, .value (.var 0)) :: K.names, vars := 1 } defs { E with vars := [.int (i : Int)] } ((v, .int (i : Int)) :: env) := by
-      have := R.var (.int (i : Int)) (ns := (v, .value (.var 0)) :: K.names) (env' := (v, .int (i : Int)) :: env) fun {y m} h => by
+    have inner (i : Nat) : Related { K with names := (v, .value (.var 0) 0) :: K.names, vars := 1 } defs { E with vars := [.int (i : Int)] } ((v, .int (i : Int)) :: env) := by
+      have := R.var (.int (i : Int)) (ns := (v, .value (.var 0) 0) :: K.names) (env' := (v, .int (i : Int)) :: env) fun {y m} h => by
         simp only [List.lookup_cons] at h ⊢
         split at h
         · cases h; exact ⟨_, rfl, i, rfl, Has.var (by simp [vars])⟩
@@ -278,12 +278,12 @@ theorem bytes_right {defs : List Definition} {olds : List Def} {fuel : Nat} : �
         obtain ⟨e', he', hs⟩ := any_some there
         obtain ⟨u, hu, hr⟩ := i.letx
         obtain ⟨m, rfl, hm⟩ := number_right R.closed fuel hs hu
-        have named : Has defs E (.here k) (.int m) := Has.here (e := e') (by rw [R.here]; exact he') hm
+        have named : Has defs E (.here k) (.int (m - 0)) := by rw [Int.sub_zero]; exact Has.here (e := e') (by rw [R.here]; exact he') hm
         exact bytes_right h (R.name (by simp) ⟨m, rfl, named⟩ fun y u ne h => by simp only [List.lookup_cons, ne]; exact h) pos hr
       · cases h
     · -- a definition
       obtain ⟨⟨K', e', s'⟩, hi, h⟩ := any_some h
-      obtain ⟨E', env', R', i', out⟩ := inner_right R (number_right R fuel) (shows_right R fuel) hi i
+      obtain ⟨E', env', R', i', out⟩ := inner_right R (offset_right R fuel) (shows_right R fuel) hi i
       obtain ⟨ds, hds, rest⟩ := bytes_right h R' pos i'
       exact ⟨ds, out _ hds, rest⟩
     · -- an array of the caller

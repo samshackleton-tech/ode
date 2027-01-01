@@ -1,0 +1,9 @@
+extern "C" fn hex(c) = "utrjezwodqmlwaxevbefyao3cucehnkvomrccd632bj533bc3dyq" {
+    let b = c & 255
+    let none = 0xffffffff                 // -1, in the 32 bits that count
+    let number = select(b < 48, none, b -% 48)
+    let large = select(b < 65, none, b -% 55)
+    let small = select(b < 97, none, b -% 87)
+    let letter = select(b <= 70, large, select(b <= 102, small, none))
+    return select(b <= 57, number, letter)
+}

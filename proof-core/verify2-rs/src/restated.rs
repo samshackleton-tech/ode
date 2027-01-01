@@ -1,7 +1,7 @@
 //! Does a restated contract promise all that a contract of Accord 1 promises, and ask for no more?
 //!
 //! An expression of the restated contract is called `s` here, and one of Accord 1 `e`; `Known` has what the names in `s` stand for. Two numbers
-//! are compared form by form (`number`). A test is taken apart into the cases in which it has a value, each with the facts that are so in it
+//! are compared form by form (`offset`). A test is taken apart into the cases in which it has a value, each with the facts that are so in it
 //! (`cases`), and from those it is found whether `e` is true (`shows`). Where a form is not known, the answer is no. Of the same comparison in
 //! `proof-core/Accord1Same.lean` it is proved that a yes is right.
 
@@ -72,6 +72,23 @@ impl Expr {
         }
     }
 
+    /// The same where it may be below 0.
+    fn whole(&self) -> Option<Int> {
+        match self.view() {
+            (Op("-"), [a]) => Some(-a.whole()?),
+            _ => self.constant(),
+        }
+    }
+
+    /// A word of 32 bits that is turned, `x * 2**n mod 2**32 + x div 2**k` where n + k = 32: what `x` is, and 2**k.
+    fn turned(&self) -> Option<(&Expr, Int)> {
+        let (Op("+"), [Expr(Op("mod"), up), Expr(Op("div"), down)]) = self.view() else { return None };
+        let ([Expr(Op("*"), from), all], [y, low]) = (&up[..], &down[..]) else { return None };
+        let [x, high] = &from[..] else { return None };
+        let (high, all, low) = (high.constant()?, all.constant()?, low.constant()?);
+        (x == y && high * &low == power(32) && all == power(32)).then_some((x, low))
+    }
+
     /// A definition's expression with these in the places of its parameters. Only forms that definitions of the words of a cipher need.
     fn put(&self, args: &[Expr]) -> Option<Expr> {
         match &self.0 {
@@ -119,6 +136,32 @@ impl Expr {
             (Op("!="), [a, b]) => vec![op("=", a, b)],
             _ => vec![not(self)],
         }
+    }
+
+    /// The cases in which this has the value `yes`, and what is true in each of them.
+    fn cases(&self, yes: bool) -> Vec<Vec<Expr>> {
+        match self.view() {
+            (Op("not"), [a]) => a.cases(!yes),
+            (Op(o @ ("and" | "or")), [a, b]) => {
+                let (a, b) = (a.cases(yes), b.cases(yes));
+                if (*o == "and") == yes { joined(a, &b) } else { [a, b].concat() }
+            }
+            (If, [c, a, b]) => [(true, a), (false, b)].into_iter().flat_map(|(v, e)| joined(c.cases(v), &e.cases(yes))).collect(),
+            _ => vec![self.known(yes)],
+        }
+    }
+
+    /// May it be taken apart?
+    fn few(&self) -> bool {
+        fn ways(e: &Expr) -> u128 {
+            match e.view() {
+                (Op("not"), [a]) => ways(a),
+                (Op("and" | "or"), [a, b]) => ways(a).saturating_mul(ways(b)).max(ways(a).saturating_add(ways(b))),
+                (If, [c, a, b]) => ways(c).saturating_mul(ways(a).saturating_add(ways(b))),
+                _ => 1,
+            }
+        }
+        ways(self) <= CASES
     }
 
     /// Does this calculate with parameter `i` whatever the numbers are? Then it has a value only where that has one.
@@ -169,7 +212,48 @@ fn is_num(s: &SExpr, n: usize) -> bool {
     num(s) == Some(Int::from(n))
 }
 
-/// The comparison that a test is, by `<`, `<=`, `=` or `!=`, and the two that are compared; or where the test is false, the one that is true then.
+// --- Sums ---
+
+/// A number as a sum: its parts, each with how many times it counts, and a number.
+struct Sum<T> {
+    parts: Vec<(Int, T)>,
+    more: Int,
+}
+
+impl<T> Sum<T> {
+    fn one(part: T) -> Self {
+        Sum { parts: vec![(Int::from(1), part)], more: Int::from(0) }
+    }
+
+    fn known(more: Int) -> Self {
+        Sum { parts: Vec::new(), more }
+    }
+
+    fn times(mut self, n: &Int) -> Self {
+        self.parts.iter_mut().for_each(|(k, _)| *k *= n);
+        self.more *= n;
+        self
+    }
+
+    fn plus(mut self, other: Self) -> Self {
+        self.parts.extend(other.parts);
+        self.more += other.more;
+        self
+    }
+
+    fn less(self, other: Self) -> Self {
+        self.plus(other.times(&Int::from(-1)))
+    }
+}
+
+/// A part of a number there: an expression, or what a name stands for here, or how long this array is.
+enum Part<'a> {
+    There(&'a SExpr),
+    Here(&'a Expr),
+    Length(&'a Expr),
+}
+
+/// The comparison that a test is, by `<`/// The comparison that a test is, by `<`, `<=`, `=` or `!=`, and the two that are compared; or where the test is false, the one that is true then.
 fn comparison(s: &SExpr, holds: bool) -> Option<(&'static str, &SExpr, &SExpr)> {
     let ("bin", [o, a, b]) = parts(s) else { return None };
     Some(match (o.as_atom()?, holds) {
@@ -215,7 +299,7 @@ fn few(s: &SExpr) -> bool {
 }
 
 /// Each case of the one with each of the other.
-fn joined(one: Vec<Vec<Fact>>, other: &[Vec<Fact>]) -> Vec<Vec<Fact>> {
+fn joined<T: Clone>(one: Vec<Vec<T>>, other: &[Vec<T>]) -> Vec<Vec<T>> {
     one.iter().flat_map(|a| other.iter().map(move |b| [&a[..], b].concat())).collect()
 }
 
@@ -257,15 +341,30 @@ fn ends(s: &SExpr) -> Vec<(Vec<Fact>, SExpr)> {
 /// What a name of the restated contract stands for.
 #[derive(Clone, Debug, PartialEq)]
 enum Means {
-    Array(Expr, usize), // this array, as its bytes: so many for each element
-    Value(Expr),        // this number
-    Low(Expr, usize),   // a number whose lowest bytes, so many, are this one
-    Flag(Expr),         // a number whose lowest byte is 1 where this is true, and 0 where it is false
-    Bit(Expr),          // 1 where this is true, and 0 where it is false
-    Above(Expr),        // the number above this one
-    Other,              // nothing that is known here
+    Array(Expr, usize),  // this array, as its bytes: so many for each element
+    Value(Expr, Int),    // this number and so many more
+    Low(Expr, usize),    // a number whose lowest bytes, so many, are this one
+    Signed(Expr, usize), // and one whose lowest bytes, read with a sign, are this one
+    Flag(Expr),          // a number whose lowest byte is 1 where this is true, and 0 where it is false
+    Bit(Expr),           // 1 where this is true, and 0 where it is false
+    Other,               // nothing that is known here
 }
 use Means::*;
+
+impl Means {
+    /// This number, as it is.
+    fn number(e: Expr) -> Means {
+        Value(e, Int::from(0))
+    }
+
+    /// Does it speak of no variable but the first `n`?
+    fn fixed(&self, n: usize) -> bool {
+        match self {
+            Array(e, _) | Value(e, _) | Low(e, _) | Signed(e, _) | Flag(e) | Bit(e) => e.fixed(n),
+            Other => true,
+        }
+    }
+}
 
 /// What kind of value an expression surely has.
 #[derive(Clone, Copy, PartialEq)]
@@ -301,10 +400,8 @@ impl<'a> Known<'a> {
         let mut known = Known { vars: 0, ..self.clone() };
         known.given.retain(|e| e.fixed(0));
         for means in known.names.values_mut() {
-            if let Array(e, _) | Value(e) | Low(e, _) | Flag(e) | Bit(e) | Above(e) = means {
-                if !e.fixed(0) {
-                    *means = Other;
-                }
+            if !means.fixed(0) {
+                *means = Other;
             }
         }
         known
@@ -400,7 +497,7 @@ impl<'a> Known<'a> {
     fn sure(&self, depth: usize, e: &Expr) -> Option<Sure> {
         let depth = depth.checked_sub(1)?;
         let kind = |k: Option<&Kind>| match k {
-            Some(Kind::Unsigned(_)) => Some(Sure::Number),
+            Some(Kind::Unsigned(_) | Kind::Signed(_)) => Some(Sure::Number),
             Some(Kind::Bool) => Some(Sure::Truth),
             _ => None,
         };
@@ -418,6 +515,7 @@ impl<'a> Known<'a> {
             (Len, [a]) => if_so(self.array(a).is_some(), Sure::Number),
             (Index, [a, i]) => if_so(number(i) && self.is_place(a, i), Sure::Number),
             (Op("not"), [a]) => if_so(truth(a), Sure::Truth),
+            (Op("-"), [a]) => if_so(number(a), Sure::Number),
             (If, [c, a, b]) => where_(c, true, a).filter(|a| truth(c) && where_(c, false, b) == Some(*a)),
             (Op(o @ ("and" | "or")), [a, b]) => if_so(truth(a) && where_(a, *o == "and", b) == Some(Sure::Truth), Sure::Truth),
             (Op(o), [a, b]) if number(a) && number(b) => match *o {
@@ -434,70 +532,201 @@ impl<'a> Known<'a> {
     }
 
     // --- Numbers ---
+    //
+    // No number is below 0 there. So a number that has a sign here is there so many more, and what is asked of two numbers is how much more the
+    // one there is, if that is known and is the same whatever they are. They are the same number where that is 0.
+    //
+    // Each number is a sum, of parts that are compared one with one. So it does not matter in what order they are added, nor on which side of a
+    // comparison they stand.
 
-    /// **Is the value of `s`, where it has one, the number that `e` is?**
-    fn number(&self, depth: usize, e: &Expr, s: &SExpr) -> bool {
-        let Some(depth) = depth.checked_sub(1) else { return false };
-        let same = |e: &Expr, s: &SExpr| self.number(depth, e, s);
-        let found = match (parts(s), e.view()) {
-            (("num", _), (Len, [a])) => matches!(self.array(a), Some((Some(n), _)) if is_num(s, n)),
-            (("num", _), _) => e.constant().is_some_and(|n| num(s) == Some(n)),
-            (("name", _), _) => self.means(s) == Some(&Value(e.clone())),
-            (("bin", [o, a, b]), made) => match (o.as_atom().unwrap_or(""), self.means(a), made) {
-                ("%", Some(Low(low, w)), _) if low == e => num(b) == Some(power(8 * w)),
-                ("-", Some(Above(less)), _) if less == e => is_num(b, 1),
-                (">>>32", _, (Op("+"), [Expr(Op("mod"), up), Expr(Op("div"), down)])) => self.turned(depth, up, down, a, b),
-                // a word divided by 2**k is there as that word moved to the right
-                (">>32", _, (Op("div"), [x, p])) => {
-                    num(b).and_then(|k| k.to_usize()).is_some_and(|k| k < 32 && p.constant() == Some(power(k))) && same(x, a)
-                }
-                (o, _, (Op(p), [x, y])) => {
-                    let signs = [("+", "+"), ("-", "-"), ("*", "*"), ("div", "/"), ("mod", "%"), ("xor", "^"), ("bitand", "&"), ("bitor", "|")];
-                    signs.contains(&(*p, o)) && same(x, a) && same(y, b)
-                }
-                _ => false,
+    /// `e` as a sum. What is not added, taken away, or multiplied by a number that is written out, is one part.
+    fn sum<'s>(&'s self, depth: usize, e: &'s Expr) -> Sum<&'s Expr> {
+        let Some(depth) = depth.checked_sub(1) else { return Sum::one(e) };
+        let part = |e| self.sum(depth, e);
+        match e.view() {
+            _ if e.turned().is_some() => Sum::one(e),
+            (Op("+"), [a, b]) => part(a).plus(part(b)),
+            (Op("-"), [a, b]) => part(a).less(part(b)),
+            (Op("-"), [a]) => part(a).times(&Int::from(-1)),
+            (Op("*"), [a, b]) => match (a.whole(), b.whole()) {
+                (_, Some(n)) => part(a).times(&n),
+                (Some(n), _) => part(b).times(&n),
+                _ => Sum::one(e),
             },
-            // a choice: each case of the test shows which of the two it is
-            (("ifx", [test, x, y]), (If, [c, a, b])) => {
-                few(test)
-                    && [(true, x), (false, y)].into_iter().all(|(v, x)| {
-                        cases(test, v).iter().all(|facts| self.shows(depth, facts, true, c) && same(a, x) || self.shows(depth, facts, false, c) && same(b, x))
-                    })
+            (Len, [a]) => self.length(a).map_or_else(|| Sum::one(e), Sum::known),
+            // what `where` gives, if it speaks of no variable of its own
+            (Here(k), _) => self.here.get(*k).map(part).filter(|s| s.parts.iter().all(|(_, e)| e.fixed(0))).unwrap_or_else(|| Sum::one(e)),
+            _ => e.constant().map_or_else(|| Sum::one(e), Sum::known),
+        }
+    }
+
+    /// How long this array is, if its kind says that.
+    fn length(&self, a: &Expr) -> Option<Int> {
+        Some(Int::from(self.array(a)?.0?))
+    }
+
+    /// `s` as a sum. A name is what it stands for, and so is the length of an array that has one.
+    fn sum_there<'s>(&'s self, depth: usize, s: &'s SExpr) -> Sum<Part<'s>> {
+        let part = |s| self.sum_there(depth, s);
+        let one = || Sum::one(Part::There(s));
+        match parts(s) {
+            ("num", _) => num(s).map_or_else(one, Sum::known),
+            ("name", _) => match self.means(s) {
+                Some(Value(e, c)) => {
+                    let Sum { parts, more } = self.sum(depth, e);
+                    Sum { parts: parts.into_iter().map(|(k, e)| (k, Part::Here(e))).collect(), more: more + c }
+                }
+                _ => one(),
+            },
+            ("call", [f, x]) if is(f, "len") => match self.means(x) {
+                Some(Array(a, 1)) => self.length(a).filter(|_| depth > 0).map_or_else(|| Sum::one(Part::Length(a)), Sum::known),
+                _ => one(),
+            },
+            ("bin", [o, a, b]) => match (o.as_atom().unwrap_or(""), num(a), num(b)) {
+                ("+", ..) => part(a).plus(part(b)),
+                ("-", ..) => part(a).less(part(b)),
+                ("*", _, Some(n)) => part(a).times(&n),
+                ("*", Some(n), _) => part(b).times(&n),
+                _ => one(),
+            },
+            _ => one(),
+        }
+    }
+
+    /// How much more is the one sum than the other? Each part of the one has to be one of the other, as many times.
+    fn over(s: Sum<Part>, e: Sum<&Expr>, off: impl Fn(&Expr, &SExpr) -> Option<Int>) -> Option<Int> {
+        let (mut left, mut more) = (s.parts, s.more - e.more);
+        for (k, e) in e.parts {
+            let found = |(i, (j, part)): (usize, &(Int, Part))| {
+                let same = |yes: bool| yes.then(|| Int::from(0));
+                let c = if *j != k { None } else {
+                    match part {
+                        Part::There(s) => off(e, s),
+                        Part::Here(x) => same(e == *x),
+                        Part::Length(a) => same(e.0 == Len && e.1[0] == **a),
+                    }
+                };
+                Some((i, c?))
+            };
+            let (i, c) = left.iter().enumerate().find_map(found)?;
+            left.remove(i);
+            more += k * c;
+        }
+        left.is_empty().then_some(more)
+    }
+
+    /// **How much more is the value of `s`, where it has one, than the number that `e` is?**
+    fn offset(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
+        let depth = depth.checked_sub(1)?;
+        Self::over(self.sum_there(depth, s), self.sum(depth, e), |e, s| self.part(depth, e, s))
+    }
+
+    /// Is the value of `s`, where it has one, the number that `e` is?
+    fn number(&self, depth: usize, e: &Expr, s: &SExpr) -> bool {
+        self.offset(depth, e, s) == Some(Int::from(0))
+    }
+
+    /// Is it as far from `x` to `y` as from `a` to `b`? Then `x` and `y` compare as `a` and `b` do.
+    fn level(&self, depth: usize, (x, y): (&Expr, &Expr), (a, b): (&SExpr, &SExpr)) -> bool {
+        let far = self.sum(depth, y).less(self.sum(depth, x));
+        Self::over(self.sum_there(depth, b).less(self.sum_there(depth, a)), far, |e, s| self.offset(depth, e, s)) == Some(Int::from(0))
+    }
+
+    /// What is asked of two numbers, for what is one part of a sum.
+    fn part(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
+        let inside = || match e.view() {
+            (Here(k), _) => self.closed().offset(depth, self.here.get(*k)?, s),
+            (Use(k), args) => {
+                let (inside, e, s) = self.inside(depth, *k, args, s)?;
+                inside.offset(depth, e, s)
             }
-            // an element of an array, which the restated contract has as its bytes
+            _ => None,
+        };
+        let same = || (self.is_element(depth, e, s) || self.unfolded(depth, e, s)).then(|| Int::from(0));
+        self.by_form(depth, e, s).or_else(same).or_else(inside)
+    }
+
+    /// The same where both are one operation, or a choice, or this is the lowest bytes of what has a name.
+    fn by_form(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
+        let same = |yes: bool| yes.then(|| Int::from(0));
+        match (parts(s), e.view()) {
+            (("bin", [o, a, b]), made) => match (o.as_atom()?, made) {
+                (">>>32", _) => {
+                    let ((x, low), k, ("bin", [o, a, m])) = (e.turned()?, num(b)?.to_usize()?, parts(a)) else { return None };
+                    let right = 0 < k && k < 32 && low == power(k) && is(o, "%") && num(m) == Some(power(32));
+                    same(right && self.fits(depth, 4, x) && self.number(depth, x, a))
+                }
+                // What moves a number to the right by k divides it by 2**k.
+                (">>32", (Op("div"), [x, y])) => {
+                    let m = num(b)?.to_u64().filter(|k| *k < 32).map(|k| s_num(1 << k))?;
+                    self.operation(depth, "div", (x, y), (a, &m))
+                }
+                (o, (Op(p), [x, y])) => {
+                    let signs = [("*", "*"), ("div", "/"), ("mod", "%"), ("xor", "^"), ("bitand", "&"), ("bitor", "|")];
+                    signs.contains(&(*p, o)).then(|| self.operation(depth, p, (x, y), (a, b)))?
+                }
+                // one in the lowest bytes of what has the name: with a sign, it is there as `x +% 2**63`, or where it has fewer bytes, as
+                // `(x +% 2**31) % 2**32`
+                ("%", _) => match (self.means(a), parts(a)) {
+                    (Some(Low(x, w)), _) => same(x == e && num(b) == Some(power(8 * w))),
+                    (_, ("bin", [plus, x, half])) if is(plus, "+64") => match self.means(x)? {
+                        Signed(x, w) if x == e && num(b) == Some(power(8 * w)) => num(half).filter(|h| h * 2 == power(8 * w)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                ("+64", _) => match self.means(a)? {
+                    Signed(x, 8) if x == e => num(b).filter(|h| *h == power(63)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            // each case of the test shows which of the two it is, and it is the same in all
+            (("ifx", [test, x, y]), (If, [c, a, b])) if few(test) => {
+                let side = |(v, x)| cases(test, v).into_iter().map(move |facts| (facts, x));
+                let mut all = [(true, x), (false, y)].into_iter().flat_map(side).map(|(facts, x)| match self.shows(depth, &facts, true, c) {
+                    true => self.offset(depth, a, x),
+                    false if self.shows(depth, &facts, false, c) => self.offset(depth, b, x),
+                    false => None,
+                });
+                let first = all.next()??;
+                all.all(|n| n.as_ref() == Some(&first)).then_some(first)
+            }
+            _ => None,
+        }
+    }
+
+    /// An operation that is the same on both sides. A remainder is the same too where so many more is a multiple of what it is divided by, and a
+    /// quotient is that many more.
+    fn operation(&self, depth: usize, o: &str, (x, y): (&Expr, &Expr), (a, b): (&SExpr, &SExpr)) -> Option<Int> {
+        let zero = Int::from(0);
+        let c = self.offset(depth, x, a).filter(|_| self.number(depth, y, b))?;
+        if c == zero {
+            return Some(zero);
+        }
+        let m = y.constant().filter(|m| *m > zero && &c % m == zero)?;
+        match o {
+            "div" => Some(c / m),
+            "mod" => Some(zero),
+            _ => None,
+        }
+    }
+
+    /// Is this an element of an array, which the restated contract has as its bytes?
+    fn is_element(&self, depth: usize, e: &Expr, s: &SExpr) -> bool {
+        let same = |e: &Expr, s: &SExpr| self.number(depth, e, s);
+        match (parts(s), e.view()) {
             (("index", [x, i]), (Index, [a, j])) => self.means(x) == Some(&Array(a.clone(), 1)) && same(j, i),
             (("call", [f, x, i]), (Index, [a, j])) => [(2, ".u16"), (4, ".u32"), (8, ".u64")].iter().any(|&(w, view)| {
-                let first_byte = match parts(i) {
+                let first_byte = || match parts(i) {
                     ("num", _) => j.constant().is_some_and(|j| num(i) == Some(j * w)),
                     ("bin", [o, n, i]) => is(o, "*") && is_num(n, w) && same(j, i),
                     _ => false,
                 };
-                is(f, view) && self.means(x) == Some(&Array(a.clone(), w)) && first_byte
+                is(f, view) && self.means(x) == Some(&Array(a.clone(), w)) && first_byte()
             }),
-            // and how many there are of one byte each
-            (("call", [f, x]), (Len, [a])) => is(f, "len") && self.means(x) == Some(&Array(a.clone(), 1)),
             _ => false,
-        };
-        found
-            || self.unfolded(depth, e, s)
-            || match e.view() {
-                (Here(k), _) => self.here.get(*k).is_some_and(|e| self.closed().number(depth, e, s)),
-                (Use(k), args) => self.inside(depth, *k, args, s).is_some_and(|(inside, e, s)| inside.number(depth, e, s)),
-                _ => false,
-            }
-    }
-
-    /// A 32-bit word turned right by `k`: `up` is `(x * 2**(32 - k)) mod 2**32`, and `down` is `x div 2**k`.
-    fn turned(&self, depth: usize, up: &[Expr], down: &[Expr], word: &SExpr, k: &SExpr) -> bool {
-        let ([Expr(Op("*"), from), all], [y, low], ("bin", [o, a, m]), Some(k)) = (up, down, parts(word), num(k).and_then(|k| k.to_usize())) else { return false };
-        let [x, high] = &from[..] else { return false };
-        0 < k && k < 32
-            && is(o, "%")
-            && num(m) == Some(power(32))
-            && (all.constant(), high.constant(), low.constant()) == (Some(power(32)), Some(power(32 - k)), Some(power(k)))
-            && x == y
-            && self.fits(depth, 4, x)
-            && self.number(depth, x, a)
+        }
     }
 
     /// Is this, where it has a value, a number of `w` bytes?
@@ -505,20 +734,26 @@ impl<'a> Known<'a> {
         let Some(depth) = depth.checked_sub(1) else { return false };
         let fits = |e: &Expr| self.fits(depth, w, e);
         e.constant().is_some_and(|n| n < power(8 * w))
+            || w == 4 && e.turned().is_some_and(|(x, _)| fits(x))
             || self.bytes_of(e).is_some_and(|u| u <= w)
             || match e.view() {
                 (Op("mod"), [_, m]) => m.constant().is_some_and(|m| Int::from(0) < m && m <= power(8 * w)),
                 (Op("xor" | "bitand" | "bitor"), [a, b]) | (If, [_, a, b]) => fits(a) && fits(b),
-                // a word of 32 bits that is turned: `(x * 2**n) mod 2**32 + x div 2**(32 - n)`
-                (Op("+"), [Expr(Op("mod"), up), Expr(Op("div"), down)]) => {
-                    let ([Expr(Op("*"), from), all], [y, low]) = (&up[..], &down[..]) else { return false };
-                    let ([x, high], Some(low)) = (&from[..], low.constant()) else { return false };
-                    w == 4 && x == y && fits(x) && all.constant() == Some(power(32)) && high.constant().is_some_and(|high| high * low == power(32))
-                }
                 (Here(k), _) => self.here.get(*k).is_some_and(|e| self.closed().fits(depth, w, e)),
                 (Use(k), args) => self.definitions.get(*k).and_then(|d| d.body.put(args)).is_some_and(|e| fits(&e)),
                 _ => false,
             }
+    }
+
+    /// Is this a number of `w` bytes, with a sign?
+    fn within(&self, w: usize, e: &Expr) -> bool {
+        let half = power(8 * w) / 2;
+        let kind = match e.0 {
+            Param(k) | Old(k) => self.takes.get(k),
+            Returned => self.returns,
+            _ => None,
+        };
+        kind == Some(&Kind::Signed(w)) || e.whole().is_some_and(|n| -&half <= n && n < half)
     }
 
     /// A definition is what its body is with the values in the places of its parameters. What it requires has to be of numbers alone, and it has
@@ -550,8 +785,9 @@ impl<'a> Known<'a> {
             let there = leaf(Param(j));
             let means = match kind {
                 Kind::Bool if self.is_bit(depth, a, s) => Bit(there),
-                Kind::Int if self.number(depth, a, s) => Value(there),
-                Kind::Unsigned(w) if self.number(depth, a, s) && self.fits(depth, *w, a) => Value(there),
+                Kind::Int => Value(there, self.offset(depth, a, s)?),
+                Kind::Unsigned(w) if self.fits(depth, *w, a) => Value(there, self.offset(depth, a, s)?),
+                Kind::Signed(w) if self.within(*w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::List(n, of) => match (self.means(s)?, self.array(a)?) {
                     (Array(b, w), (m, u)) if a == b && (n.is_none() || *n == m) && **of == Kind::Unsigned(u) => Array(there, *w),
                     _ => return None,
@@ -568,14 +804,14 @@ impl<'a> Known<'a> {
 
     /// Has `e` the value `yes` where the test `s` has the value `t`?
     fn told(&self, depth: usize, yes: bool, e: &Expr, (s, t): &Fact) -> bool {
-        let same = |x: &Expr, a: &SExpr| self.number(depth, x, a);
+        let level = |two: (&Expr, &Expr), there: (&SExpr, &SExpr)| self.level(depth, two, there);
         let compared = match (e.view(), comparison(s, *t == yes)) {
-            ((Op(o), [x, y]), Some((p, a, b))) => *o == p && (same(x, a) && same(y, b) || ["=", "!="].contains(&p) && same(x, b) && same(y, a)),
+            ((Op(o), [x, y]), Some((p, a, b))) => *o == p && (level((x, y), (a, b)) || ["=", "!="].contains(&p) && level((x, y), (b, a))),
             _ => false,
         };
         // what is below another is not equal to it
         let apart = match (e.view(), comparison(s, *t)) {
-            ((Op("="), [x, y]), Some(("<", a, b))) => !yes && (same(x, a) && same(y, b) || same(x, b) && same(y, a)),
+            ((Op("="), [x, y]), Some(("<", a, b))) => !yes && (level((x, y), (a, b)) || level((x, y), (b, a))),
             _ => false,
         };
         // a flag is 0 or 1
@@ -625,6 +861,7 @@ impl<'a> Known<'a> {
                     // it is not so of every one: of some it is not
                     let other = if *word == "every" { "some" } else { "every" };
                     !yes && shows(true, &through(other, &range[0], &range[1], not(body)))
+                        || yes == (*word == "every") && shows(true, &op("<=", &range[1], &range[0])) // (of none it is so)
                         || facts.iter().any(|(s, t)| {
                             let ("bin", [o, f, n]) = parts(s) else { return false };
                             let ((Some(n), Some(o)), Some((f, args))) = ((num(n), o.as_atom()), f.definition_use()) else { return false };
@@ -653,8 +890,8 @@ impl<'a> Known<'a> {
         for (p, s) in params.iter().zip(args) {
             let means = match parts(s) {
                 ("name", _) => self.means(s)?.clone(),
-                _ => match simple.iter().find(|e| self.number(depth, e, s)) {
-                    Some(e) => Value(e.clone()),
+                _ => match simple.iter().find_map(|e| Some(Value(e.clone(), self.offset(depth, e, s)?))) {
+                    Some(value) => value,
                     None => Bit(simple.iter().find(|e| self.is_bit(depth, e, s))?.clone()),
                 },
             };
@@ -672,32 +909,34 @@ impl<'a> Known<'a> {
         let Some(names) = self.bindings(depth, params, args) else { return false };
         let ("ifx", [end, first, rest]) = parts(&d.body) else { return false };
         let ("bin", [o, x, y]) = parts(end) else { return false };
-        let down = *x == s_name(n);
-        let (count, bound) = if down { (x, y) } else { (y, x) };
-        let (from, to) = if down { (hi, lo) } else { (lo, hi) };
-        let mut one = Known { names, ..self.clone() };
-        let as_said = is(o, "<=") && *count == s_name(n) && is_num(first, usize::from(all)) && few(rest);
-        if one.names.contains_key(n) || !as_said || !self.number(depth, from, start) || !one.number(depth, to, bound) {
+        if names.contains_key(n) || !is(o, "<=") || !is_num(first, usize::from(all)) || !few(rest) || !lo.fixed(self.vars) || !hi.fixed(self.vars) {
             return false;
         }
 
-        let this = leaf(Var(self.vars));
-        one.names.insert(n.clone(), if down { Above(this.clone()) } else { Value(this.clone()) });
-        one.vars += 1;
-        let within = [(lo, op("<=", lo, &this)), (hi, op("<", &this, hi))];
-        let one = one.and(within.into_iter().filter(|(bound, _)| bound.fixed(self.vars)).map(|(_, e)| e).collect());
-        let next = s_bin(if down { "-" } else { "+" }, s_name(n), s_num(1));
-        let again = s_call(f, params.iter().map(|p| s_name(p)).chain([next]).collect());
-        // Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
-        ends(rest).iter().all(|(facts, end)| {
-            let here = || one.shows(depth, facts, yes, body);
-            if *end == again {
-                yes != all || here()
-            } else if is_num(end, usize::from(yes)) {
-                yes != all && here() || one.given.iter().any(|g| one.shows(depth, facts, false, g))
-            } else {
-                is_num(end, usize::from(!yes))
+        [true, false].into_iter().any(|down| {
+            // It is `n`, or where the definition goes down, what is below `n`. The test says that it has come to the other end.
+            let (this, above) = (leaf(Var(self.vars)), op("+", &leaf(Var(self.vars)), &number(1)));
+            let mut inside = Known { names: names.clone(), vars: self.vars + 1, ..self.clone() };
+            inside.names.insert(n.clone(), Value(this.clone(), Int::from(u8::from(down))));
+            let at_the_end = || inside.level(depth, if down { (&above, lo) } else { (hi, &this) }, (x, y));
+            if !self.number(depth, if down { hi } else { lo }, start) || !at_the_end() {
+                return false;
             }
+
+            let one = inside.and(vec![op("<=", lo, &this), op("<", &this, hi)]);
+            let next = s_bin(if down { "-" } else { "+" }, s_name(n), s_num(1));
+            let again = s_call(f, params.iter().map(|p| s_name(p)).chain([next]).collect());
+            // Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
+            ends(rest).iter().all(|(facts, end)| {
+                let here = || one.shows(depth, facts, yes, body);
+                if *end == again {
+                    yes != all || here()
+                } else if is_num(end, usize::from(yes)) {
+                    yes != all && here() || one.given.iter().any(|g| one.shows(depth, facts, false, g))
+                } else {
+                    is_num(end, usize::from(!yes))
+                }
+            })
         })
     }
 
@@ -744,9 +983,8 @@ impl<'a> Known<'a> {
     fn items(&self, n: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
         match (e.view(), parts(s)) {
             (_, ("each", [x, v, lo, hi])) => {
-                let means_this = |m: &Means| !matches!(m, Array(e, _) | Value(e) | Low(e, _) | Flag(e) | Bit(e) | Above(e) if !e.fixed(0));
-                let inside = Known { vars: 1, ..self.with(v, Value(leaf(Var(0)))) };
-                is_num(lo, 0) && is_num(hi, n) && self.vars == 0 && self.names.values().all(means_this) && inside.element(8, n, w, e, x)
+                let inside = Known { vars: 1, ..self.with(v, Means::number(leaf(Var(0)))) };
+                is_num(lo, 0) && is_num(hi, n) && self.vars == 0 && self.names.values().all(|m| m.fixed(0)) && inside.element(8, n, w, e, x)
             }
             ((List, es), ("list", ss)) => es.len() == n && ss.len() == n && es.iter().zip(ss).all(|(e, s)| self.number(DEPTH, e, s)),
             _ => false,
@@ -760,7 +998,7 @@ impl<'a> Known<'a> {
             ((Here(k), _), _) => self.here.get(*k).is_some_and(|e| self.closed().bytes(depth, n, w, e, s)),
             // a name that a `let` gives is one that `where` gives
             (_, ("let", [x, d, rest])) => match (0..self.here.len()).find(|k| self.closed().number(DEPTH, &self.here[*k], d)) {
-                Some(k) => self.with(x, Value(leaf(Here(k)))).bytes(depth, n, w, e, rest),
+                Some(k) => self.with(x, Means::number(leaf(Here(k)))).bytes(depth, n, w, e, rest),
                 None => false,
             },
             ((Use(k), args), ("call", _)) => self.inside(DEPTH, *k, args, s).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
@@ -788,15 +1026,16 @@ impl Chosen {
             let means = match (kind, &a.kind) {
                 (Kind::List(None, of), ArgKind::Bytes(length)) if **of == Kind::Unsigned(1) && !changes => {
                     args.next().filter(|l| l.name == *length && l.kind == ArgKind::Number)?;
-                    names.insert(length.clone(), Value(len(&old)));
+                    names.insert(length.clone(), Means::number(len(&old)));
                     Array(old, 1)
                 }
                 (Kind::List(Some(n), of), ArgKind::BytesConst(m) | ArgKind::Inout(m)) => match **of {
                     Kind::Unsigned(w) if *n > 0 && n.checked_mul(w) == Some(*m) && changes == matches!(a.kind, ArgKind::Inout(_)) => Array(old, w),
                     _ => return None,
                 },
-                (Kind::Unsigned(8), ArgKind::Number) => Value(old),
+                (Kind::Unsigned(8), ArgKind::Number) => Means::number(old),
                 (Kind::Unsigned(w), ArgKind::Number) => Low(old, *w),
+                (Kind::Signed(w), ArgKind::Number) => Signed(old, *w),
                 (Kind::Bool, ArgKind::Number) => Flag(old),
                 _ => return None,
             };
@@ -809,18 +1048,7 @@ impl Chosen {
     /// Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to.
     fn asked(&self, known: &Known, f: &FnDecl, s: &SExpr) -> bool {
         let flag = matches!(parts(s), ("bin", [o, low, one]) if is(o, "<=") && is_num(one, 1) && known.flag(low).is_some());
-        let same = |x: &Expr, a: &SExpr| has_value(f, a) && known.number(DEPTH, x, a);
-        flag || known.given.iter().any(|e| match (e.view(), comparison(s, true)) {
-            ((Op(o), [x, y]), Some((p, a, b))) => {
-                // (what is above a number is not below 0)
-                let less = match (y.view(), parts(b)) {
-                    ((Op("-"), [y, z]), ("bin", [minus, b, d])) => is(minus, "-") && (p == "<" || p == "<=") && same(y, b) && same(z, d),
-                    _ => false,
-                };
-                *o == p && same(x, a) && (less || same(y, b))
-            }
-            _ => false,
-        })
+        flag || known.given.iter().any(|e| e.few() && e.cases(true).iter().all(|facts| owed(known, f, facts, s)))
     }
 
     /// May the trace depend on no more there than here? What is not named there is named here, and each value that is named there is that of
@@ -830,13 +1058,13 @@ impl Chosen {
         let named = known.names.iter().all(|(x, means)| {
             f.hidden.contains(x)
                 || match means {
-                    Array(Expr(Old(k), _), _) | Value(Expr(Old(k), _)) => shown.contains(&leaf(Param(*k))),
-                    Value(Expr(Len, _)) => true, // (the length of an array may show)
+                    Array(Expr(Old(k), _), _) | Value(Expr(Old(k), _), _) => shown.contains(&leaf(Param(*k))),
+                    Value(Expr(Len, _), _) => true, // (the length of an array may show)
                     _ => false,
                 }
         });
         let is_shown = |s: &SExpr| {
-            let same = |e: &Expr| known.number(DEPTH, e, s) || known.flag(s) == Some(e);
+            let same = |e: &Expr| known.offset(DEPTH, e, s).is_some() || known.flag(s) == Some(e);
             has_value(f, s) && shown.iter().any(|e| same(&e.settled(&[])))
         };
         named && f.trace_exprs.iter().all(is_shown)
@@ -922,8 +1150,9 @@ impl Chosen {
         let mut result = known.clone();
         let name = f.result.clone().or_else(|| f.returns.as_ref().map(|_| "result".to_string()));
         let means = match p.returns {
-            Some(Kind::Unsigned(8)) => Some(Value(leaf(Returned))),
+            Some(Kind::Unsigned(8)) => Some(Means::number(leaf(Returned))),
             Some(Kind::Unsigned(w)) => Some(Low(leaf(Returned), w)),
+            Some(Kind::Signed(w)) => Some(Signed(leaf(Returned), w)),
             Some(Kind::Bool) => Some(Flag(leaf(Returned))),
             _ => None,
         };
@@ -942,12 +1171,39 @@ impl Chosen {
     }
 }
 
+/// Is `s` true where all of these are, and has each side of it a value?
+fn owed(known: &Known, f: &FnDecl, facts: &[Expr], s: &SExpr) -> bool {
+    let ("bin", [o, a, b]) = parts(s) else { return false };
+    let owed = |s| owed(known, f, facts, s);
+    facts.iter().any(|e| owes(known, f, e, s)) || is(o, "&&") && owed(a) && owed(b) || is(o, "||") && (owed(a) || owed(b))
+}
+
+/// The same where this one is true.
+fn owes(known: &Known, f: &FnDecl, e: &Expr, s: &SExpr) -> bool {
+    let ("bin", [o, a, b]) = parts(s) else { return false };
+    // `a != b` is there as `a < b || b < a`
+    let unequal = match (parts(a), parts(b)) {
+        (("bin", [p, x, y]), ("bin", [q, v, w])) if is(o, "||") && is(p, "<") && is(q, "<") && x == w && y == v => Some(("!=", x, y)),
+        _ => None,
+    };
+    let compared = match (e.view(), unequal.or_else(|| comparison(s, true))) {
+        ((Op(o), [x, y]), Some((p, a, b))) => *o == p && has_value(f, a) && has_value(f, b) && known.level(DEPTH, (x, y), (a, b)),
+        _ => false,
+    };
+    // a flag is 1 where that is true
+    let flag = |e: &Expr, v: usize| {
+        let passes = |n: Int| compared_to(o.as_atom().unwrap_or(""), &Int::from(v), &n, true);
+        known.flag(a) == Some(e) && has_value(f, a) && num(b).is_some_and(passes)
+    };
+    compared || flag(e, 1) || matches!(e.view(), (Op("not"), [e]) if flag(e, 0))
+}
+
 /// Has this a value whatever the numbers are that are passed?
 fn has_value(f: &FnDecl, s: &SExpr) -> bool {
     match parts(s) {
         ("num", _) => true,
         ("name", [x]) => f.args.iter().any(|a| is(x, &a.name) && a.kind == ArgKind::Number),
-        ("bin", [o, a, b]) => has_value(f, a) && ((is(o, "+") || is(o, "*")) && has_value(f, b) || is(o, "%") && num(b).is_some_and(|m| m > Int::from(0))),
+        ("bin", [o, a, b]) => has_value(f, a) && (["+", "*", "+64"].iter().any(|plus| is(o, plus)) && has_value(f, b) || is(o, "%") && num(b).is_some_and(|m| m > Int::from(0))),
         _ => false,
     }
 }

@@ -26,6 +26,7 @@ import ode_canon
 
 OTHER = "refused: the proof is about another contract than the one that was chosen"
 NUMBERS, WORDS = ("u8", "u16", "u32", "u64"), ("+", "*", "+", "-")
+SIGNED = ("i8", "i16", "i32", "i64")
 COMPARED = ("<", "<=", "=", "!=", ">", ">=")
 ROTL = "definition rotl(x: u32, n: int) = (x * 2**n) mod 2**32 + x div 2**(32 - n)\n    requires 0 <= n < 32\n\n"
 
@@ -37,9 +38,10 @@ class Random:
         self.r = random.Random(seed)
         self.size, self.definitions, self.used = self.one(1, 2, 4, 5, 8), {}, set()
         arrays = ["[]u8"] + ["[%d]%s" % (self.size, k) for k in NUMBERS]
-        self.params = {n: self.one(*arrays, *NUMBERS, "u64", "bool") for n in self.r.sample("abcd", self.r.randint(1, 4))}
+        signs = self.one((), (), SIGNED, ("i64", "i32"))                # (half of them have numbers with a sign)
+        self.params = {n: self.one(*arrays, *NUMBERS, "u64", "bool", *signs * 2) for n in self.r.sample("abcd", self.r.randint(1, 4))}
         self.changed = [n for n, k in self.params.items() if k[0] == "[" and k[1] != "]" and self.chance(0.4)]
-        self.result = self.one(None, "u64", "u64", "bool", "bool", "u8", "u16", "u32")
+        self.result = self.one(None, "u64", "u64", "bool", "bool", "u8", "u16", "u32", *signs * 2)
         self.where = {}
         for k in range(self.one(0, 0, 1, 2)):
             kind = self.one("number", "truth")
@@ -71,20 +73,22 @@ class Random:
 
     def passed(self):
         """A number that is known when the procedure is called."""
-        x = self.one(*self.of_kind(*NUMBERS) * 3, *("len(%s)" % a for a in self.of_kind("[]u8")), str(self.r.randrange(40)), "2**32 - 1")
-        return x if self.chance(0.8) else "(%s + %d)" % (x, self.r.randrange(9))
+        x = self.one(*self.of_kind(*NUMBERS, *SIGNED) * 3, *("len(%s)" % a for a in self.of_kind("[]u8")), str(self.r.randrange(40)), "2**32 - 1", *["-1"] * bool(self.of_kind(*SIGNED)))
+        return x if self.chance(0.8) else "(%s %s %d)" % (x, self.one("+", "-"), self.r.randrange(9))
 
     def leaf(self, near, result):
         """A number: what is passed or returned, an element, or one of the words around it that go through a list (`near`: name -> is it a place?)."""
-        some = self.of_kind(*NUMBERS) * 2 + ["len(%s)" % a for a in self.of_kind("[]u8")] + [str(self.r.randrange(40))] + [n for n, (k, _) in self.where.items() if k == "number"]
+        some = self.of_kind(*NUMBERS, *SIGNED) * 2 + ["(-1)"] * bool(self.of_kind(*SIGNED)) + ["len(%s)" % a for a in self.of_kind("[]u8")] + [str(self.r.randrange(40))] + [n for n, (k, _) in self.where.items() if k == "number"]
         places = [str(self.r.randrange(self.size))] + [v + end for v, place in near if place for end in ("", " - 1")] + self.of_kind("u64")[:1]
         if self.read(): some += ["%s[%s]" % (self.one(*self.read()), self.one(*places))] * 3
-        return self.one(*some, *[v for v, _ in near] * 2, *["res"] * (result and self.result in NUMBERS))
+        return self.one(*some, *[v for v, _ in near] * 2, *["res"] * (result and self.result in NUMBERS + SIGNED))
 
     def number(self, near, depth, result=False):
         x, number = self.r.random() + (depth > 3), lambda: self.number(near, depth + 1, result)
         if x < 0.12: return "(if %s then %s else %s)" % (self.truth(near, depth + 1, result), number(), number())
         if x < 0.25: return "(%s %s %s)" % (number(), self.one(*WORDS), number())
+        if x < 0.27 and self.of_kind(*SIGNED): return "(-%s)" % number()
+        if x < 0.29: return "(%s * %d)" % (number(), self.r.randrange(1, 9))
         if x < 0.33: return "(%s %s %s)" % (number(), self.one("div", "mod"), self.one("1", "2", "3", "256", "2**32"))
         if x < 0.37: return "(%s %s %s)" % (number(), self.one("xor", "bitand", "bitor"), number())
         if x < 0.42: return self.defined("number", number(), number())
@@ -99,7 +103,7 @@ class Random:
         if x < 0.48 and len(near) < 2:
             v, word = "ij"[len(near)], self.one("every", "some")
             if self.read() and self.chance(0.35): return "(%s %s in %s has %s)" % (word, v, self.one(*self.read()), self.truth((*near, (v, False)), depth + 1, result))
-            ends = [number(), str(self.size), *("len(%s)" % a for a in self.of_kind("[]u8")), *(v for v, _ in near), *["res"] * (result and self.result in NUMBERS)]
+            ends = [number(), str(self.size), *("len(%s)%s" % (a, self.one("", "", " - 1", " - 2")) for a in self.of_kind("[]u8")), *(v for v, _ in near), *["res"] * (result and self.result in NUMBERS + SIGNED)]
             return "(%s %s in %s..<%s has %s)" % (word, v, self.one("0", "0", "1", number()), self.one(*ends), self.truth((*near, (v, True)), depth + 1, result))
         if x < 0.52: return self.defined("truth", number(), number())
         alike = [(a, b) for a in self.read() for b in self.read() if a < b and self.params[a][-2:] == self.params[b][-2:]]
@@ -117,7 +121,7 @@ class Random:
             inside.params = {"x": "u64", "y": "u64"}
             inside.defined = lambda kind, *_: "x" if kind == "number" else "(x < y)"
             body = inside.number((), 2) if what == "number" else inside.truth((), 2)
-            self.definitions[name] = "definition %s(x: %s, y: %s) = %s\n\n" % (name, self.one("int", "u8", "u32"), self.one("int", "u8", "u32"), body)
+            self.definitions[name] = "definition %s(x: %s, y: %s) = %s\n\n" % (name, self.one("int", "u8", "u32", *["i32"] * bool(self.of_kind(*SIGNED))), self.one("int", "u8", "u32"), body)
             mine.append(name)
         return "%s(%s)" % (self.one(*mine), ", ".join(of))
 
@@ -154,8 +158,8 @@ class Random:
 TOKEN = re.compile(r"\w+(?:\.\w+)*|[^\sA-Za-z_0-9]+|\s+")
 ALIKE = [re.compile(x) for x in (r"[0-9]+$", r"[apv][0-9]$", r"(==|!=|<|<=|>|>=|=)$", r"([-+*/%^&|]|div|mod|xor|bitand|bitor|>>>)$", r"(&&|\|\||and|or)$", r"[ui][0-9]+$|bool$|int$",
                                  r"(every|some|sum|list)$", r"[a-z2-7]{52}$", r"(result|r|old|len)$")]
-RESTATED = "0 1 2 8 32 a0 a1 v0 result u8 u32 u64 == != < <= > >= + - * / % ^ & | && || if else f0 f1 >>> old requires ensures reveal vartime mut .len [ ] ( ) { } , :".split()
-CHOSEN = "0 1 2 8 32 p0 p1 v0 v1 r old len u8 u32 u64 i8 bool int [ ] ( ) , = != < <= + - * div mod ** xor bitand and or not if then else every some list in has of ..< true false ensures requires may reveal change".split()
+RESTATED = "0 1 2 8 32 2147483648 9223372036854775808 +% a0 a1 v0 result u8 u32 u64 == != < <= > >= + - * / % ^ & | && || if else f0 f1 >>> old requires ensures reveal vartime mut .len [ ] ( ) { } , :".split()
+CHOSEN = "0 1 2 8 32 i32 i64 p0 p1 v0 v1 r old len u8 u32 u64 i8 bool int [ ] ( ) , = != < <= + - * div mod ** xor bitand and or not if then else every some list in has of ..< true false ensures requires may reveal change".split()
 
 
 def changed(r, text, words):

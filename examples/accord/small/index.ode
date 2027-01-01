@@ -1,0 +1,10 @@
+extern "C" fn index(a, b) = "hczlkwcg6at3lj67tk2pr4vfvkh3wwom245odluob57gwpewfisq" {
+    let c = b & 255
+    for i in 0..a.len
+        invariant every k in 0..<i has a[k] != b
+        invariant c = b
+    {
+        if a[i] == c { return i }
+    }
+    return 0xffffffffffffffff             // -1
+}

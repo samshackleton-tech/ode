@@ -23,6 +23,8 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/clamp": [("select(x < lo, lo, x)", "select(x < lo, hi, x)")],
     "small/digit": [("low <= 57", "low <= 58"), ("c & 255", "c")],
     "small/equal": [("select(a[i] != b[i], 1, differ)", "select(a[i] != b[i], 1, 0)")],
+    "small/hex": [("b <= 70", "b <= 71"), ("b -% 87", "b -% 86"), ("0xffffffff", "0xffffffffffff0000"), ("c & 255", "c")],
+    "small/index": [("return 0xffffffffffffffff", "return a.len"), ("return i }", "return i + 1 }")],
     "small/load_be": [("<< 16", "<< 15")],
     "small/reverse": [("unroll i in 0..4", "unroll i in 0..3")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
