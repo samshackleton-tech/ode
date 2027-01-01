@@ -9,6 +9,7 @@ verdict is theirs. `pack` compiles, proves, and writes a file only if they accep
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -21,6 +22,7 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
     if d not in sys.path:
         sys.path.insert(0, d)
 
+import accord1
 import delivered
 import ode
 import ode2_parse
@@ -235,12 +237,14 @@ def _read_file(data, res):
     """Populate structural fields of `res` from raw ELF bytes `data`; return `(file, text, program)`."""
     file = File.of(data)
     contract = file.contract
-    text = contract.decode("utf-8")
+    text = accord1.carried(contract)                        # (of Accord 1, or of the language before it)
+    cid = ode_canon.contract_id(contract) if text is None else accord1.digest(text)
+    text = text or contract.decode("utf-8")
     program = file.functions[-1].name == "_start"
     res.update(
         target=file.target,
         symbol=file.functions[-1].name,
-        contract_b32=ode_canon.contract_id(contract),
+        contract_b32=cid,
         canonical_acc=text,
         proof_bytes=len(file.proof),
         code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)},
@@ -255,6 +259,7 @@ def _read_file(data, res):
 
 
 def _set_obligations(res, file, text, program):
+    if accord1.carried(file.contract): return               # (the contract says what it asks, in fewer words than a summary)
     res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
     if not program:
         _memory_promises(res["obligations"], text, file.target == "arm64")
@@ -383,7 +388,7 @@ def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, rust_b
 def publish(path, file, *, requires=(), verifier="both", verify_bin=None, rust_bin=None):
     """Audits a file, and writes it only if it keeps its contract. `requires`: {name of a function: the contract it has to keep}."""
     data = file.bytes()
-    cid = ode_canon.blake3_b32(file.contract)
+    cid = ode_canon.blake3_b32((accord1.carried(file.contract) or "").encode() or file.contract)
     res = audit(data, cid, requires=dict(requires).values(), verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
     res["binary"] = os.fspath(path)
     if holds(res):
@@ -666,12 +671,14 @@ def pack_bundle(
     search=None,
     requires=None,
     proof=None,
+    carries=None,
 ):
     """Prove compiled functions, and write them with their contract and the proof to one file, if the verifiers accept it.
 
     - `functions`: each after those that it calls, the last the one that is exported, under the names that the source gives them.
     - `requires`: the contracts of the functions that are called and are not among these: {symbol: text}.
     - `proof`: the proof section of a file with these functions. Then none is searched for.
+    - `carries`: what the file carries of a contract of Accord 1, which the contract in `full_spec_text` restates.
     """
     if search is not None:
         search.clear()  # Packing can stop before proof discovery starts.
@@ -695,7 +702,10 @@ def pack_bundle(
 
     if proof is None:
         file = _proved(file, functions, canon, full_spec_text, rename_map, requires, places_by_sym or {}, compiled_by_sym, search)
-    res = publish(out_obj, file, requires={n: requires[n] for n in file.needs}, verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
+    needed = {n: requires[n] for n in file.needs}
+    if carries:
+        file = accord1.about(file, carries)
+    res = publish(out_obj, file, requires=needed, verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
     res["glossary"] = canon["glossary"]
     if holds(res) and glossary_out:
         delivered.publish(glossary_out, (json.dumps({k: canon[k] for k in ("contract_id", "glossary")}, indent=2, sort_keys=True) + "\n").encode("utf-8"))
@@ -917,6 +927,7 @@ def pack_verified(
     visit(chosen_fn)
 
     several = len(topo_fns) > 1
+    carries = (parsed.get("accord1") or {}).get(chosen_fn)
     spec_text, cname = ode_unified.extract_spec(
         parsed, target_key=use_target, fn_name=None if several else chosen_fn, include_calling=several, src=source_path,
         **({"fn_names": topo_fns} if several else {}),
@@ -936,7 +947,8 @@ def pack_verified(
             rust_bin=rust_bin,
             search=search,
             requires=requires,
-            proof=None if proof_from is None else delivered.proof_of(proof_from),
+            proof=None if proof_from is None else accord1.behind(File.of(Path(proof_from).read_bytes())).proof if carries else delivered.proof_of(proof_from),
+            carries=carries,
             **({} if several else {"contract_name": cname}),
         )
     except ode_fit.Unfit as x: raise x.of(source_path, parsed["pretty_names"]) from None

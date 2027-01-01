@@ -2202,6 +2202,13 @@ def run_check(src_path, fn_names=None, arch=None,
             return dict(failure, stop_cause='evidence_rejected', pc=pc, fn=fn_sym,
                         arithmetic=arith, refutation=ref, diagnostic=diag)
 
+        # What has been shown so far of a contract of Accord 1 is the restated one. A verifier that reads the contract itself decides.
+        for name in parsed["accord1"]:
+            if any(info["name"] == name for info in compiled):
+                whole = ode_audit.pack_verified(src_path, os.path.join(work_dir, "whole.o"), fn_name=name, target=target, stores=stores, parsed_override=parsed, verifier="lean")
+                if not ode_audit.holds(whole):
+                    return dict(verdict="no proof found", stop_cause="evidence_rejected", target=target, compile_s=round(t_compile, 3), prove_s=round(t_prove, 3),
+                                verify_s=round(time.time() - t2, 3), raw="", diagnostic="; ".join(whole["errors"]))
         return {
             "verdict": "conditional" if assumed else "shown",
             **({"requires": [sym.removeprefix("accord_") for sym in assumed]} if assumed else {}),

@@ -506,6 +506,10 @@ def Contract.perm (c : Contract) (s : State) : Perm where
 /-- The function's code lies in memory below 2^64. -/
 def Program.fits (p : Program) : Prop := ∀ oi ∈ p.code, p.base + oi.2.next < M64
 
+/-- `n` bytes from `a` on and `m` bytes from `b` on have none in common. (Where there is no byte there is none in common, wherever the
+address is.) -/
+def Apart (a n b m : Nat) : Prop := n = 0 ∨ m = 0 ∨ a + n ≤ b ∨ b + m ≤ a
+
 /-- What the caller sees to: the function is entered at its start; the registers hold numbers below 2^64;
 `stack` bytes below the stack pointer and the bytes of the address to return to at it (`slot`: eight on
 x86-64, none on AArch64) are in memory; each run given to read
@@ -517,20 +521,17 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   s.rip = p.base ∧ (∀ r, s.reg r < M64) ∧
   c.stackAt s ≤ s.reg RSP ∧ s.reg RSP + c.slot < M64 ∧ p.fits ∧
   (∀ r l, (r, l) ∈ c.regions →
-    s.reg r + l.val s ≤ M64 ∧ (s.reg r + l.val s ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r)) ∧
+    s.reg r + l.val s ≤ M64 ∧ Apart (s.reg r) (l.val s) (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot)) ∧
   (∀ x r n, (x, r, n) ∈ c.outs →
-    s.reg r + n ≤ M64 ∧ (s.reg r + n ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
-    ∀ r' l, (r', l) ∈ c.regions → s.reg r + n ≤ s.reg r' ∨ s.reg r' + l.val s ≤ s.reg r) ∧
-  (c.outs.Pairwise fun (_, r, n) (_, r', n') => s.reg r + n ≤ s.reg r' ∨ s.reg r' + n' ≤ s.reg r) ∧
+    s.reg r + n ≤ M64 ∧ Apart (s.reg r) n (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot) ∧
+    ∀ r' l, (r', l) ∈ c.regions → Apart (s.reg r) n (s.reg r') (l.val s)) ∧
+  (c.outs.Pairwise fun (_, r, n) (_, r', n') => Apart (s.reg r) n (s.reg r') n') ∧
   (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan s x = some (bx, lx) → c.bufSpan s y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
   (∀ e ∈ c.asks, Asserts c.defs (c.env s) e)
-
-/-- At this address is a byte of an instruction of one of the program's functions. -/
-def InCode (world : List Program) (a : Nat) : Prop := ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next
 
 /-- What the caller sees to about the program as it is loaded: no byte the function may write (its frame,
 the runs given to write) and no byte of the address to return to is a byte of the program's code. -/

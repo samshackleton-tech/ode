@@ -71,15 +71,15 @@
     "id": "chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda"
   },
   "frontend": {
-    "files": 13,
-    "lines": 9844
+    "files": 14,
+    "lines": 10509
   },
   "lean": {
     "core_lines": 8308,
-    "model_files": 21,
-    "model_lines": 17682,
-    "sound_files": 30,
-    "sound_lines": 53494
+    "model_files": 25,
+    "model_lines": 18858,
+    "sound_files": 36,
+    "sound_lines": 56921
   },
   "quad": {
     "arm64_id": "oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua",

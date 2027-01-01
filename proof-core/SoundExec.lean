@@ -3844,13 +3844,13 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
     refine ⟨afterCall_rip p q i s, afterCall_small H.small, by omega, by omega, hqfits,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro r l hm; obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hm
-      exact ⟨by omega, Or.inr (by omega)⟩
+      exact ⟨by omega, by unfold Apart; omega⟩
     · intro x r n hm; rw [hcOutsEq] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
       obtain ⟨hxE, hrE, hnE⟩ := hm; rw [hrE, hnE]
-      refine ⟨by omega, Or.inr (by omega), fun r' l' hm' => ?_⟩
+      refine ⟨by omega, by unfold Apart; omega, fun r' l' hm' => ?_⟩
       obtain ⟨o', lr', hmr', hsr', hlr', _, _, _⟩ := hReg r' l' hm'
       have hd := checkOutsVsReads_sound H.facts hovs outOff outSz (by rw [hOutsEq]; simp) o' lr' hmr'
-      omega
+      unfold Apart; omega
     · rw [hcOutsEq]; exact List.Pairwise.cons (fun _ h => by cases h) List.Pairwise.nil
     · cases ha : c.arm64
       · simp only [ha, Bool.false_eq_true, ↓reduceIte, hspIn, Contract.slot]; omega

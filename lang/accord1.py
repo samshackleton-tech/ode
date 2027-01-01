@@ -1,0 +1,645 @@
+"""Accord 1: the reader of its contracts, their canonical text and ID, and what they ask in the terms of today's prover.
+
+The language is that of `paper/ACCORD-LANGUAGE.pdf`. `source` takes an `.ode` text in which a function implements an
+Accord 1 contract,
+
+    extern "C" fn find(a, b) = "<ID>" { ... }
+
+and gives the text that the rest of the compiler reads, with the contract restated in the terms of the prover. Nobody has to
+rely on that step. A proof brings the restated contract with it, and a verifier finds whether that says what the contract says
+(`proof-core/Accord1Same.lean`)."""
+from dataclasses import replace
+import os
+import re
+
+import ode_canon
+TOK = re.compile(r'\s+|//[^\n]*|([a-z2-7]{52}(?!\w)|[0-9]+|[A-Za-z_]\w*|"(?:[^"\\\n]|\\[nt"\\]|\\x[0-9a-f]{2})*"|\.\.<|\+\+|\*\*|!=|<=|>=|[-+*<>=(){}\[\],:.])')
+KEY = set('''accord definition procedure object program spec state storage takes returns may others requires ensures always
+leaves creates ends where decreases if then else every some sum list in has of and or not xor bitand bitor div mod old true false
+aligned bytes stack any change reveal everything use run forever open kind len int bool u8 u16 u32 u64 i8 i16 i32 i64'''.split())
+KINDS = {'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int', 'bool'}
+class Bad(Exception): pass
+class NoValue(Bad): pass
+def lex(s):
+    if any(c != '\n' and not ' ' <= c <= '~' for c in s): raise Bad('only printable ASCII and line feeds')
+    if re.search(r'(?<![A-Za-z0-9_])(?![a-z2-7]{52}(?!\w))[0-9]+[A-Za-z_]', re.sub(r'//[^\n]*|"(?:[^"\\\n]|\\.)*"', ' ', s)): raise Bad('a number runs into a letter')
+    i, out = 0, []
+    while i < len(s):
+        m = TOK.match(s, i)
+        if not m: raise Bad('character %r' % s[i])
+        if m.group(1): out.append(m.group(1))
+        i = m.end()
+    return out + ['<end>']
+COMP = ('=', '!=', '<', '<=', '>', '>=')
+class P:
+    def __init__(s, t): s.t, s.i = t, 0
+    def pk(s, n=0): return s.t[min(s.i + n, len(s.t) - 1)]
+    def nx(s): s.i += 1; return s.t[s.i - 1]
+    def eat(s, x):
+        if s.pk() != x: raise Bad('expected %r, found %r after %s' % (x, s.pk(), ' '.join(s.t[max(0, s.i-6):s.i])))
+        return s.nx()
+    def opt(s, x): return s.pk() == x and bool(s.nx())
+    def name(s):
+        n = s.nx()
+        if not re.match(r'[A-Za-z_]\w*$', n) or n in KEY or re.match(r'[a-z2-7]{52}$', n): raise Bad('%r is not a name, after %s' % (n, ' '.join(s.t[max(0, s.i-6):s.i-1])))
+        return n
+    def seq(s, f):
+        r = [f()]
+        while s.opt(','): r.append(f())
+        return r
+    def until(s, close, f):
+        r = [] if s.pk() == close else s.seq(f); s.eat(close); return r
+    def kind(s):
+        if s.opt('['): n = None if s.pk() == ']' else s.expr(); s.eat(']'); return ('list', n, s.kind())
+        if s.opt('{'): return ('rec', s.until('}', s.typed))
+        return s.nx() if s.pk() in KINDS else s.name()
+    def typed(s): n = s.name(); s.eat(':'); return n, s.kind()
+    def path(s):
+        r = [s.name()]
+        while s.opt('.'): r.append(s.name())
+        return tuple(r)
+    def where(s):
+        w = []
+        if s.opt('where'):
+            w.append((s.name(), s.eat('='), s.expr()))
+            while s.pk() not in KEY and s.pk(1) == '=': w.append((s.name(), s.eat('='), s.expr()))
+        return [(n, e) for n, _, e in w]
+    def file(s):
+        s.eat('accord'); s.eat('1'); d = {}
+        while s.opt('definition'):
+            n = s.name()
+            if n in d or n == 'len': raise Bad('%s is defined twice' % n)
+            ps = s.until(')', s.typed) if s.opt('(') else None; s.eat('=')
+            if ps is None and s.opt('definition'):
+                i = s.nx()
+                if i not in STORE: raise Bad('no text was offered for definition ' + i)
+                d[n] = ('from', i); continue
+            if ps is None and s.opt('spec'):
+                i = s.nx()
+                if not re.match(r'[a-z2-7]{52}$', i): raise Bad('spec needs an ID')
+                d[n] = ('use', i); continue
+            if ps is None and s.opt('kind'): d[n] = ('kind', s.kind()); continue
+            if ps == []: raise Bad('empty parentheses')
+            e = s.expr(); w = s.where(); req = []
+            while s.opt('requires'): req.append(s.expr())
+           
+            d[n] = ('def', ps, req, s.expr() if s.opt('decreases') else None, ('where', w, e))
+        k = s.nx(); s.eat('spec')
+        if k in ('procedure', 'program'): c = (k, s.clauses())
+        elif k == 'object':
+            st = []
+            while s.opt('state'): st.append(s.typed())
+            s.eat('storage'); size = s.expr(); s.eat('bytes'); s.eat('aligned'); al = s.expr(); ops = {}
+            while s.opt('procedure'):
+                n = s.name()
+                if n in ops: raise Bad('two procedures %s' % n)
+                ops[n] = s.clauses()
+            c = ('object', st, size, al, ops)
+        else: raise Bad('%s spec' % k)
+        s.eat('<end>'); check(d, c); return d, c
+    def exprs(s): return s.seq(s.expr)
+    def clauses(s):
+        c = dict(takes=[], returns=None, forever=False, change=[], reveal=[], use=[], others=[], requires=[], ensures=[], always=[], leaves=[], life=None, where=[])
+        once = set()
+        while True:
+            k = s.pk()
+            if k in ('takes', 'returns', 'creates', 'ends', 'where'):
+                if k in once: raise Bad('two %s' % k)
+                once.add(k)
+            if k == 'where': c['where'] = s.where(); continue
+            if k not in ('takes', 'returns', 'may', 'others', 'requires', 'ensures', 'always', 'leaves', 'creates', 'ends'): return c
+            s.nx()
+            if k == 'takes': c[k] = s.seq(s.typed)
+            elif k == 'returns': c[k] = s.typed()
+            elif k in ('creates', 'ends'): s.eat('object'); c['life'] = k
+            elif k == 'others': s.eat('may'); s.eat('use'); c[k] += s.seq(s.path)
+            elif k == 'leaves': s.eat('open'); c[k] += s.seq(s.path)
+            elif k in ('requires', 'ensures', 'always'): c[k].append(s.expr())
+            else:
+                v = s.nx()
+                if v == 'change': c[v] += s.seq(s.path)
+                elif v == 'reveal': c[v] += [s.nx()] if s.pk() == 'everything' else s.exprs()
+                elif v == 'use': c[v] += s.seq(s.used)
+                elif v == 'run': s.eat('forever'); c['forever'] = True
+                else: raise Bad('may %s' % v)
+    def used(s):
+        if s.pk() == 'any': s.nx(); s.eat('stack'); return 'any stack'
+        if s.pk(1) not in ('bytes', '*', '+', '-', '**', '('): return s.name()
+        e = s.expr(); s.eat('bytes'); s.eat('of'); s.eat('stack'); return ('stack', e)
+    # if and the four words that go through a list reach as far right as they can
+    def expr(s):
+        if s.opt('if'):
+            c = s.expr(); s.eat('then')
+            if s.pk() == 'if': raise Bad('an if after then needs parentheses')
+            a = s.expr()
+            return ('if', c, a, s.expr() if s.opt('else') else None)
+        if s.pk() in ('every', 'some', 'sum', 'list'):
+            k = s.nx(); v = s.name(); s.eat('in'); L = s.bits(); s.eat('has' if k in ('every', 'some') else 'of'); return (k, v, L, s.expr())
+        a = s.comp(); op = s.pk()
+        while op in ('and', 'or') and s.pk() == op: s.nx(); a = (op, a, s.comp())
+        if s.pk() in ('and', 'or'): raise Bad('and and or together need parentheses')
+        return a
+    def comp(s):
+        if s.opt('not'): return ('not', s.comp())
+        a = s.bits(); r = []
+        while s.pk() in COMP: op = s.nx(); b = s.bits(); r.append((op, a, b)); a = b
+        if len(r) > 1 and not ({x[0] for x in r} <= {'<', '<='} or {x[0] for x in r} <= {'>', '>='}): raise Bad('a chain of comparisons goes one way')
+        if not r: return a
+        x = r[0]
+        for y in r[1:]: x = ('and', x, y)
+        return x
+    def bits(s):
+        n = s.i; a = s.rng(); op = s.pk()
+        if op in ('xor', 'bitand', 'bitor'):
+            s.plain(n, op)
+            while s.pk() == op: s.nx(); n = s.i; a = (op, a, s.rng()); s.plain(n, op)
+            if s.pk() in ('xor', 'bitand', 'bitor'): raise Bad('different bit operations need parentheses')
+        return a
+    def plain(s, n, op):
+        k = 0
+        for t in s.t[n:s.i]:
+            k += (t in '([{') - (t in ')]}')
+            if k == 0 and t in ('+', '-', '*', 'div', 'mod', '++', '..<'): raise Bad('%s beside arithmetic needs parentheses' % op)
+    def rng(s):
+        a = s.add(); return ('range', a, s.add()) if s.opt('..<') else a
+    def add(s):
+        a = s.mul()
+        while s.pk() in ('+', '-', '++'): op = s.nx(); a = (op, a, s.mul())
+        return a
+    def mul(s):
+        a = s.un(); op = s.pk()
+        while s.pk() in ('*', 'div', 'mod'):
+            if s.pk() != op: raise Bad('%s and %s together need parentheses' % (op, s.pk()))
+            s.nx(); a = (op, a, s.un())
+            if op != '*' and s.pk() == op: raise Bad('%s twice needs parentheses' % op)
+        return a
+    def un(s):
+        if s.opt('-'): return ('neg', s.un())
+        a = s.post()
+        if s.opt('**'):
+            a = ('**', a, s.post())
+            if s.pk() == '**': raise Bad('** twice needs parentheses')
+        return a
+    def post(s):
+        a = s.prim()
+        while True:
+            if s.opt('['): a = ('at', a, s.expr()); s.eat(']')
+            elif s.opt('.'): a = ('dot', a, s.name())
+            else: return a
+    def prim(s):
+        t = s.nx()
+        if t[0].isdigit(): return ('num', int(t))
+        if t[0] == '"': return ('lit', list(eval('b' + t)))
+        if t in ('true', 'false'): return ('lit', t == 'true')
+        if t == 'storage': return ('var', t)
+        if t == 'old': return ('old', s.name())
+        if t == '(': e = s.expr(); s.eat(')'); return e
+        if t == '[': return ('lst', s.until(']', s.expr))
+        if t == '{': return ('new', s.until('}', lambda: (s.name(), s.eat('='), s.expr())))
+        s.i -= 1; n = s.nx() if t == 'len' and s.pk(1) == '(' else s.name()
+        return ('call', n, s.until(')', s.expr)) if s.opt('(') else ('var', n)
+
+
+def names(e):
+    if isinstance(e, tuple) and e[:1] in (('var',), ('old',)) and len(e) == 2: return {e[1]}
+    return set().union(*map(names, e)) if isinstance(e, (tuple, list)) else set()
+def check(d, c):
+    """Every place that may differ afterwards is spoken of, or left open."""
+    for n, k in ({'': c[1]} if c[0] != 'object' else c[4]).items():
+        said = names(k['ensures'] + k['always']) | {p[0] for p in k['leaves']}
+        for _ in k['where']: said |= names([e for v, e in k['where'] if v in said])
+        must = {p[0] for p in k['change']} | ({k['returns'][0]} if k['returns'] else set())
+        if k['life'] == 'creates': must |= {x for x, _ in c[1]}
+        if must - said: raise Bad('%s: nothing is said of %s' % (n or c[0], ', '.join(sorted(must - said))))
+        known = {p for p, _ in k['takes']} | ({x for x, _ in c[1]} if c[0] == 'object' else set())
+        if len({p for p, _ in k['takes']}) < len(k['takes']): raise Bad('one name for two parameters')
+        for p in k['change'] + k['others']:
+            if p[0] not in known: raise Bad('%s is not a place here' % p[0])
+
+
+class Later:
+    def __init__(s, x): s.x = x
+
+
+def split(e): return split(e[1]) + split(e[2]) if e[0] == 'and' else [e]
+def canon(d, c, only=None):
+    """The text that is hashed: words with one space between, one clause or definition to a line."""
+    return written(d, c, only)[0]
+
+
+def written(d, c, only=None):
+    """The same, and the texts of the definitions that it uses, by their names."""
+    seen, doing, texts = {}, [], {}
+    def ref(n):
+        if n in KINDS or n == 'len': return n
+        if n not in d: raise Bad('no name ' + n)
+        if d[n][0] in ('from', 'use'): return d[n][1]
+        if n not in seen:
+            seen[n] = 'self'; doing.append(n); t = one(d[n]); doing.pop(); seen[n] = digest(t); texts[n] = t
+        elif seen[n] == 'self' and n != doing[-1]: raise Bad('definitions that use each other')
+        return seen[n]
+    def kd(t):
+        if not isinstance(t, tuple): return ref(t)
+        if t[0] == 'list': return '[ %s] %s' % (ex(t[1], {}) + ' ' if t[1] else '', kd(t[2]))
+        return '{ ' + ' , '.join(sorted('%s : %s' % (n, kd(u)) for n, u in t[1])) + ' }'
+    def lines(where, S, clauses):
+        """Each `where` is known by the hash of its expression; one that is not used is refused."""
+        S = dict(S); W = dict(where); done = {}
+        class Name:
+            def __init__(s, n): s.n = n
+            def text(s):
+                if s.n not in done:
+                    done[s.n] = None; t = ex(W[s.n], S); done[s.n] = (digest(t), t)
+                if done[s.n] is None: raise Bad('%s is defined by itself' % s.n)
+                return done[s.n][0]
+        for n in W:
+            if n in S: raise Bad('%s is already a name here' % n)
+            S[n] = Name(n)
+        r = [k + ' ' + ex(e, S) for k, e in clauses]
+        if set(done) != set(W): raise Bad('where: %s is not used' % ', '.join(set(W) - set(done)))
+        return r, sorted({'where %s = %s' % x for x in done.values()})
+    def one(x):
+        if x[0] == 'kind': return 'accord 1\ndefinition kind ' + kd(x[1]) + '\n'
+        S = {p: 'p%d' % i for i, (p, _) in enumerate(x[1] or [])}; _, w, e = x[4]
+        cl = [('=', e)] + [('requires', y) for r in x[2] for y in split(r)] + ([('decreases', x[3])] if x[3] else [])
+        r, w = lines(w, S, cl)
+        head = 'accord 1\ndefinition' + (' ( ' + ''.join(kd(t) + ' , ' for _, t in x[1])[:-2] + ')' if x[1] is not None else '')
+        return '\n'.join([head, r[0]] + w + sorted(set(y for y in r[1:] if y[0] == 'r')) + [y for y in r[1:] if y[0] == 'd']) + '\n'
+    def ex(e, S):
+        k = e[0]; g = lambda x: ex(x, S)
+        if k == 'num': return str(e[1])
+        if k == 'lit': return str(e[1]).lower() if isinstance(e[1], bool) else '[ ' + ''.join('%d , ' % b for b in e[1])[:-2] + ']'
+        if k in ('var', 'old'):
+            v = S.get(e[1])
+            if v is None and k == 'old': raise Bad('no name ' + e[1])
+            v = ref(e[1]) if v is None else v if isinstance(v, str) else v.text()
+            return v if k == 'var' else 'old ' + v
+        if k in ('every', 'some', 'sum', 'list'):
+            if e[1] in S or e[1] in d: raise Bad('%s is already a name here' % e[1])
+            v = 'v%d' % sum(isinstance(x, str) and x[0] == 'v' for x in S.values())
+            return '( %s %s in %s %s %s )' % (k, v, g(e[2]), 'has' if k in ('every', 'some') else 'of', ex(e[3], {**S, e[1]: v}))
+        if k == 'lst': return '[ ' + ''.join(g(x) + ' , ' for x in e[1])[:-2] + ']'
+        if k == 'new': return '{ ' + ' , '.join(sorted('%s = %s' % (n, g(x)) for n, _, x in e[1])) + ' }'
+        if k == 'dot': return g(e[1]) + ' . ' + e[2]
+        if k == 'at': return g(e[1]) + ' [ ' + g(e[2]) + ' ]'
+        if k == 'call': return ref(e[1]) + ' ( ' + ''.join(g(x) + ' , ' for x in e[2])[:-2] + ')'
+        if k == 'if': return '( if %s then %s else %s )' % (g(e[1]), g(e[2]), g(e[3]) if e[3] else 'true')
+        if k in ('not', 'neg'): return '( %s %s )' % ('not' if k == 'not' else '-', g(e[1]))
+        if k in ('>', '>='): return '( %s %s %s )' % (g(e[2]), {'>': '<', '>=': '<='}[k], g(e[1]))
+        return '( %s %s %s )' % (g(e[1]), '..<' if k == 'range' else k, g(e[2]))
+    def cl(c, st):
+        S = {n: '. ' + n for n, _ in st}; S['storage'] = 'storage'
+        if len({n for n, _ in c['takes']} & set(S)): raise Bad('one name for two places')
+        for i, (n, _) in enumerate(c['takes']): S[n] = 'p%d' % i
+        if c['returns']: S[c['returns'][0]] = 'r'
+        pa = lambda w, ps: sorted({w + ' ' + ' . '.join((S[p[0]],) + p[1:]) for p in ps})
+        cs = [('may reveal', x) for x in c['reveal'] if x != 'everything'] + [('may use', x[1]) for x in c['use'] if isinstance(x, tuple)]
+        for k in ('requires', 'ensures', 'always'): cs += [(k, y) for x in c[k] for y in split(x)]
+        r, w = lines(c['where'], S, cs); q = lambda k: sorted({x for x in r if x.startswith(k + ' ')})
+        return (['takes ' + ' , '.join(kd(t) for _, t in c['takes'])] if c['takes'] else []) + (['returns ' + kd(c['returns'][1])] if c['returns'] else []) \
+            + ([c['life'] + ' object'] if c['life'] else []) + q('requires') + pa('may change', c['change']) \
+            + sorted(q('may reveal') + ['may reveal everything'] * ('everything' in c['reveal'])) + sorted(['may use ' + x for x in c['use'] if isinstance(x, str)] + [x + ' bytes of stack' for x in q('may use')]) + ['may run forever'] * c['forever'] \
+            + pa('others may use', c['others']) + q('ensures') + q('always') + pa('leaves open', c['leaves']) + w
+    if only: ref(only); return texts[only], texts
+    r = ['accord 1', c[0]]
+    if c[0] == 'object':
+        r += sorted('state %s : %s' % (n, kd(t)) for n, t in c[1]) + ['storage %s bytes aligned %s' % (ex(c[2], {}), ex(c[3], {}))]
+        for n, x in sorted(c[4].items()): r += ['procedure ' + n] + cl(x, c[1])
+    else: r += cl(c[1], [])
+    return '\n'.join(r) + '\n', texts
+
+def digest(t): return ode_canon.blake3_b32(t.encode())
+def read(text): return P(lex(text)).file()
+def ident(text): return digest(canon(*read(text)))
+def is_accord1(text): return lex_first(text) == ("accord", "1")
+def lex_first(text): return tuple(re.sub(r"//[^\n]*", " ", text).split()[:2])
+
+
+# --- What a file carries ---
+
+def bundle(text):
+    """Of a contract: its canonical text, and then those of the definitions that it uses, each behind an empty line."""
+    main, definitions = written(*read(text))
+    return "\n".join([main, *sorted(set(definitions.values()), key=digest)])
+
+
+def carried(data):
+    """The canonical text of the contract that a file carries, if it is one of Accord 1, or None."""
+    text = data.decode("utf-8", "replace")
+    main, more, _ = text.partition("\n\n")
+    return (main + "\n" * bool(more)) if text.startswith("accord 1\n") else None
+
+
+def about(file, carries):
+    """`file` is about the restated contract. This one is about the contract itself: it carries that one, and its proof begins with the
+    restated contract."""
+    restated = file.contract.decode("utf-8")
+    old, new = file.functions[-1].name, ode_canon.accord_symbol(digest(carried(carries.encode())))
+    proof = "restated %d\n%s%s" % (restated.count("\n"), restated, file.proof.decode("utf-8").replace(old, new))
+    return replace(file, functions=tuple(f.renamed({old: new}) for f in file.functions), contract=carries.encode(), proof=proof.encode())
+
+
+def behind(file):
+    """The other way round: the file about the restated contract that one about a contract of Accord 1 has come from."""
+    head, _, rest = file.proof.decode("utf-8").partition("\n")
+    lines = rest.split("\n"); n = int(head.removeprefix("restated "))
+    restated = "".join(l + "\n" for l in lines[:n])
+    old, new = file.functions[-1].name, ode_canon.accord_symbol(digest(restated))
+    return replace(file, functions=tuple(f.renamed({old: new}) for f in file.functions), contract=restated.encode(), proof="\n".join(lines[n:]).replace(old, new).encode())
+
+
+def find_contract(cid, dirs):
+    """The text with this ID, from whoever offers it: the hash decides."""
+    for d in dirs:
+        for n in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+            if n.endswith(".acc"):
+                with open(os.path.join(d, n), encoding="utf-8") as f: text = f.read()
+                if is_accord1(text):
+                    try: same = ident(text) == cid
+                    except Bad: continue
+                    if same: return text
+    raise Bad("no Accord 1 contract with the ID %s in %s" % (cid, ", ".join(dirs)))
+
+
+# --- In the terms of today's prover ---
+
+WIDTH = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+NEG = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+
+
+def constant(e):
+    """The number that an expression of numbers alone is, or None."""
+    if e[0] == "num": return e[1]
+    if e[0] == "neg": a = constant(e[1]); return None if a is None else -a
+    if e[0] in ("+", "-", "*", "**", "div", "mod"):
+        a, b = constant(e[1]), constant(e[2])
+        if a is None or b is None or e[0] in ("div", "mod") and b <= 0 or e[0] == "**" and not 0 <= b <= 4096: return None
+        return {"+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b, "**": lambda: a ** b, "div": lambda: a // b, "mod": lambda: a % b}[e[0]]()
+    return None
+
+
+def power(e):
+    """k, where e is 2**k."""
+    n = constant(e)
+    return n.bit_length() - 1 if n and n > 0 and n & (n - 1) == 0 else None
+
+
+def put(e, m):
+    """e with what m gives in the places of names. A name that e binds is another name."""
+    k = e[0]
+    if k in ("num", "lit"): return e
+    if k == "var": return m.get(e[1], e)
+    if k == "old": return m.get("old " + e[1], e)
+    if k in ("every", "some", "sum", "list"): return (k, e[1], put(e[2], m), put(e[3], {a: b for a, b in m.items() if a != e[1]}))
+    if k == "lst": return (k, [put(x, m) for x in e[1]])
+    if k == "new": return (k, [(n, q, put(x, m)) for n, q, x in e[1]])
+    if k == "call": return (k, e[1], [put(x, m) for x in e[2]])
+    if k == "dot": return (k, put(e[1], m), e[2])
+    if k == "where":
+        inner = {a: b for a, b in m.items() if a not in dict(e[1])}
+        return (k, [(n, put(x, inner)) for n, x in e[1]], put(e[2], inner))
+    return (k,) + tuple(x and put(x, m) for x in e[1:])
+
+
+def ordered(where):
+    """The names of a `where`, each after those that it uses."""
+    left, out = dict(where), []
+    while left:
+        ready = [n for n, x in left.items() if not names(x) & set(left)]
+        if not ready: raise Bad("names defined by each other: " + ", ".join(left))
+        for n in ready: out.append((n, left.pop(n)))
+    return out
+
+
+class Terms:
+    """One contract and its definitions as `spec fn`s and clauses."""
+
+    def __init__(s, defs, contract, emitted):
+        s.defs, s.contract, s.out, s.done, s.kinds, s.emitted = defs, contract, [], {}, {}, emitted
+
+    def called(s, n):
+        """A definition has a name of its own beside the functions that run, and one name for all the contracts that have it."""
+        return "%s_%s" % (n, digest(canon(s.defs, s.contract, n))[:8])
+
+    def give(s, name, text):
+        if name not in s.emitted: s.emitted.add(name); s.out.append(text)
+
+    def kind(s, e, S):
+        """What is known of an expression: a width, 'int', 'bool', or ('list', length or None, kind of an element)."""
+        e = s.unfold(e); k = e[0]
+        if k == "+" and s.rotation(e[1], e[2]): return "u32"
+        if k in ("var", "old"): return S[e[1]][1] if e[1] in S else "int"
+        if k == "lit": return "bool" if isinstance(e[1], bool) else ("list", len(e[1]), "u8")
+        if k == "mod" and power(e[2]) in WIDTH.values(): return "u%d" % power(e[2])
+        if k in ("xor", "bitand", "bitor"):
+            a, b = s.kind(e[1], S), s.kind(e[2], S); return a if a == b else "int"
+        if k == "at":
+            a = s.kind(e[1], S)
+            return a[2] if e[2][0] != "range" else ("list", None, a[2])
+        if k == "lst": ks = {s.kind(x, S) for x in e[1]}; return ("list", len(e[1]), ks.pop() if len(ks) == 1 else "int")
+        if k == "list":
+            n = constant(("-", e[2][2], e[2][1])) if e[2][0] == "range" else None
+            return ("list", n, s.kind(e[3], {**S, e[1]: (e[1], "int")}))
+        if k == "if": return s.kind(e[2], S)
+        if k == "call" and e[1] in s.defs: s.define(e[1]); return s.kinds[e[1]]
+        if k in ("=", "!=", "<", "<=", ">", ">=", "and", "or", "not", "every", "some"): return "bool"
+        return "int"
+
+    def type(s, k):
+        if k == "int": return "nat"
+        if isinstance(k, tuple): return "[%s]%s" % ("" if k[1] is None else k[1], s.type(k[2]))
+        if k in WIDTH or k == "bool": return k
+        raise Bad("a value of the kind %s is not compiled yet" % (k,))
+
+    def resolve(s, t):
+        """A kind as it is written, as `kind` gives it."""
+        if isinstance(t, tuple) and t[0] == "list": return ("list", t[1] and constant(t[1]), s.resolve(t[2]))
+        return t
+
+    def define(s, n):
+        if n in s.done: return
+        d = s.defs[n]
+        if d[0] != "def": raise Bad("`%s` is not compiled yet: a definition given by its ID, or of a kind" % n)
+        s.done[n] = True; ps = [(p, s.resolve(t)) for p, t in d[1] or []]; S = {p: (p, t) for p, t in ps}
+        _, where, e = d[4]
+        if d[3] is not None: raise Bad("the recursive definition `%s` is not compiled yet" % n)
+        lets = []
+        for w, x in ordered(where): lets.append("let %s = %s" % (w, s.value(x, S))); S[w] = (w, s.kind(x, S))
+        v, s.kinds[n] = s.value(e, S), s.kind(e, S)
+        s.give(s.called(n), "spec fn %s(%s) -> %s {\n%s    %s\n}" % (s.called(n), ", ".join("%s: %s" % (p, s.type(t)) for p, t in ps), s.type(s.kinds[n]), "".join("    %s\n" % l for l in lets), v))
+
+    def unfold(s, e):
+        """A definition that is given a number written out is put in the place of its use."""
+        if e[0] == "call" and e[1] in s.defs and s.defs[e[1]][0] == "def" and any(constant(x) is not None for x in e[2]):
+            _, ps, _, dec, body = s.defs[e[1]]
+            if dec is None: return put(put(body[2], dict(ordered(body[1]))), {p: x for (p, _), x in zip(ps, e[2])})
+        return e
+
+    def value(s, e, S):
+        """A value. A name in S stands for a text and a kind."""
+        e = s.unfold(e); k = e[0]; g = lambda x: s.value(x, S); n = constant(e)
+        if n is not None:
+            if n < 0: raise Bad("a number below 0 is not compiled yet")
+            return str(n)
+        if k == "lit": return str(e[1]).lower() if isinstance(e[1], bool) else "[" + ", ".join(map(str, e[1])) + "]"
+        if k == "var":
+            if e[1] not in S: raise Bad("no name " + e[1])
+            return S[e[1]][0]
+        if k == "old": return "old(%s)" % e[1]
+        if k == "call":
+            if e[1] == "len": return g(e[2][0]) + ".len"
+            s.define(e[1]); return "%s(%s)" % (s.called(e[1]), ", ".join(map(g, e[2])))
+        if k == "at":
+            if e[2][0] == "range": return "%s[%s..%s]" % (g(e[1]), g(e[2][1]), g(e[2][2]))
+            return "%s[%s]" % (g(e[1]), g(e[2]))
+        if k == "lst": return "[" + ", ".join(map(g, e[1])) + "]"
+        if k == "list":
+            if e[2][0] != "range": raise Bad("`list` through what is no range is not compiled yet")
+            return "[%s for %s in %s..%s]" % (s.value(e[3], {**S, e[1]: (e[1], "int")}), e[1], g(e[2][1]), g(e[2][2]))
+        if k == "if":
+            what = s.kind(e[2], S)
+            if isinstance(what, tuple) and what[1] and what == s.kind(e[3], S) and not {e[2][0], e[3][0]} & {"lst", "list"}:
+                v = "k"                                     # a choice of lists of one length, made for each element
+                while v in S: v += "k"
+                at = lambda x: s.value(("at", x, ("var", v)), {**S, v: (v, "int")})
+                return "[if %s { %s } else { %s } for %s in 0..%d]" % (s.test(e[1], S), at(e[2]), at(e[3]), v, what[1])
+            return "if %s { %s } else { %s }" % (s.test(e[1], S), g(e[2]), g(e[3]))
+        if k == "+" and (r := s.rotation(e[1], e[2])): return "(u32(%s) >>> %d)" % (g(r[0]), r[1])
+        if k == "mod":
+            w = power(e[2])
+            if w in WIDTH.values(): return "u%d(%s)" % (w, g(e[1]))
+            return "(%s %% %s)" % (g(e[1]), g(e[2]))
+        if k == "div" and power(e[2]) is not None: return "(%s >> %d)" % (g(e[1]), power(e[2]))
+        if k in ("xor", "bitand", "bitor", "+", "-", "*", "div"):
+            return "(%s %s %s)" % (g(e[1]), {"xor": "^", "bitand": "&", "bitor": "|", "div": "/"}.get(k, k), g(e[2]))
+        if k in ("=", "!=", "<", "<=", ">", ">=", "and", "or", "not"): return "(%s)" % s.test(e, S)
+        raise Bad("`%s` is not compiled yet" % k)
+
+    @staticmethod
+    def rotation(a, b):
+        """(x, k) where a + b is the 32-bit x turned right by k: a = (x * 2**(32 - k)) mod 2**32, b = x div 2**k."""
+        if a[0] == "mod" and power(a[2]) == 32 and a[1][0] == "*" and b[0] == "div" and b[1] == a[1][1]:
+            n, k = power(a[1][2]), power(b[2])
+            if n is not None and k is not None and n + k == 32 and 0 < k < 32: return b[1], k
+        return None
+
+    def test(s, e, S, yes=True):
+        """e, or where `yes` is false its opposite, as a test."""
+        k = e[0]
+        if k == "not": return s.test(e[1], S, not yes)
+        if k in NEG:
+            if s.kind(e[1], S) == "bool": raise Bad("the equality of two tests is not compiled yet")
+            return "%s %s %s" % (s.value(e[1], S), {"=": "=="}.get(k if yes else NEG[k], k if yes else NEG[k]), s.value(e[2], S))
+        if k in ("and", "or"): return "(%s %s %s)" % (s.test(e[1], S, yes), "&&" if (k == "and") == yes else "||", s.test(e[2], S, yes))
+        if k == "if":
+            other = ("lit", True) if e[3] is None else e[3]
+            if yes and other == ("lit", True): return "(%s || %s)" % (s.test(e[1], S, False), s.test(e[2], S))
+        if k == "lit" and isinstance(e[1], bool): return "0 == %d" % (e[1] != yes)
+        if k in ("every", "some"): return "%s == %d" % (s.through(e, S), yes)
+        if k == "var" and S.get(e[1], (0, 0))[1] == "bool": return "%s %s 1" % (S[e[1]][0], "==" if yes else "!=")
+        raise Bad("`%s` as a test is not compiled yet" % k)
+
+    def through(s, e, S):
+        """`every i in lo..<hi has P` is a definition that takes the last number off: 1 where it holds, and 0 where it does not
+        or where a part of P has no value."""
+        k, v, L, p = e
+        if L[0] != "range": raise Bad("`%s` through what is no range is not compiled yet" % k)
+        used = sorted((names(p) | names(L[1])) & set(S) - {v})
+        inner = {n: (n, S[n][1]) for n in used}; last = ("-", ("var", "n"), ("num", 1)); inner["n"] = ("n", "int")
+        if "n" in used: raise Bad("a name `n` inside `%s` is not compiled yet" % k)
+        low, p = s.value(L[1], inner), put(p, {v: last})
+        guards = ["%s.len <= %s" % (s.value(a, inner), s.value(i, inner)) for a, i in places(p)]
+        none = "".join("if %s { 0 } else " % g for g in guards); name = "%s_%s" % (k, digest(repr((k, used, L[1], p)))[:8])
+        yes, no = ("%s", "0") if k == "every" else ("1", "%s")
+        rest = "%s(%s)" % (name, ", ".join(used + ["n - 1"])); arms = [x % rest if "%s" in x else x for x in (yes, no)]
+        if name not in s.done:
+            s.done[name] = True
+            s.give(name, "spec fn %s(%s) -> nat\n    decreases n\n{\n    if n <= %s { %d } else %sif %s { %s } else { %s }\n}" % (
+                name, ", ".join("%s: %s" % (n, s.type(inner[n][1])) for n in used + ["n"]), low, k == "every", none, s.test(p, inner), *arms))
+        return "%s(%s)" % (name, ", ".join([S[n][0] for n in used] + [s.value(L[2], S)]))
+
+
+def places(e):
+    """Each `a[i]` in e that has a value only where i is a place of a."""
+    if not isinstance(e, (tuple, list)): return []
+    here = [(e[1], e[2])] if e[:1] == ("at",) and e[2][0] != "range" else []
+    return here + [p for x in e for p in places(x)]
+
+
+HEAD = re.compile(r'extern\s+"C"\s+fn\s+(\w+)\s*\(([^)]*)\)\s*=\s*"([a-z2-7]{52})"\s*\{')
+
+
+def source(text, dirs):
+    """The `.ode` text that the rest of the compiler reads, and what a file carries of each contract that it implements."""
+    made, out, at, emitted = {}, [], 0, set()
+    for m in HEAD.finditer(text):
+        name, given, cid = m[1], [x.strip() for x in m[2].split(",") if x.strip()], m[3]
+        found = find_contract(cid, dirs); d, c = read(found); made[name] = bundle(found)
+        if c[0] != "procedure": raise Bad("%s: an %s specification is not compiled yet" % (name, c[0]))
+        end = closing(text, m.end()); terms = Terms(d, c, emitted)
+        head, S = clauses(c[1], given, terms, name)
+        body = invariants(text[m.end():end], S, terms)
+        out += [text[at:m.start()], "\n\n".join(terms.out + [""]), head, "{", body]; at = end
+    return "".join(out) + text[at:], made
+
+
+def closing(text, i):
+    depth = 1
+    for m in re.compile(r"//[^\n]*|[{}]").finditer(text, i):
+        depth += (m[0] == "{") - (m[0] == "}")
+        if depth == 0: return m.start()
+    raise Bad("a function without its last `}`")
+
+
+def clauses(c, given, T, name):
+    """The head of the function, and what the names in its invariants stand for."""
+    if len(given) != len(c["takes"]): raise Bad("%s: the contract takes %d arguments" % (name, len(c["takes"])))
+    if c["life"] or c["others"] or c["forever"] or c["always"]: raise Bad("%s: a clause of this contract is not compiled yet" % name)
+    changed, everything = {p[0] for p in c["change"]}, "everything" in c["reveal"]
+    shown = {e[1] for e in c["reveal"] if e[0] == "var"} if not everything else {n for n, _ in c["takes"]}
+    S, mine, params, asks, reveal = {}, {}, [], [], []
+    wrap = {"u8": "u8(%s)", "u16": "u16(%s)", "u32": "u32(%s)", "u64": "%s", "bool": "u8(%s)"}
+    for (n, t), g in zip(c["takes"], given):
+        k = T.resolve(t)
+        if isinstance(k, tuple):
+            params.append("%s%s: [%s]%s%s" % ("mut " if n in changed else "", g, "" if k[1] is None else k[1], "vartime " if n in shown else "", k[2]))
+            S[n] = mine[g] = (g, k)
+        elif k in wrap:
+            full = everything or k == "u64" and n in shown
+            params.append("%s: %su64" % (g, "vartime " if full else "")); S[n] = mine[g] = (wrap[k] % g, k)
+            if k == "bool": asks.append("u8(%s) <= 1" % g)
+            if n in shown and not full: reveal.append(wrap[k] % g)
+        else: raise Bad("%s: an argument of the kind %s is not compiled yet" % (name, k))
+    rename = {n: ("var", g) for (n, _), g in zip(c["takes"], given)}; rename.update({"old " + n: ("old", g) for (n, _), g in zip(c["takes"], given)})
+    E = dict(mine)
+    if c["returns"]:
+        r, k = c["returns"]
+        if k != "u64": raise Bad("%s: a result of the kind %s is not compiled yet" % (name, k))
+        E["result"] = ("result", "u64"); rename[r] = ("var", "result")
+    w = dict(ordered(c["where"])); full = lambda e: put(put_where(e, w), rename)
+    lines = ["requires " + x for x in asks] + ["requires " + T.test(full(y), mine) for x in c["requires"] for y in split(x)]
+    for x in c["ensures"]:
+        for y in split(x):
+            y = full(y)
+            whole = y[0] == "=" and y[1][0] == "var" and y[1][1] in mine and isinstance(mine[y[1][1]][1], tuple)
+            lines.append("ensures %s == %s" % (y[1][1], T.value(y[2], E)) if whole else "ensures " + T.test(y, E))
+    lines += ["reveal " + x for x in reveal] + ["reveal " + T.value(full(e), mine) for e in c["reveal"] if isinstance(e, tuple) and e[0] != "var"]
+    feats = [x for x in c["use"] if isinstance(x, str)]; stack = [T.value(full(x[1]), mine) for x in c["use"] if isinstance(x, tuple)]
+    if "any stack" in feats: raise Bad("%s: `may use any stack` is not compiled yet" % name)
+    lines += ["needs(%s)" % ", ".join(sorted(feats))] * bool(feats) + ["stack(%s)" % (stack[0] if stack else 0)]
+    return 'extern "C" fn %s(%s)%s\n    %s\n' % (name, ", ".join(params), " -> u64" if c["returns"] else "", "\n    ".join(lines)), mine
+
+
+def put_where(e, w):
+    for _ in w: e = put(e, w)
+    return e
+
+
+def invariants(body, S, T):
+    """Each `invariant` is an expression of Accord. A name that the contract does not give is one of the code's own."""
+    def one(m):
+        p = P(lex(m[2])); e = p.expr()
+        if p.pk() != "<end>": raise Bad("an invariant goes on after its end: " + p.pk())
+        own = {n: (n, "u64") for n in names(e) - set(S)}
+        return m[1] + "invariant " + ", ".join(T.test(y, {**own, **S}) for y in split(e)) + "\n"
+    return re.sub(r"(?m)^([ \t]*)invariant\s+((?:[^\n{]|\n(?![ \t]*(?:invariant|decreases|\{)))+)\n", one, body)

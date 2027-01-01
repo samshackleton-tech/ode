@@ -790,6 +790,9 @@ structure Program where
   base : Nat
   code : List (Nat × Instr)
 
+/-- At this address is a byte of an instruction of one of the program's functions. -/
+def InCode (world : List Program) (a : Nat) : Prop := ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next
+
 def Program.fetch (p : Program) (rip : Nat) : Option Instr :=
   if rip < p.base then none else p.code.lookup (rip - p.base)
 

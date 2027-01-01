@@ -171,7 +171,8 @@ theorem Placed.handed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   · exact Handed.inout E hw hio (by omega) (by omega)
 
 theorem Placed.apart {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {sp : Int} {t : Target} {A B n : Nat} (hs : -(ctx.contract.stackAt s0 : Int) ≤ sp) (K : t.Ok ctx s0 sp B)
-    (h : Placed ctx s0 sp t A n) : A + n ≤ B ∨ B + t.n ≤ A := by
+    (h : Placed ctx s0 sp t A n) : Apart B t.n A n := by
+  unfold Apart
   obtain ⟨a, o, m⟩ := t
   obtain ⟨pos, _, ins, low, rfl⟩ := K
   dsimp only at pos ins low ⊢
@@ -807,7 +808,7 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
     rw [houts, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; exact ⟨h1, h2⟩
   refine A.pre E H hq (fun r l m => (regions r l m).handed E A.here) (fun x r' m hm => ?_)
     (fun x r' m hm => by obtain ⟨rfl, rfl⟩ := single hm; exact K.handed E A.here) (by rw [houts]; exact List.pairwise_singleton _ _)
-    (fun x r' m hm r'' l m' => by obtain ⟨rfl, rfl⟩ := single hm; exact ((regions r'' l m').apart E hs K).symm)
+    (fun x r' m hm r'' l m' => by obtain ⟨rfl, rfl⟩ := single hm; exact (regions r'' l m').apart E hs K)
   rcases hio with hio | ⟨hio, h⟩
   · rw [hio] at hm; cases hm
   · rw [hio, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; subst h1 h2; exact h

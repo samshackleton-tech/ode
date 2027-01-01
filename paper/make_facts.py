@@ -30,6 +30,7 @@ def model():
 # Count the complete Python files needed for a stand-alone `accord verify`.
 # The report test runs this inventory with just the verifier binaries.
 FRONTEND = [
+    "lang/accord1.py",
     "lang/accord_tool.py",
     "lang/ode_audit.py",
     "lang/delivered.py",

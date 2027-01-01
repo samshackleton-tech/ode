@@ -25,6 +25,7 @@ for _d in (HERE, os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "core")):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+import accord1
 import hl_ast as H
 import ode_canon
 import ode_hl
@@ -419,6 +420,10 @@ def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, 
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     std = os.path.join(os.path.dirname(HERE), "std")
     store_dirs = list(dict.fromkeys(os.path.abspath(d) for d in (*(stores or ()), std) if d))
+    restated = {}                                           # functions that implement contracts of Accord 1 -> the contract's text
+    if accord1.HEAD.search(text):
+        try: text, restated = accord1.source(text, [os.path.dirname(os.path.abspath(src)), *store_dirs])
+        except accord1.Bad as exc: raise UnifiedErr(f"{src}: {exc}") from exc
     ROOT_KEY = "__root__"
     mods = {}
     source_lines = {}
@@ -565,6 +570,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, 
         "root_fns": root_fns,
         "pretty_names": pretty_names,
         "contracts": {symbol: text for symbol, (text, _) in contracts.items()},
+        "accord1": restated,
         "deps": deps,
     }
 

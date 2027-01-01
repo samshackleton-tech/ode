@@ -1,0 +1,12 @@
+// The first place of a byte in a buffer, or the buffer's length if the byte is not there.
+
+extern "C" fn find(a, b) = "f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa" {
+    let c = b & 255
+    for i in 0..a.len
+        invariant every k in 0..<i has a[k] != b
+        invariant c = b
+    {
+        if a[i] == c { return i }
+    }
+    return a.len
+}

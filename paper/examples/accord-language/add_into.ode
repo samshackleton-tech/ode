@@ -1,0 +1,5 @@
+// Adds x to acc, one word after the other.
+
+extern "C" fn add_into(acc, x) = "buwcoh7fgedt7eezohgeuiul4x2ukw4xi3k6dajqms2adsulbtda" {
+    unroll i in 0..8 { acc[i] := acc[i] +% x[i] }
+}

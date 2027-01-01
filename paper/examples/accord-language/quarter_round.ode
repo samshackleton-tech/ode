@@ -1,0 +1,20 @@
+// The quarter round of ChaCha20 (RFC 8439, section 2.1), on four words in memory.
+
+extern "C" fn quarter_round(s) = "xctmumj6ks2xh7gnyeojjpaeai4kuzcdm4umripcpljbqtpitvrq" {
+    let a = s[0]
+    let b = s[1]
+    let c = s[2]
+    let d = s[3]
+    a := a +% b
+    d := (d ^ a) >>> 16
+    c := c +% d
+    b := (b ^ c) >>> 20
+    a := a +% b
+    d := (d ^ a) >>> 24
+    c := c +% d
+    b := (b ^ c) >>> 25
+    s[0] := a
+    s[1] := b
+    s[2] := c
+    s[3] := d
+}

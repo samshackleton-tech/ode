@@ -285,6 +285,36 @@ theorem said_ok {table : MachineTable} {o : Object} {texts given : List ByteArra
     next found => cases there; exact SoundExec.lookup_mem found
     next => cases there
 
+/-- **What an accepted proof shows of the functions of an object**, whatever contract has been read and whatever name the function has that is exported:
+it keeps that contract, in every program in which each of these functions is where it is named (its private ones have names that no object with
+another exported function has), and each function that it requires is where the hash of its contract names it, and keeps the contract in that text. -/
+theorem settled_sound {table : MachineTable} {o : Object} {name : String} {text : ByteArray} {texts given : List ByteArray} {defs : List Def} {c : Contract} {job : Job} {proof : List String}
+    {b : FnReader.Accepted} (arm : (table.rows.any fun r => r.name == "svc0") = o.arm) (read : readFunction o.arm text = .ok (defs, c))
+    (taken : FnReader.said table o texts = .ok (job, given, proof)) (settled : FnReader.settle table name defs c given job proof = .ok b) :
+    ∃ codes f, CodesOf table o codes ∧ b.fns.map (fun f => (f.name, f.code)) = named name ((o.fns.map Prod.fst).zip codes) ∧ f ∈ b.fns ∧ f.name = name ∧
+      ∀ world : List Program, Linked world b.fns → Kept world o.arm (FnReader.byName texts) →
+        ∃ p, findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ Meets world c defs p ∧ TraceOk world c defs p ∧
+          ∀ others, c.resultHidden = some others → TraceOk world (c.forResult others) defs p := by
+  obtain ⟨codes, code, own, needs, _, texts_⟩ := said_ok taken
+  obtain ⟨job', concluded, last', own', assumed⟩ := settle_ok settled
+  obtain ⟨extra, l, known, f, ass, kn, inside, rfl_, contract, verdict⟩ := conclude_ok concluded
+  obtain ⟨which, relied, _⟩ := conclude_code concluded last'
+  have relied : b.assumed = o.needs.zip given := by rw [relied, assumed, needs]
+  have clo := closed_of_read read
+  refine ⟨codes, f, code, by rw [which, own', own], inside, rfl_, fun world place kept => ?_⟩
+  have kept : Kept world (table.rows.any fun r => r.name == "svc0") b.assumed := by
+    rw [arm]
+    intro name text m
+    exact kept name text (texts_ _ (by rw [← relied]; exact m))
+  obtain ⟨p, at_, same, fits⟩ := place f inside
+  obtain ⟨q, at', meets, trace, result⟩ :=
+    verdictFrom_trace_sound world (defs ++ extra) b.fns known (fun name c l => known_of_kept kn (ass ▸ kept) name c (lookup_mem l)) place verdict f inside
+  cases at_.symm.trans at'
+  subst contract
+  refine ⟨p, at_, fits, same, ?_, traceOk_extra extra clo trace, fun others h => traceOk_extra extra (c := f.contract.forResult others) clo (result others h).2⟩
+  intro s clear pre
+  exact RunsPlain.weaken (meets s clear pre) fun _ h => post_extra clo _ _ h
+
 /-- **What `shown` and `requires` mean for an object.** Suppose `verifyObject` accepts the bytes of a file and the hash of the
 contract that was chosen. Then the file is an object that has a contract with this hash, and the bytes of its functions are these instructions by the
 table. Take any program in which each of its functions is where it is named (its private ones have names that no object with another
@@ -311,25 +341,8 @@ theorem verifyObject_sound {table : MachineTable} {id : String} {file : ByteArra
   obtain ⟨defs, c⟩ := dc
   obtain ⟨job, given, proof⟩ := parts
   obtain ⟨file, arm, made, _, look⟩ := delivered_ok made
-  obtain ⟨codes, code, own, needs, _, texts_⟩ := said_ok taken
-  obtain ⟨job', concluded, last', own', assumed⟩ := settle_ok settled
-  obtain ⟨extra, l, known, f, ass, kn, inside, rfl_, contract, verdict⟩ := conclude_ok concluded
-  obtain ⟨which, relied, _⟩ := conclude_code concluded last'
-  have relied : b.assumed = o.needs.zip given := by rw [relied, assumed, needs]
-  have clo := closed_of_read read
-  refine ⟨o, defs, c, codes, f, file, arm, made, rfl, look, read, code, by rw [which, own', own], inside, rfl_, fun world place kept => ?_⟩
-  have kept : Kept world (table.rows.any fun r => r.name == "svc0") b.assumed := by
-    rw [arm]
-    intro name text m
-    exact kept name text (texts_ _ (by rw [← relied]; exact m))
-  obtain ⟨p, at_, same, fits⟩ := place f inside
-  obtain ⟨q, at', meets, trace, result⟩ :=
-    verdictFrom_trace_sound world (defs ++ extra) b.fns known (fun name c l => known_of_kept kn (ass ▸ kept) name c (lookup_mem l)) place verdict f inside
-  cases at_.symm.trans at'
-  subst contract
-  refine ⟨p, at_, fits, same, ?_, traceOk_extra extra clo trace, fun others h => traceOk_extra extra (c := f.contract.forResult others) clo (result others h).2⟩
-  intro s clear pre
-  exact RunsPlain.weaken (meets s clear pre) fun _ h => post_extra clo _ _ h
+  obtain ⟨codes, f, code, which, inside, named_, all⟩ := settled_sound arm read taken settled
+  exact ⟨o, defs, c, codes, f, file, arm, made, rfl, look, read, code, which, inside, named_, all⟩
 
 /-- Objects that were delivered and verified one by one, the last one first: each requires only contracts that those before it
 were shown to keep. `fns`: their functions. -/

@@ -1463,16 +1463,15 @@ theorem inFrameSpan_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat �
       omega
 
 theorem spanRowIn_apart_frame {c : Contract} {s0 : State} {ρ : Nat → Int} {name : String} {bR lR : Row} {bu lu : Nat}
-    (hreg : ∀ r l, (r, l) ∈ c.regions → s0.reg r + l.val s0 ≤ s0.reg RSP - c.stackAt s0 ∨ s0.reg RSP + c.slot ≤ s0.reg r)
-    (hout : ∀ x r n, (x, r, n) ∈ c.outs → s0.reg r + n ≤ s0.reg RSP - c.stackAt s0 ∨ s0.reg RSP + c.slot ≤ s0.reg r)
+    (hreg : ∀ r l, (r, l) ∈ c.regions → Apart (s0.reg r) (l.val s0) (s0.reg RSP - c.stackAt s0) (c.stackAt s0 + c.slot))
+    (hout : ∀ x r n, (x, r, n) ∈ c.outs → Apart (s0.reg r) n (s0.reg RSP - c.stackAt s0) (c.stackAt s0 + c.slot))
     (he : ∀ r ∈ c.argRegs, (s0.reg r : Int) = ev ρ (Lin.var r)) :
     ∀ (args : List (String × Kind)) (regs : List Nat),
       (∀ r ∈ regs, r ∈ c.argRegs) →
       (∀ r l, (r, l) ∈ regionsIn c args regs → (r, l) ∈ c.regions) →
       (∀ x r n, (x, r, n) ∈ outsIn args regs → (x, r, n) ∈ c.outs) →
       spanRowIn c Lin.var name args regs = some (bR, lR) →
-      (bu : Int) = ev ρ bR → (lu : Int) = ev ρ lR →
-      bu + lu ≤ s0.reg RSP - c.stackAt s0 ∨ s0.reg RSP + c.slot ≤ bu
+      (bu : Int) = ev ρ bR → (lu : Int) = ev ρ lR → Apart bu lu (s0.reg RSP - c.stackAt s0) (c.stackAt s0 + c.slot)
   | [], _, _, _, _, h, _, _ => by simp [spanRowIn] at h
   | _, [], _, _, _, h, _, _ => by simp [spanRowIn] at h
   | (n, k) :: args, r :: regs, hrm, hrM, hoM, h, hbu, hlu => by
@@ -1491,7 +1490,7 @@ theorem spanRowIn_apart_frame {c : Contract} {s0 : State} {ρ : Nat → Int} {na
           have e2 := he l (regOfIn_mem len c.args c.argRegs l hl)
           have hdisj := hreg r (.reg l) (hrM r (.reg l) (by simp [regionsIn, hl]))
           simp only [RegionLen.val] at hdisj
-          omega
+          unfold Apart at hdisj ⊢; omega
       | bytesConst cnt =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rcases h with ⟨rfl, rfl⟩
@@ -1499,14 +1498,14 @@ theorem spanRowIn_apart_frame {c : Contract} {s0 : State} {ρ : Nat → Int} {na
         have hdisj := hreg r (.const cnt) (hrM r (.const cnt) (by simp [regionsIn]))
         simp only [RegionLen.val] at hdisj
         simp only [ev_const] at hlu
-        omega
+        unfold Apart at hdisj ⊢; omega
       | out cnt | inout cnt =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rcases h with ⟨rfl, rfl⟩
         have e1 := he r (hrm r (by simp))
         have hdisj := hout n r cnt (hoM n r cnt (by simp [outsIn]))
         simp only [ev_const] at hlu
-        omega
+        unfold Apart at hdisj ⊢; omega
     next =>
       apply spanRowIn_apart_frame hreg hout he args regs
       · intro r' m; exact hrm r' (List.mem_cons_of_mem _ m)
@@ -1524,7 +1523,7 @@ theorem anyBufSubSpan_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     {b l : Row} {vy ny : Nat}
     (hb : (vy : Int) = ev ρ b) (hl : (ny : Int) = ev ρ l)
     (h : anyBufSubSpan ctx s b l = true) :
-    vy + ny ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ vy := by
+    ny = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨ vy + ny ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ vy := by
   unfold anyBufSubSpan at h
   simp only [List.any_eq_true] at h
   obtain ⟨⟨nm, k⟩, _, hk⟩ := h
@@ -1550,7 +1549,8 @@ theorem anyBufSubSpan_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
       hreg0 ctx.contract.args ctx.contract.argRegs
       (fun _ m => m) (fun _ _ m => m) (fun _ _ _ m => m)
       hsr hbe hle
-    omega
+    have := E.stackAt
+    unfold Apart at hapart; omega
 
 theorem disjointPairOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym}
     (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st)
@@ -2321,7 +2321,8 @@ theorem AtCall.writeSlot {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting c
 /-- `n` bytes at the address `A` that this function may hand on: they lie in its frame, from the stack pointer (`r`) up, or in runs that it was given; `may` says of each of them what is to be done with it. -/
 def Handed (ctx : Ctx) (s0 : State) (may : Nat → Bool) (r A n : Nat) : Prop :=
   (r ≤ A ∧ A + n ≤ s0.reg RSP ∧ 0 < n) ∨
-  (A + n ≤ M64 ∧ (A + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ A) ∧ ∀ y, A ≤ y → y < A + n → may y = true)
+  (A + n ≤ M64 ∧ (n = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨ A + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ A) ∧
+    ∀ y, A ≤ y → y < A + n → may y = true)
 
 theorem Handed.region {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {b : Nat} {l : RegionLen} (h : (b, l) ∈ ctx.contract.regions) {r A n : Nat}
     (h1 : s0.reg b ≤ A) (h2 : A + n ≤ s0.reg b + l.val s0) : Handed ctx s0 (ctx.contract.perm s0).read r A n := by
@@ -2361,16 +2362,15 @@ theorem AtCall.pre {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s
     (regions : ∀ r l, (r, l) ∈ c.regions → Handed ctx s0 (ctx.contract.perm s0).read (st.reg RSP) (entry.reg r) (l.val entry))
     (inouts : ∀ x r n, (x, r, n) ∈ c.inouts → Handed ctx s0 (ctx.contract.perm s0).read (st.reg RSP) (entry.reg r) n)
     (outs : ∀ x r n, (x, r, n) ∈ c.outs → Handed ctx s0 (ctx.contract.perm s0).write (st.reg RSP) (entry.reg r) n)
-    (outs1 : c.outs.Pairwise fun (_, r, n) (_, r', n') =>
-      entry.reg r + n ≤ entry.reg r' ∨ entry.reg r' + n' ≤ entry.reg r)
-    (apart : ∀ x r n, (x, r, n) ∈ c.outs → ∀ r' l, (r', l) ∈ c.regions →
-      entry.reg r + n ≤ entry.reg r' ∨ entry.reg r' + l.val entry ≤ entry.reg r) :
+    (outs1 : c.outs.Pairwise fun (_, r, n) (_, r', n') => Apart (entry.reg r) n (entry.reg r') n')
+    (apart : ∀ x r n, (x, r, n) ∈ c.outs → ∀ r' l, (r', l) ∈ c.regions → Apart (entry.reg r) n (entry.reg r') (l.val entry)) :
     c.pre q entry ∧ (∀ a, (c.perm entry).read a = true → (ctx.contract.perm s0).read a = true) ∧
     (∀ a, (c.perm entry).write a = true → (ctx.contract.perm s0).write a = true) := by
   have a1 := A.here; have a2 := A.le; have a3 := A.low; have a4 := A.slot; have a5 := A.enter.rsp; have a6 := A.enter.takes
   have hs := E.stackAt; have hsl := A.enter.slot; have small := H.small RSP; have big := E.above; have small0 := E.small RSP
   have fit : ∀ {may : Nat → Bool} {B n : Nat}, Handed ctx s0 may (st.reg RSP) B n → B + n ≤ M64 ∧
-      (B + n ≤ entry.reg RSP - c.stackAt entry ∨ entry.reg RSP + c.slot ≤ B) := fun h => by
+      Apart B n (entry.reg RSP - c.stackAt entry) (c.stackAt entry + c.slot) := fun h => by
+    unfold Apart
     rcases h with ⟨h1, h2, _⟩ | ⟨h1, h2, _⟩ <;> rw [a5] <;> exact ⟨by omega, by omega⟩
   have may : ∀ {f : Nat → Bool} {B n y : Nat}, (∀ y, ctx.contract.inFrame s0 y = true → f y = true) → Handed ctx s0 f (st.reg RSP) B n → B ≤ y → y < B + n → f y = true := fun hf h y1 y2 => by
     rcases h with ⟨h1, h2, _⟩ | ⟨_, _, h3⟩
@@ -2746,6 +2746,7 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       (fun x r1 m hm r' l m' => by
         obtain ⟨rfl, rfl⟩ := single hm
         rw [hro_eq]
+        unfold Apart
         rcases hregs1 r' l m' with ⟨b0, l0, hreg, low, high⟩ | ⟨cnt, cw, sp', hci, hlv, h0, h1, h2, _, hfa, h4⟩ | ⟨cnt, w', nm', r0', _, hlv, hw', _, hsafe, h1⟩
         · cases a with
           | out w =>

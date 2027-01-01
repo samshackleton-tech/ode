@@ -1,0 +1,100 @@
+"""Accord 1: its IDs, and code that implements its contracts, as far as the compiler goes."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, os.path.join(ROOT, "core"), os.path.join(ROOT, "kcheck")]
+
+import accord1
+import ode_audit
+
+SAMPLES = os.path.join(ROOT, "paper", "examples", "accord-language")
+HAVE_PROVER = os.path.isfile(os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeprove"))
+WRONG = {  # what a wrong implementation has in the place of what the right one has
+    "find": [("return i }", "return i + 1 }"), ("return a.len\n", "return 0\n"), ("let c = b & 255", "let c = b")],
+    "add_into": [("acc[i] +% x[i]", "x[i] +% x[i]"), ("0..8", "0..7")],
+    "choose": [("u64(x[i]), u64(y[i])", "u64(y[i]), u64(x[i])"), ("let f = c & 255", "let f = c")],
+    "quarter_round": [(">>> 25", ">>> 24"), ("s[3] := d", "s[3] := a")],
+}
+
+
+def sample(name):
+    with open(os.path.join(SAMPLES, name), encoding="utf-8") as f: return f.read()
+
+
+def check(text, target):
+    """The verdict of `ode check` about a source, and all that it says."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "x.ode")
+        with open(path, "w", encoding="utf-8") as f: f.write(text)
+        # (bounded by the prover's own count of questions, and by no clock)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", path, "--target", target, "--verifier", "lean",
+                            "--store", SAMPLES], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+class Names(unittest.TestCase):
+    def test_ids_are_those_of_the_report(self):
+        with open(os.path.join(ROOT, "paper", "accord-language.json"), encoding="utf-8") as f: facts = json.load(f)
+        named = [n for n in facts if "source" in facts[n]]
+        self.assertEqual(len(named), 16)
+        for n in named:
+            d, c = accord1.read(facts[n]["source"])
+            self.assertEqual((accord1.canon(d, c), accord1.ident(facts[n]["source"])), (facts[n]["canonical"], facts[n]["id"]), n)
+
+    def test_what_has_no_meaning_does_not_change_an_id(self):
+        text = sample("find.acc"); lines = [l for l in text.splitlines(True) if l.startswith("    ensures")]
+        self.assertEqual(accord1.ident(text.replace("".join(lines), "".join(reversed(lines)))), accord1.ident(text))
+        self.assertEqual(accord1.ident(text.replace("index", "place")), accord1.ident(text))
+        self.assertNotEqual(accord1.ident(text.replace("may reveal a, b", "may reveal a")), accord1.ident(text))
+
+    def test_a_text_is_found_by_its_hash(self):
+        cid = accord1.ident(sample("find.acc"))
+        self.assertEqual(accord1.find_contract(cid, [SAMPLES]), sample("find.acc"))
+        with self.assertRaises(accord1.Bad): accord1.find_contract("a" * 52, [SAMPLES])
+
+
+@unittest.skipUnless(HAVE_PROVER, "the prover (proof-core odeprove) is not built here")
+class Implements(unittest.TestCase):
+    def test_right_and_wrong(self):
+        for name, wrong in WRONG.items():
+            text = sample(name + ".ode")
+            for target in ("x86_64", "arm64"):
+                with self.subTest(name=name, target=target):
+                    code, said = check(text, target)
+                    self.assertEqual(code, 0, said)
+                    self.assertTrue(said.startswith("shown: " + name), said)
+                    for a, b in wrong:
+                        self.assertEqual(text.count(a), 1, a)
+                        code, said = check(text.replace(a, b), target)
+                        self.assertEqual(code, 1, (a, b, said))
+                        self.assertIn("refused", said)
+
+    def test_packed_and_verified(self):
+        """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""
+        def run(tool, *args):
+            r = subprocess.run([sys.executable, os.path.join(HERE, tool), *args], capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr
+        with tempfile.TemporaryDirectory() as tmp:
+            out, again, acc = os.path.join(tmp, "find.o"), os.path.join(tmp, "again.o"), os.path.join(SAMPLES, "find.acc")
+            pack = ["pack", os.path.join(SAMPLES, "find.ode"), "--verifier", "lean", "--store", SAMPLES, "--target", "x86-64", "--out"]
+            code, said = run("ode_tool.py", *pack, out)
+            self.assertEqual(code, 0, said)
+            cid = run("accord_tool.py", "id", acc)[1].split()[0]
+            self.assertEqual(cid, accord1.ident(sample("find.acc")))
+            code, said = run("accord_tool.py", "verify", out, "--contract", cid, "--verifier", "lean", "--show-contract")
+            self.assertEqual(code, 0, said)
+            self.assertIn("ensures ( r <= len ( p0 ) )", said)
+            # a proof that is there is used again
+            res = ode_audit.pack_verified(os.path.join(SAMPLES, "find.ode"), again, target="x86_64", stores=[SAMPLES], verifier="lean", proof_from=out)
+            self.assertEqual(res["verdict"], "shown", res["errors"])
+            with open(out, "rb") as f, open(again, "rb") as g: self.assertEqual(f.read(), g.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

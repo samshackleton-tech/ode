@@ -1,5 +1,5 @@
 name = "odecore"
-defaultTargets = ["arith", "accord-verify-lean", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "AccordRead", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader", "FnReader"]
+defaultTargets = ["arith", "accord-verify-lean", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "AccordRead", "Accord1", "Accord1Read", "SoundAccord1", "Accord1Same", "SoundAccord1Same", "SoundAccord1Arrays", "SoundAccord1Args", "SoundAccord1Kept", "Accord1Verify", "SoundAccord1Verify", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader", "FnReader"]
 
 [[lean_lib]]
 name = "Arithmetic"
@@ -24,6 +24,36 @@ name = "Object"
 
 [[lean_lib]]
 name = "Contract"
+
+[[lean_lib]]
+name = "Accord1"
+
+[[lean_lib]]
+name = "Accord1Read"
+
+[[lean_lib]]
+name = "SoundAccord1"
+
+[[lean_lib]]
+name = "Accord1Same"
+
+[[lean_lib]]
+name = "SoundAccord1Same"
+
+[[lean_lib]]
+name = "SoundAccord1Arrays"
+
+[[lean_lib]]
+name = "SoundAccord1Args"
+
+[[lean_lib]]
+name = "SoundAccord1Kept"
+
+[[lean_lib]]
+name = "Accord1Verify"
+
+[[lean_lib]]
+name = "SoundAccord1Verify"
 
 [[lean_lib]]
 name = "Exec"

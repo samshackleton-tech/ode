@@ -22,6 +22,7 @@ for d in (HERE, os.path.join(HERE, "..", "core"), os.path.join(HERE, "..", "proo
     if d not in sys.path:
         sys.path.insert(0, d)
 
+import accord1
 import delivered
 import ode_audit
 import ode_canon
@@ -96,6 +97,13 @@ def said(why, names):
 
 
 def run_id(args):
+    text = Path(args.file).read_text(encoding="utf-8")
+    if accord1.is_accord1(text):
+        try: canonical = accord1.canon(*accord1.read(text))
+        except accord1.Bad as exc: raise ValueError(f"{args.file}: {exc}") from exc
+        res = {"contract_id": accord1.digest(canonical), "canonical": canonical}
+        print(json.dumps(res, indent=2, sort_keys=True) if args.json else f"{res['contract_id']}\n\n{canonical.rstrip()}")
+        return 0
     res = ode_canon.canonicalize_file(args.file, contract_name=args.fn, target=norm_target(args.target), stores=args.store)
     if args.to_exec:
         res = ode_canon.exec_contract_from_lib(res["canonical"], max_stdin=args.max_stdin, stack=args.stack)

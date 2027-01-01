@@ -21,31 +21,42 @@ theorem stackAt : ctx.contract.stackAt s0 ≤ s0.reg RSP := E.pre.2.2.1
 theorem stack : ctx.contract.stack ≤ s0.reg RSP := Nat.le_trans (Contract.stack_le_stackAt _ _) E.stackAt
 theorem above : s0.reg RSP + ctx.contract.slot < M64 := E.pre.2.2.2.1
 theorem fits {o : Nat} {i : Instr} (h : (o, i) ∈ p.code) : p.base + i.next < M64 := E.pre.2.2.2.2.1 (o, i) h
+/-- A run given to read: in memory, and with no byte in the frame or the address to return to. -/
 theorem regionAt {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) :
-    s0.reg r + l.val s0 ≤ M64 ∧ (s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) :=
-  E.pre.2.2.2.2.2.1 r l h
+    s0.reg r + l.val s0 ≤ M64 ∧ (l.val s0 = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨
+      s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+  obtain ⟨h1, h2⟩ := E.pre.2.2.2.2.2.1 r l h
+  have := E.stackAt
+  unfold Apart at h2
+  exact ⟨h1, by omega⟩
 theorem region {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) :
-    s0.reg r + l.val s0 ≤ M64 ∧ (s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+    s0.reg r + l.val s0 ≤ M64 ∧ (l.val s0 = 0 ∨ ctx.contract.stack + ctx.contract.slot = 0 ∨
+      s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
   obtain ⟨h1, h2⟩ := E.regionAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
-  exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr⟩
+  exact ⟨h1, by omega⟩
 theorem byte {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) (k : Nat) (hk : k < l.val s0) : (s0.mem (s0.reg r + k)).val < 256 :=
   (s0.mem _).isLt
-/-- A run given to write: in memory, and apart from the frame and the address to return to. -/
+/-- A run given to write: in memory, and with no byte in the frame or the address to return to. -/
 theorem outAt {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
-    s0.reg r + n ≤ M64 ∧ (s0.reg r + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) :=
-  ⟨(E.pre.2.2.2.2.2.2.1 x r n h).1, (E.pre.2.2.2.2.2.2.1 x r n h).2.1⟩
+    s0.reg r + n ≤ M64 ∧ (n = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨
+      s0.reg r + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+  obtain ⟨h1, h2, _⟩ := E.pre.2.2.2.2.2.2.1 x r n h
+  have := E.stackAt
+  unfold Apart at h2
+  exact ⟨h1, by omega⟩
 theorem out {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
-    s0.reg r + n ≤ M64 ∧ (s0.reg r + n ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+    s0.reg r + n ≤ M64 ∧ (n = 0 ∨ ctx.contract.stack + ctx.contract.slot = 0 ∨
+      s0.reg r + n ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
   obtain ⟨h1, h2⟩ := E.outAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
-  exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr⟩
+  exact ⟨h1, by omega⟩
 theorem outRegion {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
-    s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
+    n = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
 /-- Two runs given to write, not the same one, lie apart. -/
 theorem outOut {i j : Nat} {x x' : String} {r n r' n' : Nat} (hi : ctx.contract.outs[i]? = some (x, r, n))
     (hj : ctx.contract.outs[j]? = some (x', r', n')) (ne : i ≠ j) :
-    s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + n' ≤ s0.reg r := by
+    n = 0 ∨ n' = 0 ∨ s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + n' ≤ s0.reg r := by
   have P := List.pairwise_iff_getElem.mp E.pre.2.2.2.2.2.2.2.1
   obtain ⟨li, ei⟩ := List.getElem?_eq_some_iff.mp hi
   obtain ⟨lj, ej⟩ := List.getElem?_eq_some_iff.mp hj
@@ -55,7 +66,7 @@ theorem outOut {i j : Nat} {x x' : String} {r n r' n' : Nat} (hi : ctx.contract.
     exact this
   · have := P j i lj li gt
     rw [ei, ej] at this
-    exact this.symm
+    unfold Apart at this; omega
 /-- An address in a run given to read is in no run given to write. -/
 theorem region_notOut {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + l.val s0) :
     ctx.contract.inOut s0 a = false := by

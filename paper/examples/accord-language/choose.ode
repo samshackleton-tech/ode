@@ -1,0 +1,11 @@
+// Copies x or y to r, and takes the same way for both.
+
+extern "C" fn choose(r, c, x, y) = "mbgljy4i5mfnjixyjq3zzvu56wnyjfs5pnrxmsqisvog7czttazq" {
+    let f = c & 255
+    for i in 0..8
+        invariant f = (if c then 1 else 0)
+        invariant r[0..<i] = (list k in 0..<i of if c then x[k] else y[k])
+    {
+        r[i] := u8(select(f != 0, u64(x[i]), u64(y[i])))
+    }
+}

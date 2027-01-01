@@ -1,6 +1,7 @@
 import Reader
 import ExecReader
 import FnReader
+import Accord1Verify
 import Assumed
 /-!
 The verifier as a program.
@@ -9,7 +10,8 @@ The verifier as a program.
 program. ID is the hash of the contract, 52 letters and digits, and its only name. FILE has the text. FILE may require contracts of functions that are
 not in it: their texts follow, in any order, and each is found by its hash. The answer is `shown`; or `requires ID …`, with the contracts that
 those functions have to keep: then what was asked is shown of every program in which they do; or `refused: …`. What the first two mean is said by
-`SoundObject.verifyObject_sound`, `SoundProgram.verifyFile_sound` and `SoundProgram.program_sound`, which start from the bytes of the files.
+`Accord.verify_sound` for a contract in the language of Accord 1 (`accord 1`), and for others by `SoundObject.verifyObject_sound`,
+`SoundProgram.verifyFile_sound` and `SoundProgram.program_sound`. Each starts from the bytes of the files.
 
 What the instructions of a processor do is in a table, `../core/x86.tab` or `../arm64/arm64.tab`. Both are part of this program. `accord-verify-lean --table
 x86-64` prints the one that it has.
@@ -117,10 +119,18 @@ def x86Table : String := include_str "../core/x86.tab"
 def arm64Table : String := include_str "../arm64/arm64.tab"
 def tableFor (arm : Bool) : Except String MachineTable := readTable (if arm then arm64Table else x86Table)
 
-/-- The verdict on a file. (Both of these refuse a file that exports something else than it seems to.) -/
+/-- The text of a contract is in the language of Accord 1. -/
+def ofAccord1 (text : ByteArray) : Bool := ((String.fromUTF8? text).getD "").startsWith "accord 1\n"
+
+/-- The verdict on a file. (Each of these refuses a file that is something else than it seems to be.) -/
 def verdictOn (id : String) (file : ByteArray) (texts : List ByteArray) : Except String (List String) :=
   Except.mapError (fun why => if why.startsWith "refused: " then why else "refused: " ++ why) do
-    let table ← tableFor (Object.glance file).1
+    let (arm, text) := Object.glance file
+    let table ← tableFor arm
+    if ofAccord1 text then
+      if !texts.isEmpty then throw "a contract is given that no function is required to keep"
+      discard (Accord.verify table id file)
+      return ["shown"]
     let required ← if Object.exported file == some "_start" then (ExecReader.verifyFile table id file texts).map (·.assumed)
       else (FnReader.verifyObject table id file texts).map (·.assumed)
     return [answer (required.map Prod.snd)]
