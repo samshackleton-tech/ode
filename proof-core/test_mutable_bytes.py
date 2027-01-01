@@ -1621,7 +1621,7 @@ contract step_once(mut st: [64]u8, i: vartime u64, v: u64 in 0..256) -> u8 {
             step_acc = td_p / f"{c_step['contract_id']}.acc"
             step_acc.write_text(c_step["canonical"], encoding="utf-8")
             bob_p, alice_p = td_p / "bob.ode", td_p / "alice.ode"
-            bob_p.write_text(f'extern "C" fn step_once = "{c_step['contract_id']}"\n' + bob_src, encoding="utf-8")
+            bob_p.write_text('extern "C" fn step_once = "%s"\n' % c_step["contract_id"] + bob_src, encoding="utf-8")
             alice_p.write_text(alice_src, encoding="utf-8")
             for arch in ("x86_64", "arm64"):
                 with self.subTest(arch=arch):

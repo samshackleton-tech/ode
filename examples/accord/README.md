@@ -1,0 +1,113 @@
+# Machine code that keeps Accord contracts
+
+This folder has the contracts of the [Accord report](../../paper/ACCORD-LANGUAGE.pdf). For four of them there is also machine code that keeps them, for x86-64 and for AArch64. It was compiled from Ode, a small language for code that comes with a proof. Each source is beside its contract.
+
+| Contract | What the code does | Source |
+|---|---|---|
+| [`find.acc`](find.acc) | finds the first byte `b` in `a` | [`find.ode`](find.ode) |
+| [`add_into.acc`](add_into.acc) | adds eight 32-bit numbers to eight others | [`add_into.ode`](add_into.ode) |
+| [`choose.acc`](choose.acc) | copies `x` or `y`, and its timing does not show which | [`choose.ode`](choose.ode) |
+| [`quarter_round.acc`](quarter_round.acc) | computes the quarter round of ChaCha20 | [`quarter_round.ode`](quarter_round.ode) |
+
+Each object file, such as `find.x86-64.o`, has three things in it: the instructions, the text of the contract, and a proof that the instructions keep the contract on every call. A verifier is a program that reads this file and checks the proof. It needs no source and no compiler.
+
+## Verify the code
+
+You need Python 3.9 or later and [Rust](https://rustup.rs). There are two verifiers. Build the one in Rust, from the root of the repository:
+
+```sh
+(cd proof-core/verify2-rs && cargo build --release --locked)
+```
+
+Read [`find.acc`](find.acc) and decide whether it asks for what you want. Its ID is a hash of what it says, so one ID always stands for one contract:
+
+```console
+$ ./accord id examples/accord/find.acc
+f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa
+…
+```
+
+Does the machine code keep the contract with this ID?
+
+```console
+$ ./accord verify examples/accord/find.x86-64.o --verifier rust --contract f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa
+…
+  CODE:              1 function, 49 B
+…
+  VERDICT:           shown
+```
+
+`shown` is about every call. For every `a`, of any length, and every `b`, the code returns the place of the first `b`, or the length of `a` if there is none. It is also about what the contract does not allow. There is no `may change`, so the code writes to no memory. There is no `may use`, so it takes no stack. And `may reveal a, b` lets its timing depend on `a`, on where `a` is, and on `b`, but on nothing else.
+
+## Try to fool it
+
+Byte 97 of that file, counted from 0, is 75 in hexadecimal: `jne`, which skips `return i` as long as the byte has not been found. Change it to 74 (164 in octal), which is `je`, and jumps in the opposite case:
+
+```console
+$ cp examples/accord/find.x86-64.o /tmp/fooled.o
+$ printf '\164' | dd of=/tmp/fooled.o bs=1 seek=97 conv=notrunc
+$ ./accord verify /tmp/fooled.o --verifier rust --contract f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa
+…
+  VERDICT:           refused
+…
+```
+
+Or send good code for another contract. `choose.x86-64.o` has a valid proof, but `find` is what you asked for:
+
+```console
+$ ./accord verify examples/accord/choose.x86-64.o --verifier rust --contract f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa
+…
+  VERDICT:           refused
+  ERROR:             accord-verify-rust: refused: the contract in this file is mbgljy4i5mfnjixyjq3zzvu56wnyjfs5pnrxmsqisvog7czttazq, and not f45ni7wughrp4o3iso3acuoumnn6x5dtdd6xw4qmkwpozhkuu3fa
+```
+
+## Call it
+
+The file exports one function, which C can call like any other. Its name is `accord_` followed by the ID of its contract. [`call.py`](call.py) calls it on Linux and on a Mac with Apple silicon. This looks for the first `c` in `machine code`:
+
+```console
+$ python3 examples/accord/call.py find "machine code" c
+2
+```
+
+## Make the proof yourself
+
+For this you also need [Lean](https://lean-lang.org/install/). The prover and the second verifier take a few minutes to build:
+
+```sh
+(cd proof-core && lake build)
+```
+
+Compile the source, find a proof, and ask both verifiers:
+
+```console
+$ ./ode pack examples/accord/find.ode --target x86-64 --out /tmp/find.o
+…
+  VERIFIERS:         lean (shown), rust (shown)
+  VERDICT:           shown
+```
+
+Now make a mistake in the source, and return the first byte that is *not* `b`:
+
+```console
+$ sed 's/a\[i\] == c/a[i] != c/' examples/accord/find.ode > /tmp/mistake.ode
+$ ./ode check /tmp/mistake.ode --store examples/accord --target x86-64
+refused with a proof: counterexample (find, probe #2):
+…
+  input:    a=[65], a_len=1, b=1
+…
+  actual:   result = 0, a_len = 1, b = 1
+…
+```
+
+The tool has found a call on which the contract is broken. There is no 1 in `[65]`, so the answer has to be 1, the length. This code answers 0, and `if index < len(a) then a[index] = b` is not so.
+
+## What the tools read so far
+
+The report describes the whole language. So far the tools read contracts of procedures, with numbers that have no sign, truth values, and arrays of such numbers. Numbers with a sign, records, objects and programs are still to come. A contract with something in it that they do not read yet is refused.
+
+## What `shown` relies on
+
+You rely on the verifier that you run, on its table of what each instruction does ([x86-64](../../core/x86.tab), [AArch64](../../arm64/arm64.tab)), and on your processor to do that. You do not rely on the Ode compiler, on the prover, or on whoever sent you the file.
+
+The two verifiers were written apart from each other, one in [Rust](../../proof-core/verify2-rs) and one in Lean. Of the one in Lean it is proved what its `shown` means, from the bytes of the file to the runs of the machine ([`verify_sound`](../../proof-core/SoundAccord1Verify.lean)). What it is to keep a contract is defined in [`Accord1.lean`](../../proof-core/Accord1.lean), in the terms of the report.

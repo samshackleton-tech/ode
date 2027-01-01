@@ -19,7 +19,7 @@ import built
 import delivered
 import ode_audit
 
-SAMPLES = os.path.join(ROOT, "paper", "examples", "accord-language")
+SAMPLES = os.path.join(ROOT, "examples", "accord")
 OTHER = "refused: the proof is about another contract than the one that was chosen"
 RUST = os.path.join(HERE, "verify2-rs", "target", "release", "accord-verify-rust")
 FALSE = {  # what the restated contract says, and what it says here instead

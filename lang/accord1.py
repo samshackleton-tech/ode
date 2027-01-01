@@ -339,13 +339,16 @@ def about(file, carries):
     return replace(file, functions=tuple(f.renamed({old: new}) for f in file.functions), contract=carries.encode(), proof=proof.encode())
 
 
+def restated(file):
+    """The same file as if the restated contract, which its proof is about, were its own; and how many lines of the proof say that contract."""
+    head, *lines = file.proof.decode("utf-8").split("\n"); n = int(head.removeprefix("restated "))
+    return replace(file, contract="".join(l + "\n" for l in lines[:n]).encode(), proof="\n".join(lines[n:]).encode()), n + 1
+
+
 def behind(file):
-    """The other way round: the file about the restated contract that one about a contract of Accord 1 has come from."""
-    head, _, rest = file.proof.decode("utf-8").partition("\n")
-    lines = rest.split("\n"); n = int(head.removeprefix("restated "))
-    restated = "".join(l + "\n" for l in lines[:n])
-    old, new = file.functions[-1].name, ode_canon.accord_symbol(digest(restated))
-    return replace(file, functions=tuple(f.renamed({old: new}) for f in file.functions), contract=restated.encode(), proof="\n".join(lines[n:]).replace(old, new).encode())
+    """The file about the restated contract that one about a contract of Accord 1 has come from."""
+    file, _ = restated(file); old, new = file.functions[-1].name, ode_canon.accord_symbol(digest(file.contract.decode()))
+    return replace(file, functions=tuple(f.renamed({old: new}) for f in file.functions), proof=file.proof.replace(old.encode(), new.encode()))
 
 
 def find_contract(cid, dirs):
@@ -571,7 +574,7 @@ HEAD = re.compile(r'extern\s+"C"\s+fn\s+(\w+)\s*\(([^)]*)\)\s*=\s*"([a-z2-7]{52}
 
 def source(text, dirs):
     """The `.ode` text that the rest of the compiler reads, and what a file carries of each contract that it implements."""
-    made, out, at, emitted = {}, [], 0, set()
+    made, out, new, at, emitted = {}, [], [], 0, set()
     for m in HEAD.finditer(text):
         name, given, cid = m[1], [x.strip() for x in m[2].split(",") if x.strip()], m[3]
         found = find_contract(cid, dirs); d, c = read(found); made[name] = bundle(found)
@@ -579,8 +582,8 @@ def source(text, dirs):
         end = closing(text, m.end()); terms = Terms(d, c, emitted)
         head, S = clauses(c[1], given, terms, name)
         body = invariants(text[m.end():end], S, terms)
-        out += [text[at:m.start()], "\n\n".join(terms.out + [""]), head, "{", body]; at = end
-    return "".join(out) + text[at:], made
+        out += [text[at:m.start()], head, "\n" * m[0].count("\n"), "{", body]; at = end; new += terms.out
+    return "".join(out) + text[at:] + "\n" + "\n\n".join(new + [""]), made          # (every line stays where it was)
 
 
 def closing(text, i):
@@ -627,7 +630,7 @@ def clauses(c, given, T, name):
     feats = [x for x in c["use"] if isinstance(x, str)]; stack = [T.value(full(x[1]), mine) for x in c["use"] if isinstance(x, tuple)]
     if "any stack" in feats: raise Bad("%s: `may use any stack` is not compiled yet" % name)
     lines += ["needs(%s)" % ", ".join(sorted(feats))] * bool(feats) + ["stack(%s)" % (stack[0] if stack else 0)]
-    return 'extern "C" fn %s(%s)%s\n    %s\n' % (name, ", ".join(params), " -> u64" if c["returns"] else "", "\n    ".join(lines)), mine
+    return 'extern "C" fn %s(%s)%s %s ' % (name, ", ".join(params), " -> u64" if c["returns"] else "", " ".join(lines)), mine
 
 
 def put_where(e, w):
@@ -641,5 +644,5 @@ def invariants(body, S, T):
         p = P(lex(m[2])); e = p.expr()
         if p.pk() != "<end>": raise Bad("an invariant goes on after its end: " + p.pk())
         own = {n: (n, "u64") for n in names(e) - set(S)}
-        return m[1] + "invariant " + ", ".join(T.test(y, {**own, **S}) for y in split(e)) + "\n"
+        return m[1] + "invariant " + ", ".join(T.test(y, {**own, **S}) for y in split(e)) + "\n" * m[0].count("\n")
     return re.sub(r"(?m)^([ \t]*)invariant\s+((?:[^\n{]|\n(?![ \t]*(?:invariant|decreases|\{)))+)\n", one, body)

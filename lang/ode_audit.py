@@ -351,7 +351,7 @@ def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, rust_bin=
     res["verifier_output"] = " | ".join(f"{k}: {v['output']}" for k, v in res["verifiers"].items())
     for name, v in res["verifiers"].items():
         if not v["ok"]:
-            res["errors"].append(f"accord-verify-{name} refused (rc={v['returncode']}): {v['output']}")
+            res["errors"].append(f"accord-verify-{name}: {v['output'] or 'it ended with ' + str(v['returncode'])}")
     if res["errors"]:
         try:
             if where := delivered.difference(data):

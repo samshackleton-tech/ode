@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
+import accord1
 import ode_audit
 import ode_canon
 import prove
@@ -346,11 +347,14 @@ def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
                 raise ValueError(f'{verifier} did not confirm the supplied certificate')
         if target and target.replace('_', '-') != audit['target']:
             raise ValueError(f"expected {target}, object is {audit['target']}")
-        file = File.of(obj.read_bytes())
+        file, before = File.of(obj.read_bytes()), 0
+        if accord1.carried(file.contract):                  # (the proof is about the contract that it has first)
+            file, before = accord1.restated(file)
+            obj.write_bytes(file.bytes())
         evidence, order = file.proof, [f.name for f in file.functions]
         header = [line for line in itertools.takewhile(lambda line: not line.startswith(b'for '), evidence.splitlines(True))]
         raw = evidence[sum(map(len, header)):]
-        sections = _index(order, raw, len(header))
+        sections = _index(order, raw, before + len(header))
         if fn and fn not in sections:
             raise ValueError(f'no function {fn} in the proof; use its binary symbol')
         names = [fn] if fn else order

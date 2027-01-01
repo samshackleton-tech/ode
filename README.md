@@ -6,6 +6,7 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
 
 ## Where to Start
 
+- **[Machine code that keeps Accord contracts](examples/accord/).** [Accord](paper/ACCORD-LANGUAGE.pdf) is a new language for contracts, for any program and any compiler. Choose a contract by its ID, verify the code that keeps it, and try to fool the verifier. That takes a few minutes and one build.
 - **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations against one contract. See how five functions in machine code read the parts of a proof record and how Lean relates their answers to the mathematics of the verifier.
 - **[Fast BLAKE3](examples/b3stdin/fast/).** A complete Linux program, written in Ode, that prints the BLAKE3 hash of its standard input. It uses AVX-512 on x86-64 and NEON on AArch64. Both verifiers check all of its code, and a Lean proof connects its contract to [the specification of BLAKE3](examples/blake3/).
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
@@ -49,7 +50,7 @@ A verdict is only as good as the contract. Its types can be believed: `accord id
 
 ## Install
 
-You need Python 3, [Lean](https://lean-lang.org/install/) and [Rust](https://rustup.rs). Clone the repository, then build the prover and both verifiers from its root. This takes a few minutes. (To audit with the Rust verifier alone, you need neither Lean nor the first line.)
+You need Python 3.9 or later, [Lean](https://lean-lang.org/install/) and [Rust](https://rustup.rs). Clone the repository, then build the prover and both verifiers from its root. This takes a few minutes. (To audit with the Rust verifier alone, you need neither Lean nor the first line.)
 
 ```sh
 (cd proof-core && lake build)

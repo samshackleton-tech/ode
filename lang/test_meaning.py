@@ -24,6 +24,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import accord1
 import meaning
 from meaning import BOOL, NoValue, little, type_of
 import ode
@@ -371,7 +372,7 @@ class Conditions:
         asks = [r.choice((self.condition(names, 1), f"b[{r.randrange(16)}] < {r.choice((1, 9, 255))}", f"b.u16({r.randrange(15)}) <= {r.choice(self.NEAR[:10])}")) for _ in range(r.randint(0, 3))]
         says = f"result {r.choice(('<=', '>=', '!=', '<'))} {self.sum(names, 1)}"
         # `m` and `o` are as they were, so what is promised of them speaks of the same numbers.
-        self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8{", mut m: [3]u32, mut o: [4]u8" * written}) -> u64 {{\n" + "".join(f"    requires {a}\n" for a in asks)
+        self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8" + ", mut m: [3]u32, mut o: [4]u8" * written + ") -> u64 {\n" + "".join(f"    requires {a}\n" for a in asks)
                      + "    ensures m == old(m)\n    ensures o == old(o)\n" * written + f"    ensures {says} || {self.condition(words, 2, True)}\n    stack(0)\n}}\n")
 
     def sum(self, names, d, wide=False):
@@ -635,6 +636,7 @@ class TestMeaning(unittest.TestCase):
 
     def test_04_the_contracts_in_this_repository(self):
         texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}
+        texts = {f: t for f, t in texts.items() if not accord1.is_accord1(t)}
         programs = [f for f, t in texts.items() if "\nexecutable {" in "\n" + t]
         compared = 0
         for f in sorted(set(texts) - set(programs)):

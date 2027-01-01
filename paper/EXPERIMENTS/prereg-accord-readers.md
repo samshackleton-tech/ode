@@ -1,6 +1,6 @@
 # Can a reader who has never seen Accord say what a contract means?
 
-Registered before any model was asked. The contracts are in `paper/examples/accord-language/`; the questions and the right answers are in `accord_readers.py`.
+Registered before any model was asked. The contracts are in `examples/accord/`; the questions and the right answers are in `accord_readers.py`.
 
 **Readers.** Five models, each in three roles: a security auditor, a person who wants to use a program, and a programmer new to specifications. They get nine contracts with their comments and no explanation of the language. Models know more programming languages than most people, so a line that they misread is a bad line, and a line that they read well is not yet a good one for people.
 

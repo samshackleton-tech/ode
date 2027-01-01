@@ -56,7 +56,9 @@ class X86Table:
                 spec = importlib.util.spec_from_file_location("x86_decode_of_this_folder", ROOT / "core" / "decode.py")
                 self.decode = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(self.decode)
-        self.ways = dict(zip((k for k in range(len(ways)) if k not in NAMED), self.decode.WAYS, strict=True))
+        plain = [k for k in range(len(ways)) if k not in NAMED]
+        assert len(plain) == len(self.decode.WAYS)
+        self.ways = dict(zip(plain, self.decode.WAYS))
 
     def sample(self, k):
         """An instance of the line with this number."""

@@ -12,6 +12,8 @@ Implements the unambiguous EBNF grammar locked in
     Post-ABI `calling { preserves_all | preserves(...) | args(...) | ret(...) }`,
     and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
 """
+from __future__ import annotations
+
 import copy
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 

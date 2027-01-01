@@ -759,14 +759,16 @@ def _names(e):
 
 def _shown(e, places):
     """An expression as its reader would write it."""
-    match e:
-        case ("num", n): return str(n)
-        case ("name", x): return places.get(x, x)
-        case ("bin", op, a, b): return f"{_shown(a, places)} {op} {_shown(b, places)}"
-        case ("index", a, i): return f"{_shown(a, places)}[{_shown(i, places)}]"
-        case ("call", f, args) if f.startswith("."): return f"{_shown(args[0], places)}{f}({_shown(args[1], places)})"
-        case ("call", f, args): return f"{f}({', '.join(_shown(a, places) for a in args)})"
-        case ("ifx", c, a, b): return f"if {_shown(c, places)} {{ {_shown(a, places)} }} else {{ {_shown(b, places)} }}"
+    kind, *parts = e if isinstance(e, (tuple, list)) else (None,)
+    shown = lambda e: _shown(e, places)
+    if kind == "num": return str(parts[0])
+    if kind == "name": return places.get(parts[0], parts[0])
+    if kind == "bin": return f"{shown(parts[1])} {parts[0]} {shown(parts[2])}"
+    if kind == "index": return f"{shown(parts[0])}[{shown(parts[1])}]"
+    if kind == "call":
+        f, args = parts
+        return f"{shown(args[0])}{f}({shown(args[1])})" if f.startswith(".") else f"{f}({', '.join(map(shown, args))})"
+    if kind == "ifx": return f"if {shown(parts[0])} {{ {shown(parts[1])} }} else {{ {shown(parts[2])} }}"
     return str(e)
 
 

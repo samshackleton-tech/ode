@@ -52,7 +52,7 @@ class Library(unittest.TestCase):
                 ([one, two], [cid, echo], 2, None), ([two, one], [cid, echo], 2, None), ([one], [cid], 1, None),
                 ([one], [cid, echo], 0, 'missing library contracts: ' + echo), ([one, two, one], [cid, echo], 0, 'duplicate contract: ' + cid),
                 ([one, two], [cid], 0, 'differs from the chosen contracts: ' + echo), ([one], ['a' * 52], 0, 'differs from the chosen contracts: ' + cid),
-                ([one, changed(two, body=b'')], [cid, echo], 2, echo + ': accord-verify-lean refused')):
+                ([one, changed(two, body=b'')], [cid, echo], 2, echo + ': accord-verify-lean: refused')):
             with self.subTest(message=message, members=len(members)), patch.object(audit, 'ask', wraps=audit.ask) as ask:
                 r = ode_link.audit(ode_link.archive(members), chosen)
                 self.assertEqual((r['verdict'], ask.call_count), ('refused' if message else 'shown', asked), r)

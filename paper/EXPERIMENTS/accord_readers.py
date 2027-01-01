@@ -66,7 +66,7 @@ def main(out, report_text=None):
     for order in ("first",) if report_text else ("first", "last"):
         text = []
         for n in SHOWN:
-            with open(os.path.join(ROOT, "paper", "examples", "accord-language", n + ".acc")) as f: s = f.read()
+            with open(os.path.join(ROOT, "examples", "accord", n + ".acc")) as f: s = f.read()
             for a, b in SUFFIX.get(n, []) if order == "last" else []:
                 assert s.count(a) == 1, (n, a); s = s.replace(a, b)
             text.append("--- %s ---\n%s" % (n, re.sub(r"@(\w+)", lambda m: "<ID of the contract of %s>" % m[1], s)))

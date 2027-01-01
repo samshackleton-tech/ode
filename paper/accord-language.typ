@@ -1,6 +1,6 @@
 // Accord: the language report (the language designed from principles, December 2026).
 //
-// The contracts shown are the files in paper/examples/accord-language/.
+// The contracts shown are the files in examples/accord/.
 // Build (from the repository root):
 //   typst compile --root . paper/accord-language.typ paper/ACCORD-LANGUAGE.pdf
 
@@ -188,7 +188,7 @@
   #v(5pt)
   #grid(
     columns: (1fr, auto),
-    [#text(size: 8.3pt, style: "italic", fill: slate)[This report describes the design of the language. The tools that read it are still to come.]],
+    [#text(size: 8.3pt, style: "italic", fill: slate)[This report describes the whole language. The tools read contracts of procedures so far: see #raw("examples/accord").]],
     [#text(size: 8.2pt, fill: slate)[December 2026]],
   )
 ]

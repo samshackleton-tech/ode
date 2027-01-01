@@ -13,7 +13,7 @@ sys.path[:0] = [HERE, os.path.join(ROOT, "core"), os.path.join(ROOT, "kcheck")]
 import accord1
 import ode_audit
 
-SAMPLES = os.path.join(ROOT, "paper", "examples", "accord-language")
+SAMPLES = os.path.join(ROOT, "examples", "accord")
 HAVE_PROVER = os.path.isfile(os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeprove"))
 WRONG = {  # what a wrong implementation has in the place of what the right one has
     "find": [("return i }", "return i + 1 }"), ("return a.len\n", "return 0\n"), ("let c = b & 255", "let c = b")],

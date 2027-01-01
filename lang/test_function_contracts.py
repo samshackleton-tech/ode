@@ -21,6 +21,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import accord1
 import ode
 import ode_audit
 import ode_canon
@@ -207,7 +208,7 @@ class TestFunctionContracts(unittest.TestCase):
 
     def test_01_both_verifiers_read_what_the_prover_is_given(self):
         repository = [f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))]
-        repository = [t for t in repository if "\nexecutable {" not in "\n" + t]
+        repository = [t for t in repository if "\nexecutable {" not in "\n" + t and not accord1.is_accord1(t)]
         self.assertGreater(len(repository), 30)
         written = [test_meaning.Writer(seed, depth).of_a_function() for first, n, depth in ((500000, 900, 1), (600000, 600, 2)) for seed in range(first, first + n)]
         texts = KINDS + repository + written

@@ -168,7 +168,9 @@ def name_definitions(parts):
             other = by_name.get(target_name)
             if other is None:
                 continue
-            mapped = {f: names[ours] for f, ours in zip(other.own, ours_list, strict=True)}
+            if len(ours_list) != len(other.own):
+                raise ValueError(f"`{other.name}` has {len(other.own)} definitions of its own, and the caller's proof names {len(ours_list)}")
+            mapped = {f: names[ours] for f, ours in zip(other.own, ours_list)}
             if len(set(mapped.values())) != len(mapped):
                 raise ValueError(f"non-injective definition mapping while linking `{other.name}`")
             existing = here.get(other.name)
