@@ -101,7 +101,7 @@ class P:
         s.eat('<end>'); check(d, c); return d, c
     def exprs(s): return s.seq(s.expr)
     def clauses(s):
-        c = dict(takes=[], returns=None, forever=False, change=[], reveal=[], use=[], others=[], requires=[], ensures=[], always=[], leaves=[], life=None, where=[])
+        c = dict(takes=[], returns=None, forever=False, change=[], reveal=[], use=[], others=[], requires=[], ensures=[], always=[], leaves=[], shared=[], life=None, where=[])
         once = set()
         while True:
             k = s.pk()
@@ -109,6 +109,9 @@ class P:
                 if k in once: raise Bad('two %s' % k)
                 once.add(k)
             if k == 'where': c['where'] = s.where(); continue
+            if k not in KEY and s.pk(1) == ',':
+                a = s.name(); s.eat(','); b = s.name(); s.eat('may')
+                c['shared'].append((a, b, 'overlap' if s.opt('overlap') else ' '.join(map(s.eat, ('be', 'the', 'same'))))); continue
             if k not in ('takes', 'returns', 'may', 'others', 'requires', 'ensures', 'always', 'leaves', 'creates', 'ends'): return c
             s.nx()
             if k == 'takes': c[k] = s.seq(s.typed)
@@ -214,6 +217,25 @@ class P:
 def names(e):
     if isinstance(e, tuple) and e[:1] in (('var',), ('old',)) and len(e) == 2: return {e[1]}
     return set().union(*map(names, e)) if isinstance(e, (tuple, list)) else set()
+def contents(e):
+    """The names of what an expression reads as it is at the return. (How long an array is never changes.)"""
+    if not isinstance(e, (tuple, list)) or e[:1] == ('old',) or e[:2] == ('call', 'len'): return set()
+    return {e[1]} if e[:1] == ('var',) else set().union(*map(contents, e))
+
+
+def check_shared(n, c):
+    """Two arrays that may have bytes in common. What one of them holds afterwards that may not change can be what was written to the other one, so a promise says what it held."""
+    arrays, change, pairs = {x for x, t in c['takes'] if t[0] == 'list'}, {p[0] for p in c['change']}, [{a, b} for a, b, _ in c['shared']]
+    for a, b, how in c['shared']:
+        if a == b or not {a, b} <= arrays or not {a, b} & change: raise Bad('%s: %s, %s may %s: these have to be two arrays, of which one may change' % (n, a, b, how))
+        if pairs.count({a, b}) > 1: raise Bad('%s: two clauses about %s and %s' % (n, a, b))
+    read, w = set().union(*pairs) - change, dict(c['where'])
+    for e in c['ensures'] + c['always']:
+        seen = contents(e)
+        while more := set().union(*(contents(w[x]) for x in seen if x in w)) - seen: seen |= more
+        if seen & read: raise Bad('%s: %s may have been written by then: say old %s' % (n, *2 * (min(seen & read),)))
+
+
 def check(d, c):
     """Every place that may differ afterwards is spoken of, or left open."""
     for n, k in ({'': c[1]} if c[0] != 'object' else c[4]).items():
@@ -226,6 +248,7 @@ def check(d, c):
         if len({p for p, _ in k['takes']}) < len(k['takes']): raise Bad('one name for two parameters')
         for p in k['change'] + k['others']:
             if p[0] not in known: raise Bad('%s is not a place here' % p[0])
+        check_shared(n or c[0], k)
 
 
 class Later:
@@ -308,7 +331,7 @@ def written(d, c, only=None):
         for k in ('requires', 'ensures', 'always'): cs += [(k, y) for x in c[k] for y in split(x)]
         r, w = lines(c['where'], S, cs); q = lambda k: sorted({x for x in r if x.startswith(k + ' ')})
         return (['takes ' + ' , '.join(kd(t) for _, t in c['takes'])] if c['takes'] else []) + (['returns ' + kd(c['returns'][1])] if c['returns'] else []) \
-            + ([c['life'] + ' object'] if c['life'] else []) + q('requires') + pa('may change', c['change']) \
+            + ([c['life'] + ' object'] if c['life'] else []) + q('requires') + sorted('%s , %s may %s' % (*sorted((S[a], S[b])), how) for a, b, how in c['shared']) + pa('may change', c['change']) \
             + sorted(q('may reveal') + ['may reveal everything'] * ('everything' in c['reveal'])) + sorted(['may use ' + x for x in c['use'] if isinstance(x, str)] + [x + ' bytes of stack' for x in q('may use')]) + ['may run forever'] * c['forever'] \
             + pa('others may use', c['others']) + q('ensures') + q('always') + pa('leaves open', c['leaves']) + w
     if only: ref(only); return texts[only], texts
@@ -464,8 +487,10 @@ def put(e, m):
 
 
 def kept(e, changed):
-    """e, with the length of each array that may change as that of what it was: it is one number, and in a promise `old a` has a value as a whole."""
+    """e, with the length of each array that may change as that of what it was: it is one number, and in a promise `old a` has a value as a whole.
+    What may not change goes by its name alone: that is what it was."""
     if not isinstance(e, (tuple, list)): return e
+    if e[:1] == ("old",) and e[1] not in changed: return ("var", e[1])
     if e[:2] == ("call", "len") and e[2][0][0] == "var" and e[2][0][1] in changed: return ("call", "len", [("old", e[2][0][1])])
     return type(e)(kept(x, changed) for x in e)
 
@@ -852,6 +877,9 @@ def clauses(c, given, T, name):
         wide = {"u8": "u32", "u16": "u32", "i8": "i32", "i16": "i32"}.get(k, k); E["result"] = (wrap[wide] % "result", k, UP.get(wide, 0)); rename[r] = ("var", "result")
     w = dict(ordered(c["where"])); full = lambda e: kept(put(put_where(e, w), rename), T.changes)
     lines = ["requires " + x for x in asks] + ["requires " + T.test(full(y), mine) for x in c["requires"] for y in split(x)]
+    for a, b, how in c["shared"]:
+        if {a, b} <= changed: raise Bad("%s: `%s, %s may %s`, where both may change, is not compiled yet" % (name, a, b, how))
+    lines += ["requires %s(%s, %s)" % ("may_overlap" if how == "overlap" else "same_or_disjoint", S[a][0], S[b][0]) for a, b, how in c["shared"]]
     if c["returns"] and k in SMALL: lines.append("ensures u32(%s) < %d" % SMALL[k])
     T.alike = [tuple(y[1:]) for x in c["requires"] for y in map(full, split(x)) if y[0] == "=" and all(z[:2] == ("call", "len") for z in y[1:])]
     said = [(y, of_array(y, T.changes, mine, alike=T.alike)) for x in c["ensures"] for y in map(full, split(x))]

@@ -525,13 +525,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
     }
     let arrays: Vec<&Param> = ps.iter().filter(|p| p.ty.is_arr()).collect();
-    for (i, a) in arrays.iter().enumerate() {
-        for b in &arrays[i + 1..] {
-            if a.mode != Mode::Read || b.mode != Mode::Read {
-                f.disjoint.push((a.name.clone(), b.name.clone(), Int::from(1u64)));
-            }
-        }
-    }
     let all_but = |mode: Mode| -> Vec<&Param> { arrays.iter().copied().filter(|p| p.mode != mode).collect() };
     let boundary = |e: &Ast| -> Res<Int> {
         match const_of(e).and_then(|k| k.to_u64()) {
@@ -567,11 +560,33 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                     }
                 }
             }
+            Ast::Call(g, args) if g == "same_or_disjoint" || g == "may_overlap" => {
+                let [Ast::Var(a), Ast::Var(b)] = args.as_slice() else { return no(format!("`{g}` of what are not two arrays")) };
+                let mode = |x: &String| arrays.iter().find(|p| p.name == *x).map(|p| p.mode);
+                let (written, read) = match (mode(a), mode(b)) {
+                    (Some(Mode::Inout), Some(Mode::Read)) => (a, b),
+                    (Some(Mode::Read), Some(Mode::Inout)) => (b, a),
+                    _ => return no("arrays that may have bytes in common are a `mut` one and one that is only read"),
+                };
+                f.shared.push((written.clone(), read.clone(), g == "may_overlap"));
+            }
             _ => {
                 f.asks.push(fact_of(&|e| number(&scope, false, e), &[], false, &e)?);
             }
         }
     }
+    // An array that is written has no byte in common with any other one, if the contract does not say of the two that they may have.
+    let mut apart = Vec::new();
+    for (i, a) in arrays.iter().enumerate() {
+        for b in &arrays[i + 1..] {
+            let may = f.shared.iter().any(|(x, y, _)| *x == a.name && *y == b.name || *x == b.name && *y == a.name);
+            if !may && (a.mode != Mode::Read || b.mode != Mode::Read) {
+                apart.push((a.name.clone(), b.name.clone(), Int::from(1u64)));
+            }
+        }
+    }
+    f.disjoint.retain(|d| !apart.contains(d));
+    f.disjoint.splice(0..0, apart);
     for p in &ps {
         if matches!(&p.ty, Ty::Arr(e, _) if **e == Ty::Int(32)) {
             f.aligns.push((p.name.clone(), Int::from(4u64)));
@@ -716,6 +731,7 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
     out.extend(f.decreases.iter().map(|x| format!("fndecreases {x}")));
     out.extend(f.aligns.iter().map(|(x, n)| format!("align {x} {n}")));
     out.extend(f.disjoint.iter().map(|(x, y, n)| format!("disjoint {x} {y} {n}")));
+    out.extend(f.shared.iter().map(|(x, y, any)| format!("{} {x} {y}", if *any { "may_overlap" } else { "same_or_disjoint" })));
     out.extend(f.args.iter().filter(|a| a.kind != ArgKind::Number && f.hidden.contains(&a.name)).map(|a| format!("hidden {}", a.name)));
     out.extend(f.args.iter().filter(|a| a.kind == ArgKind::Number && f.hidden.contains(&a.name)).map(|a| format!("hidden {}", a.name)));
     out.extend(f.trace_exprs.iter().map(|e| format!("traceexpr {e}")));

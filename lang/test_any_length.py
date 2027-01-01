@@ -148,6 +148,32 @@ extern "C" fn shift(mut a: []u8, k: vartime u64)
       ("more places than there are", "    requires k <= a.len\n", ""),
       ("nothing of the first loop in the second", "        invariant a[0..a.len - k] == [old(a)[j + k] for j in 0..a.len - k]\n", "")],
         lambda m, a, k: a[k:] + [0] * k),
+    "move": ("""\
+extern "C" fn move(mut a: []u8, src: []u8)
+    requires may_overlap(a, src), a.len == src.len
+    ensures a == [src[i] for i in 0..a.len]
+    stack(0)
+{
+    if a.start <= src.start {
+        for i in 0..a.len
+            invariant a[0..i] == [src[j] for j in 0..i]
+            invariant a[i..a.len] == old(a)[i..a.len]
+        {
+            a[i] := src[i]
+        }
+    } else {
+        for i in 0..a.len
+            invariant a[0..a.len - i] == old(a)[0..a.len - i]
+            invariant a[a.len - i..a.len] == [src[j] for j in a.len - i..a.len]
+        {
+            a[a.len - 1 - i] := src[a.len - 1 - i]
+        }
+    }
+}
+""", [("each way where the other one is right", "a.start <= src.start", "src.start <= a.start"),
+      ("upwards only", "if a.start <= src.start", "if a.len == src.len"),
+      ("nothing of the rest in the loop", "            invariant a[i..a.len] == old(a)[i..a.len]\n", "")],
+        lambda m, a, src: src),
 }
 WIDTHS = (8, 16, 32, 64)
 WIDEN = """\
@@ -163,6 +189,18 @@ extern "C" fn widen(out a: []u32, src: []u8)
     }
 }
 """
+# Each way to read an array: (the function that is called, the kind of both arrays, what is read, the line that reads it; and the last one into `a`)
+READS = {
+    "a byte": ("", "[16]u8", "u64(b[0])", "let x = b[0]"),
+    "four bytes": ("", "[16]u8", "b.u32(0)", "let x = b.u32(0)"),
+    "an element of four": ("", "[4]u32", "b[0]", "let x = b[0]"),
+    "in a called function": ("fn first(c: [16]u8) -> u64\n    ensures result == u64(c[0])\n    stack(0)\n{\n    return c[0]\n}\n", "[16]u8", "u64(b[0])", "let x = first(b)"),
+    "words in a called function": ("fn word(c: [4]u32) -> u32\n    ensures result == c[0]\n    stack(0)\n{\n    return c[0]\n}\n", "[4]u32", "b[0]", "let x = word(b)"),
+    "a part in a called function": ("fn upto(c: []u8) -> u64\n    requires 1 <= c.len\n    ensures result == u64(c[0])\n    stack(0)\n{\n    return c[0]\n}\n", "[]u8", "u64(b[0])", "let x = upto(b)"),
+    "by a copy": ("fn copy16(out c: [16]u8, d: [16]u8)\n    ensures c == [d[i] for i in 0..16]\n    stack(0)\n{\n    unroll i in 0..16 { c[i] := d[i] }\n}\n", "[16]u8", "u64(b[0])",
+                  "frame var t: [16]u8\n    copy16(t, b)\n    let x = t[0]"),
+    "a vector": ("", "[4]u32", None, "let v = b.u32x4(0)"),
+}
 TOKEN = re.compile(r"[\w.]+|[^\w\s]|\s+")
 
 
@@ -229,6 +267,47 @@ class AnyLength(unittest.TestCase):
                             arrays = [[r.getrandbits(bits) for _ in range(n)] for _ in range(1 + ("src" in source))]
                             more = {"copy_n": [r.randrange(n + 1)], "shift": [r.randrange(n + 1)], "fill": [r.getrandbits(64)]}.get(name, [])
                             self.assertEqual(run(obj, res["symbol"], [(bits, a) for a in arrays], *more), model(2**bits, *arrays, *more), (name, bits, n, more))
+
+    def test_arrays_that_overlap(self):
+        """`move`, where the one array begins so many elements after the other."""
+        r = random.Random(3)
+        for bits in WIDTHS:
+            for arch in ARCHES:
+                if platform.system() != "Linux" or arch != platform.machine(): continue
+                with self.subTest(bits=bits), tempfile.TemporaryDirectory(prefix="ode_any_") as td:
+                    obj, res = pack(td, wide(PROGRAMS["move"][0], bits), "move", arch); self.assertEqual(res["verdict"], "shown", res)
+                    so = obj.with_suffix(".so"); subprocess.run(["gcc", "-shared", "-o", str(so), str(obj)], check=True)
+                    call = getattr(ctypes.CDLL(str(so)), res["symbol"]); call.restype = None
+                    for n in (0, 1, 2, 3, 8, 9):
+                        for far in range(-n - 1, n + 2):
+                            was = [r.getrandbits(bits) for _ in range(40)]; there = (getattr(ctypes, "c_uint%d" % bits) * 40)(*was); at = lambda k: ctypes.byref(there, k * bits // 8)
+                            call(at(15), ctypes.c_uint64(n), at(15 + far), ctypes.c_uint64(n))
+                            self.assertEqual(list(there), was[:15] + was[15 + far:15 + far + n] + was[15 + n:], (n, far))
+
+    def test_each_way_to_read_an_array_that_another_one_may_overlap(self):
+        """The proof was made for arrays that are apart. Each verifier is asked about it where they may have bytes in common: it is right if `b` is read first, and wrong if `a` is written first."""
+        for what, (called, kind, value, read) in READS.items():
+            for arch in ARCHES:
+                for first in (True, False):
+                    body = "\n    ".join([read, "a[0] := 7"][::1 if first else -1] + ["a.u32x4(0) := v" if value is None else "return x"])
+                    source = called + 'extern "C" fn f(mut a: %s, b: %s)%s\n%s    ensures %s\n%s    stack(64)\n{\n    %s\n}\n' % (
+                        kind.replace("[]u8", "[16]u8"), kind, "" if value is None else " -> " + ("u32" if value in ("b[0]", "b.u32(0)") else "u64"), "    requires 1 <= b.len\n" * (kind == "[]u8"),
+                        "a == [b[i] for i in 0..4]" if value is None else "a == old(a) with [0: 7], result == " + value, "    needs(avx)\n" * (value is None and arch == "x86_64"), body)
+                    with tempfile.TemporaryDirectory(prefix="ode_any_") as td: rows, proof = self.job(td, source, re.findall(r"fn (\w+)", source), arch)
+                    for said, want in (("disjoint a b 1", True), ("same_or_disjoint a b", first), ("may_overlap a b", first)):
+                        with self.subTest(what, arch=arch, first=first, said=said):
+                            self.assertEqual(rows.count("disjoint a b 1"), 1)
+                            got = verdicts(arch, [said if r == "disjoint a b 1" else r for r in rows], proof)
+                            self.assertEqual([ok for ok, _ in got.values()], [want, want], got)
+                            if not want: self.assertTrue(all(re.search("may have bytes in common|not known as one array|is not followed", says) for _, says in got.values()), got)
+
+    def test_where_an_array_begins(self):
+        """Code compares it with where another one begins. Nothing else speaks of it."""
+        source = 'extern "C" fn f(mut a: [8]u8, b: [8]u8, n: u64) -> u64\n    requires may_overlap(a, b)%s\n    ensures a == old(a), result == 1\n    stack(0)\n{\n    %s\n    return 1\n}\n'
+        for arch in ARCHES: self.assertEqual(checked(source % ("", "if b.start < a.start { return 1 }"), arch)["verdict"], "shown")
+        for requires, code in (("", "if b.start < n { return 1 }"), ("", "if a.start + 1 < b.start { return 1 }"), ("", "if a.start == b.start { return 1 }"), ("", "let p = a.start"), (", a.start <= b.start", ""),
+                               ("", "for i in 0..n\n        invariant a == old(a), a.start <= b.start\n    {\n    }")):
+            with self.subTest(requires + code), self.assertRaisesRegex(ode2_type.Ode2TypeErr, "`[ab].start` is where the array begins: code can compare it"): type_check(source % (requires, code))
 
     def test_arrays_of_two_widths(self):
         for arch in ARCHES:

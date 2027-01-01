@@ -402,9 +402,6 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         for e in conj e do
           let fact ← factOf (lower ds [(v, p.ty.value)] none) [] false e
           k := { k with asks := k.asks ++ [subst [(v, x)] fact] }
-  for (p, i) in c.params.zipIdx do
-    for q in c.params.drop (i + 1) do
-      if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
   -- What the caller sees to.
   let arrays := c.params.filter (·.isArray)
   for e in c.requires.flatMap conj do
@@ -420,9 +417,20 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       for (a, i) in names.zipIdx do
         for b in names.drop (i + 1) do
           if !k.disjoint.contains (a, b, n) then k := { k with disjoint := k.disjoint ++ [(a, b, n)] }
+    | .call "same_or_disjoint" [.ident a, .ident b] | .call "may_overlap" [.ident a, .ident b] =>
+      let mode (x : String) := (arrays.find? (·.name == x)).map (·.mode)
+      let (x, y) ← match mode a, mode b with
+        | some "mut", some "" => pure (a, b)
+        | some "", some "mut" => pure (b, a)
+        | _, _ => throw "contract: arrays that may have bytes in common are a `mut` one and one that is only read"
+      k := { k with shared := k.shared ++ [(x, y, e matches .call "may_overlap" _)] }
     | _ =>
       let fact ← factOf (number scope false) [] false e
       k := { k with asks := k.asks ++ [fact] }
+  -- An array that is written has no byte in common with any other one, if the contract does not say of the two that they may have.
+  let apart := arrays.zipIdx.flatMap fun (p, i) => (arrays.drop (i + 1)).filterMap fun q =>
+    if (p.mode != "" || q.mode != "") && !(k.shared.any fun (x, y, _) => x == p.name && y == q.name || x == q.name && y == p.name) then some (p.name, q.name, 1) else none
+  k := { k with disjoint := apart ++ k.disjoint.filter (!apart.contains ·) }
   for p in arrays do
     if p.ty matches .array (.prim "u32") _ | .slice (.prim "u32") then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }

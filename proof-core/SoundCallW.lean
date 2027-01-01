@@ -99,8 +99,8 @@ the register holds, and is as long as the other register says. -/
 theorem regionPart_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) {r b : Nat} {lenRow off n : Row} (hr : r < ctx.nreg)
     (h : regionPart ctx s r lenRow = some (b, off, n)) :
-    ∃ lb, (b, lb) ∈ ctx.contract.regions ∧ n = lenRow ∧ 0 ≤ ev ρ off ∧ (st.reg r : Int) = s0.reg b + ev ρ off ∧
-      ev ρ off + ev ρ lenRow ≤ lb.val s0 := by
+    ∃ k lb, ctx.contract.regions[k]? = some (b, lb) ∧ n = lenRow ∧ 0 ≤ ev ρ off ∧ (st.reg r : Int) = s0.reg b + ev ρ off ∧
+      ev ρ off + ev ρ lenRow ≤ lb.val s0 ∧ still ctx s.facts s.mem k off (Lin.add off lenRow) = true := by
   have _ := E
   unfold regionPart at h
   cases hf : findRegion (s.reg r) ctx.contract.regions 0 with
@@ -111,7 +111,7 @@ theorem regionPart_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     simp only [hf, hk] at h
     split at h
     next hc =>
-      obtain ⟨c1, c2⟩ := hc
+      obtain ⟨c1, c2, hst⟩ := hc
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨e1, e2, e3⟩ := h
       subst e1 e2 e3
@@ -123,7 +123,7 @@ theorem regionPart_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       have hreg := H.reg r hr
       have hb := H.entry base b16
       have eo : ev ρ o = (st.reg r : Int) - s0.reg base := by rw [ho, ev_sub, ev_var, ← hreg, hb]
-      exact ⟨len, hm, rfl, g1, by omega, by omega⟩
+      exact ⟨k, len, hk, rfl, g1, by omega, by omega, hst⟩
     next => simp at h
 
 /-! ## Where a called function reads and writes -/
@@ -171,7 +171,7 @@ theorem Placed.handed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   · exact Or.inl ⟨by omega, by omega, hn⟩
   · exact Handed.inout E hw hio (by omega) (by show _ ≤ s0.reg b + m; omega)
 
-theorem Placed.apart {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {sp : Int} {t : Target} {A B n : Nat} (hs : -(ctx.contract.stackAt s0 : Int) ≤ sp) (K : t.Ok ctx s0 sp B)
+theorem Placed.apart {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (one : ctx.contract.shared = []) {sp : Int} {t : Target} {A B n : Nat} (hs : -(ctx.contract.stackAt s0 : Int) ≤ sp) (K : t.Ok ctx s0 sp B)
     (h : Placed ctx s0 sp t A n) : Apart B t.n A n := by
   unfold Apart
   obtain ⟨a, o, m⟩ := t
@@ -197,7 +197,7 @@ theorem Placed.apart {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     simp only [Area.base, hw0] at ha
     have mem0 := List.mem_of_getElem? hw0
     rcases h with ⟨b, l, hm, h1, h2⟩ | ⟨c, h1, h2, h3, _, h4⟩ | ⟨w', x, b, m, c, hw, hio, h1, h2, h3, h4⟩
-    · have := E.outRegion mem0 hm; omega
+    · have := E.outRegion_none one mem0 hm; omega
     · have := (E.outAt mem0).2; omega
     · by_cases e : w' = w
       · subst e
@@ -278,7 +278,8 @@ theorem wordRun_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
 theorem regionPart_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st s1 : State} {c : Contract} (N : Entered ctx s0 ρ s st c s1)
     (H : Holds ctx s0 ρ s st) {T : List Node} {sp : Int} {t : Target} {r b len : Nat} {row off m : Row} (hr : r ∈ c.argRegs) (hlen : ev ρ row = len) (h : regionPart ctx s r row = some (b, off, m)) :
     Placed ctx s0 sp t (s1.reg r) len ∧ WDen ctx s0 ρ T (.span b off m) (.bytes ((List.range len).map fun k => (s1.mem (s1.reg r + k)).val)) := by
-  obtain ⟨lb, hm, rfl, o0, hreg, fit⟩ := regionPart_sound E H (N.lt r hr) h
+  obtain ⟨j, lb, hj, rfl, o0, hreg, fit, hst⟩ := regionPart_sound E H (N.lt r hr) h
+  have hm := List.mem_of_getElem? hj
   have hx := (N.reg r hr).trans (H.reg r (N.lt r hr)).symm
   refine ⟨Or.inl ⟨b, lb, hm, by omega, by omega⟩, ?_⟩
   rw [bytes_list]
@@ -286,7 +287,8 @@ theorem regionPart_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     rw [hlen, Int.toNat_natCast]
     refine List.map_congr_left fun k hk => ?_
     have := List.mem_range.mp hk
-    rw [show s1.reg r + k = s0.reg b + ((ev ρ off).toNat + k) by omega, N.run b lb hm _ (by omega), Nat.add_assoc]
+    rw [show s1.reg r + k = s0.reg b + ((ev ρ off).toNat + k) by omega, N.run b lb hm _ (by omega), Nat.add_assoc,
+      (E.still H.facts H.entry H.mem H.pieces hj hst (k := (ev ρ off).toNat + k) (by omega) (by omega) (by rw [ev_add]; omega)).1]
   rw [e]; exact WDen.span b off m o0 (by omega)
 
 /-- **What a called function is given, on words.** Its names mean what they are in the state it starts in, and each run that it is given to read lies apart from what it writes. -/
@@ -826,7 +828,7 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
     rw [houts, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; exact ⟨h1, h2⟩
   refine A.pre E H hq (fun r l m => (regions r l m).handed E A.here) (fun x r' m hm => ?_)
     (fun x r' m hm => by obtain ⟨rfl, rfl⟩ := single hm; exact K.handed E A.here) (by rw [houts]; exact List.pairwise_singleton _ _)
-    (fun x r' m hm r'' l m' => by obtain ⟨rfl, rfl⟩ := single hm; exact (regions r'' l m').apart E hs K)
+    (fun x r' m hm r'' l m' => A.extra.one.elim (fun one => by obtain ⟨rfl, rfl⟩ := single hm; exact (regions r'' l m').apart E one hs K) fun one => A.extra.apart one hm m')
   rcases hio with hio | ⟨hio, h⟩
   · rw [hio] at hm; cases hm
   · rw [hio, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; subst h1 h2; exact h

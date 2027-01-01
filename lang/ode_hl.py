@@ -1989,6 +1989,8 @@ class HLLower:
                             s_un = side[1:-1].strip() if (side.startswith("(") and side.endswith(")")) else side
                             if re.search(r"\b[A-Za-z_]\w*\s*\(", s_un) and not re.fullmatch(r"[A-Za-z_][\w.]*\([^()]*\)", s_un):
                                 call_ok = False
+                # (where two arrays begin is no number that a fact can name: the verifier knows what the branch said of the registers)
+                if {self.param_types.get(v) for v in re.findall(r"[A-Za-z_]\w*", cur_s)} == {"bytes"}: continue
                 if call_ok and not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
                     add_fact(subst(cur_s), origin="inherited", human=cur_s)
 

@@ -42,6 +42,10 @@ class Random:
         arrays = [self.one("[]u8", *("[]" + k for k in NUMBERS + signs * 2)) for _ in range(self.one(1, 1, 2))] + ["[%d]%s" % (self.size, k) for k in NUMBERS + signs]
         self.params = {n: self.one(*arrays, *NUMBERS, "u64", "bool", *signs * 2) for n in self.r.sample("abcd", self.r.randint(1, 4))}
         self.changed = [n for n, k in self.params.items() if k[0] == "[" and k.split("]")[1] in NUMBERS and self.chance(0.4)]       # (with a sign: read, so far)
+        self.shared = []                                                # (two arrays that may have bytes in common: one of each two is only read)
+        for a in self.changed * 2:
+            others = [b for b in self.params if b not in self.changed and not any(b in p for p in self.shared)]
+            if others and self.chance(0.2): b = self.one(*others); self.params[b] = self.params[a]; self.shared.append((*self.r.sample((a, b), 2), self.one("overlap", "be the same")))
         self.result = self.one(None, "u64", "u64", "bool", "bool", "u8", "u16", "u32", *signs * 2)
         self.where = {}
         for k in range(self.one(0, 0, 1, 2)):
@@ -51,7 +55,7 @@ class Random:
 
     def one(self, *of): return self.r.choice(of)
     def chance(self, p): return self.r.random() < p
-    def old(self, a): return ("old " if a in self.changed else "") + a
+    def old(self, a): return ("old " if a in self.changed or any(a in p for p in self.shared) else "") + a
     def of_kind(self, *kinds): return [n for n, k in self.params.items() if k in kinds]
     def read(self): return [n for n, k in self.params.items() if k[0] == "[" and n not in self.changed]
 
@@ -62,7 +66,7 @@ class Random:
         self.r.shuffle(promises)
         shown = [n for n in self.params if self.chance(0.5)] + ["%s mod %d" % (n, self.one(2, 8, 100)) for n in self.of_kind("u64") if self.chance(0.1)]
         lines = ["takes " + ", ".join("%s: %s" % p for p in self.params.items())] + (["returns res: " + self.result] if self.result else [])
-        lines += ["may change " + ", ".join(self.changed)] * bool(self.changed) + ["may reveal " + n for n in shown]
+        lines += ["may change " + ", ".join(self.changed)] * bool(self.changed) + ["%s, %s may %s" % p for p in self.shared] + ["may reveal " + n for n in shown]
         lines += ["may use %s bytes of stack" % self.one("16", "8 * 4", "2**5", "100 - 4")] * self.chance(0.3)
         lines += ["requires " + r for r in requires] + ["requires %s %s %s" % (self.passed(), self.one(*COMPARED), self.passed()) for _ in range(self.one(0, 0, 0, 1, 2))]
         lines += ["ensures " + p for p in promises]
@@ -82,7 +86,7 @@ class Random:
         """A number: what is passed or returned, an element, or one of the words around it that go through a list (`near`: name -> is it a place?)."""
         some = self.of_kind(*NUMBERS, *SIGNED) * 2 + ["(-1)"] * bool(self.of_kind(*SIGNED)) + ["len(%s)" % a for a in self.of_kind(*LONG)] + [str(self.r.randrange(40))] + [n for n, (k, _) in self.where.items() if k == "number"]
         places = [str(self.r.randrange(self.size))] + [v + end for v, place in near if place for end in ("", " - 1")] + self.of_kind("u64")[:1]
-        if self.read(): some += ["%s[%s]" % (self.one(*self.read()), self.one(*places))] * 3
+        if self.read(): some += ["%s[%s]" % (self.old(self.one(*self.read())), self.one(*places))] * 3
         return self.one(*some, *[v for v, _ in near] * 2, *["res"] * (result and self.result in NUMBERS + SIGNED))
 
     def number(self, near, depth, result=False):
@@ -96,7 +100,7 @@ class Random:
         if x < 0.42: return self.defined("number", number(), number())
         if x < 0.48 and len(near) < 2:
             v = "ij"[len(near)]
-            if self.read() and self.chance(0.4): return "(sum %s in %s of %s)" % (v, self.one(*self.read()), self.number((*near, (v, False)), depth + 1, result))
+            if self.read() and self.chance(0.4): return "(sum %s in %s of %s)" % (v, self.old(self.one(*self.read())), self.number((*near, (v, False)), depth + 1, result))
             ends = [str(self.size), *("len(%s)" % a for a in self.of_kind(*LONG)), *("%s%s" % (w, self.one("", " + 1")) for w, _ in near), number()]
             return "(sum %s in %s..<%s of %s)" % (v, self.one("0", "0", "0", "1", *self.of_kind("u64")), self.one(*ends), self.number((*near, (v, True)), depth + 1, result))
         return self.leaf(near, result)
@@ -109,12 +113,12 @@ class Random:
         if x < 0.34: return "(%s %s %s)" % (truth(), self.one("=", "!="), truth())
         if x < 0.48 and len(near) < 2:
             v, word = "ij"[len(near)], self.one("every", "some")
-            if self.read() and self.chance(0.35): return "(%s %s in %s has %s)" % (word, v, self.one(*self.read()), self.truth((*near, (v, False)), depth + 1, result))
+            if self.read() and self.chance(0.35): return "(%s %s in %s has %s)" % (word, v, self.old(self.one(*self.read())), self.truth((*near, (v, False)), depth + 1, result))
             ends = [number(), str(self.size), *("len(%s)%s" % (a, self.one("", "", " - 1", " - 2")) for a in self.of_kind(*LONG)), *(v for v, _ in near), *["res"] * (result and self.result in NUMBERS + SIGNED)]
             return "(%s %s in %s..<%s has %s)" % (word, v, self.one("0", "0", "1", number()), self.one(*ends), self.truth((*near, (v, True)), depth + 1, result))
         if x < 0.52: return self.defined("truth", number(), number())
         alike = [(a, b) for a in self.read() for b in self.read() if a < b and self.params[a][-2:] == self.params[b][-2:]]
-        if x < 0.58 and alike: return "(%s %s %s)" % (self.one(*alike)[0], self.one("=", "!="), self.one(*alike)[1])
+        if x < 0.58 and alike: return "(%s %s %s)" % (self.old(self.one(*alike)[0]), self.one("=", "!="), self.old(self.one(*alike)[1]))
         truths = self.of_kind("bool") + [n for n, (k, _) in self.where.items() if k == "truth"] + ["res"] * (result and self.result == "bool")
         if truths and self.chance(0.3): return self.one(*truths)
         return "(%s %s %s)" % (number(), self.one(*COMPARED), number())
@@ -124,7 +128,7 @@ class Random:
         mine = [n for n in self.definitions if n.startswith(what)]
         if len(mine) < 2:
             name, inside = what + str(len(mine)), object.__new__(Random)
-            inside.r, inside.size, inside.definitions, inside.changed, inside.result, inside.where = self.r, self.size, {ROTL: ""}, [], None, {}
+            inside.r, inside.size, inside.definitions, inside.changed, inside.shared, inside.result, inside.where = self.r, self.size, {ROTL: ""}, [], [], None, {}
             inside.params = {"x": "u64", "y": "u64"}
             inside.defined = lambda kind, *_: "x" if kind == "number" else "(x < y)"
             body = inside.number((), 2) if what == "number" else inside.truth((), 2)
@@ -177,8 +181,8 @@ class Random:
 
 TOKEN = re.compile(r"\w+(?:\.\w+)*|[^\sA-Za-z_0-9]+|\s+")
 ALIKE = [re.compile(x) for x in (r"[0-9]+$", r"[apv][0-9]$", r"(==|!=|<|<=|>|>=|=)$", r"([-+*/%^&|]|div|mod|xor|bitand|bitor|>>>)$", r"(&&|\|\||and|or)$", r"[ui][0-9]+$|bool$|int$",
-                                 r"(every|some|sum|list)$", r"[a-z2-7]{52}$", r"(result|r|old|len)$")]
-RESTATED = "0 1 2 8 32 2147483648 9223372036854775808 +% a0 a1 v0 result u8 u32 u64 == != < <= > >= + - * / % ^ & | && || if else f0 f1 >>> old requires ensures reveal vartime mut .len [ ] ( ) { } , :".split()
+                                 r"(every|some|sum|list)$", r"[a-z2-7]{52}$", r"(result|r|old|len)$", r"(same_or_disjoint|may_overlap|disjoint)$")]
+RESTATED = "0 1 2 8 32 2147483648 9223372036854775808 +% a0 a1 v0 result u8 u32 u64 == != < <= > >= + - * / % ^ & | && || if else f0 f1 >>> old requires ensures reveal vartime mut same_or_disjoint may_overlap .len [ ] ( ) { } , :".split()
 CHOSEN = "0 1 2 8 32 i32 i64 p0 p1 v0 v1 r old len u8 u32 u64 i8 bool int [ ] ( ) , = != < <= + - * div mod ** xor bitand and or not if then else every some sum list in has of ..< true false ensures requires may reveal change".split()
 
 

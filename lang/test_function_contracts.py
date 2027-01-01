@@ -30,7 +30,7 @@ import statement
 import test_meaning
 from delivered import File
 from elf_fixture import rebound
-from ode2_parse import Ode2ParseErr, OWN_NAMES, parse_acc
+from ode2_parse import Ode2ParseErr, OWN_NAMES, SHARED, parse_acc
 from ode_canon import accord_symbol, blake3_b32 as id_of
 from test_meaning import VERIFIERS
 
@@ -54,6 +54,8 @@ contract (out a: [8]u8, b: [2]u32) -> u32 { ensures a == bytes_of([b[1], b[0]]) 
 contract (mut a: [2]u64, mut b: [2]vartime u8) { ensures a == [old(a)[1], old(a)[0]] ensures b == old(b) with [0: 7] stack(0) }
 contract (mut a: [2]u64) { requires a[0] < 65 ensures a == [old(a)[0], 7], a[0] < 65, a[1] <= 9 stack(0) }
 contract (mut a: [16]u8) { requires a.u16(2) < 65 ensures a == old(a) with [0: 7], a.u64(8) <= 9 stack(0) }
+contract (mut a: []u32, b: []u32, c: []u8, mut d: [4]u8, e: [4]u8) { requires may_overlap(b, a), same_or_disjoint(d, c), same_or_disjoint(e, d), disjoint(d, e, 1), a.len == b.len ensures a == b, d == e stack(0) }
+contract (mut a: [2]u8, b: [2]u8, c: [2]u8) { requires disjoint(a, b, 1), may_overlap(b, a), same_or_disjoint(a, c), disjoint(c, a, 1) ensures a == b stack(0) }
 contract (k: [2]u32, b: []u8, mut a: [4]u8, x: u64) -> bool { ensures a == [x % 256, 0, 0, 0] ensures result == (x == u64(k[1]) && b.len > u64(old(a)[3])) stack(0) }
 contract (x: u64, y: vartime u64) -> vartime u64 { ensures result == (if x / 8 == y { 5 } else { y }) reveal x / 8 stack(0) }
 contract (x: vartime u64, y: vartime u64) -> vartime bool { ensures result == (x / 8 == y) stack(0) }
@@ -84,9 +86,14 @@ REFUSED = {
     "an empty range": "contract (x: u64 in 5..5) -> u64 { ensures result == x stack(0) }",
     "an ask about an out array": "contract (out a: [2]u32) { requires a[0] < 5 ensures a == [1, 2] stack(0) }",
     "a boundary that is no power of two": "contract (x: u64) -> u64 { requires aligned(x, 12) ensures result == x stack(0) }",
+    "two arrays of which both are only read, that may overlap": "contract (a: [2]u8, b: [2]u8) -> u64 { requires may_overlap(a, b) ensures result == 1 stack(0) }",
+    "two arrays of which both are written, that may be one": "contract (mut a: [2]u8, mut b: [2]u8) { requires same_or_disjoint(a, b) ensures a == old(b), b == old(b) stack(0) }",
+    "an `out` array that may overlap": "contract (out a: [2]u8, b: [2]u8) { requires may_overlap(a, b) ensures a == b stack(0) }",
+    "an array and a number that may overlap": "contract (mut a: [2]u8, x: u64) { requires may_overlap(a, x) ensures a == old(a) stack(0) }",
+    "three arrays that may overlap": "contract (mut a: [2]u8, b: [2]u8, c: [2]u8) { requires may_overlap(a, b, c) ensures a == old(a) stack(0) }",
     "an ask about result": "contract (x: u64) -> u64 { requires result < 9 ensures result == x stack(0) }",
     **{f"a definition called `{name}`": f"spec fn {name}(x: u64) -> u32 {{ 7 }} contract (x: u64) -> u32 {{ ensures result == {name}(x) stack(0) }}"
-       for name in sorted(OWN_NAMES - {"result", "aligned", "disjoint"})},    # (These three are no functions, and a contract in canonical form has no such definition.)
+       for name in sorted(OWN_NAMES - SHARED - {"result", "aligned", "disjoint"})},    # (These are no functions, and a contract in canonical form has no such definition.)
     "a parameter with the name of a constant": "const K: u64 = 5 contract (K: u64) -> u64 { ensures result == K stack(0) }",
     "registers of its own": "contract (x: u64) -> u64 { ensures result == x stack(0) calling(in: [rdx], out: rax) }",
     "text after it": "contract (x: u64) -> u64 { ensures result == x stack(0) } contract (x: u64) -> u64 { ensures result == 0 stack(0) }",
@@ -105,7 +112,7 @@ TYPES = [t for one in ("u8", "u16", "u32", "u64", "nat", "bool") for t in (one, 
 SAID = {
     "requires": """x < 5; x != 5; x == y; x + y <= a.len; x * y < 9; x < 5 || y < 5; !(x < 5); f; !f; f == true; a.len == 4; b[3] < 9; b.u64(8) < 9; b.u64(9) < 9;
         b.u32(2) <= 9; b.u32(x) < 9; a[0] < 9; w[1] < 9; w.u64(0) < 9; q[1] < 9; q.u64(8) < 9; x % 2 == 0; x / 2 < 9; 2 * x + 1 <= y; aligned(a, 16); aligned(x, 1);
-        aligned(a, 3); aligned(a, y); aligned(z, 4); disjoint(a, b, 1); disjoint(a, b, 3); disjoint(a, a, 1); disjoint(a, x, 1); disjoint(a, b, w, 8); true; false;
+        aligned(a, 3); aligned(a, y); aligned(z, 4); disjoint(a, b, 1); disjoint(a, b, 3); disjoint(a, a, 1); disjoint(a, x, 1); disjoint(a, b, w, 8); may_overlap(a, b); same_or_disjoint(b, w); true; false;
         b == b; select(f, x, y) < 9; x < a.len && y < 5; (x < 5) == true; x - y < 5; u8(x) < 5; result < 5; u32(x) < 4; x < 18446744073709551615""",
     "reveal": "x; a; a.len; b[0]; b.u32(4); x < 5; f; [x, y]; w; x + 1; result",
     "ensures": """result == x; result < 5; result <= x || result == 9; !(result < 5); result == x, result < 9; if f { result == 1 } else { result == 2 }; result == if f { 1 } else { 2 }; result == a[0];
@@ -215,7 +222,7 @@ class TestFunctionContracts(unittest.TestCase):
         want = [lines_of(t) for t in texts]
         kinds = {row.split()[0] for rows in want for row in rows}
         every = {"arg", "returns", "retbelow", "retfrom", "left", "ask", "postfact", "result", "ensures", "needs",
-                 "align", "disjoint", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "def"}
+                 "align", "disjoint", "same_or_disjoint", "may_overlap", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "def"}
         self.assertEqual(kinds, every)
         for name, got in self.read(texts).items():
             for text, rows, (rc, out) in zip(texts, want, got):

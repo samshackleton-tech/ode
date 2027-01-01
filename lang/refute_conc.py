@@ -405,8 +405,8 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
     return cases, kinds
 
 
-def _fmt_env(env, kinds, widths):
-    """The arguments of a run, an array by the first numbers in it (`widths`: how many bytes each has)."""
+def _fmt_env(env, kinds, widths, common):
+    """The arguments of a run, an array by the first numbers in it (`widths`: how many bytes each has), and by where it begins if it has bytes in `common` with another."""
     parts = []
     for name, k in kinds:
         v = env[name]
@@ -416,7 +416,8 @@ def _fmt_env(env, kinds, widths):
             wide = widths.get(name, 1)
             first = 8 if wide == 1 else 16
             shown = [str(b) if wide == 1 else f"0x{b:0{2 * wide}x}" for b in _numbers(v[:first], wide)]
-            parts.append(f"{name}=[{', '.join(shown)}{', ...' if len(v) > first else ''}]")
+            where = "=%s%s" % (common[name][0], "%+d" % common[name][1] if common[name][1] else "") if name in common else ""
+            parts.append(f"{name}{where}=[{', '.join(shown)}{', ...' if len(v) > first else ''}]")
     return ", ".join(parts)
 
 
@@ -427,6 +428,22 @@ def _after(addr, nbytes, gran):
     """Where the argument after one of `nbytes` at `addr` is laid: on the granule, APART or more past its end."""
     step = max(gran, APART)
     return (addr + nbytes + APART + step - 1) // step * step
+
+
+def _laid(contract, env, kinds, widths, turn):
+    """Where the arrays of a run lie, {name: (address, how many bytes)}, what is there, and the arguments with that: two arrays that have bytes in common hold the same in them.
+    `common`: {the one that is only read: (the other one, how many elements after it the first begins)}. Two that may have bytes in common take `turn`s with and without."""
+    aligned = dict(contract.get("aligns") or ())
+    gran = max(64, *aligned.values(), *(g for _, g in contract.get("disjoint") or ()), 0)
+    at, free, common = {}, ((0x100000 + gran - 1) // gran) * gran, {}
+    for name, k in kinds:
+        if k[0] != "number": at[name] = free; free = _after(free, len(env[name]), gran)
+    for how, w, r in contract.get("shared") or ():
+        turn, way = divmod(turn, 2 if how == "same_or_disjoint" else 4); by = (None, 0, -1, 1)[way]
+        if by is None or how == "same_or_disjoint" and len(env[w]) != len(env[r]): continue
+        step = max(widths.get(w, 1), aligned.get(w, 1), aligned.get(r, 1)); at[r] = at[w] + by * step; common[r] = w, by * step // widths.get(w, 1)
+    there = {at[name] + i: b & 0xFF for name in at for i, b in enumerate(env[name])}
+    return {name: (a, len(env[name])) for name, a in at.items()}, there, {**env, **{name: [there[at[name] + i] for i in range(len(env[name]))] for x in common for name in (x, common[x][0])}}, common
 
 
 def _outside(tr, buf_info, target, line_maps):
@@ -572,6 +589,8 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
 
     try:
       for env in generated:
+        buf_info, init_mem, env, common = _laid(contract, env, kinds, widths, ran)
+        given = _fmt_env(env, kinds, widths, common)
         try:
             req_ok = _eval_requires(spec, contract, env)
         except ode.FuelExhausted:
@@ -581,31 +600,12 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         ran += 1
         probes.append({name: env[name] for name, k in kinds if k[0] == "number"})
         init_regs = {}
-        init_mem = {}
-        buf_info = {}  # name -> (addr, byte_len)
         for ci, r in enumerate(callee_saved):
             init_regs[r] = 0x5500000000000000 + ci * 0x10101
         sp_entry = 0x70000000
         init_regs[sp_name] = sp_entry
 
-        gran = max(
-            [64]
-            + [al for _, al in (contract.get("aligns") or ())]
-            + [g for _, g in (contract.get("disjoint") or ())]
-        )
-        cur_addr = ((0x100000 + gran - 1) // gran) * gran
-        for idx, (name, k) in enumerate(kinds):
-            reg = param_regs[idx]
-            if k[0] == "number":
-                init_regs[reg] = env[name]
-            else:
-                addr = cur_addr
-                init_regs[reg] = addr
-                bs = env[name]
-                for i, b in enumerate(bs):
-                    init_mem[addr + i] = b & 0xFF
-                buf_info[name] = (addr, len(bs))
-                cur_addr = _after(addr, len(bs), gran)
+        for reg, (name, k) in zip(param_regs, kinds): init_regs[reg] = env[name] if k[0] == "number" else buf_info[name][0]
 
         tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps)
 
@@ -613,7 +613,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         out = _outside(tr, buf_info, target, line_maps)
         if out is not None:
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths), "reason": out[0],
+                "status": "FALSE", "cases_run": ran, "input": given, "reason": out[0],
                 "expected": "every read and write inside one argument or the frame in use", "actual": out[1],
             }
 
@@ -622,11 +622,11 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             flt = str(tr["fault"] or "did not return")
             if flt.startswith("hit max_steps"):
                 return {
-                    "status": "inconclusive", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "inconclusive", "cases_run": ran, "input": given,
                     "reason": f"concrete probe reached interpreter step limit ({flt}); not a proof of non-termination (check loop exit condition and byte-vs-word strides)",
                 }
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                "status": "FALSE", "cases_run": ran, "input": given,
                 "reason": f"fault during concrete execution: {flt}",
                 "expected": "returns cleanly", "actual": flt,
             }
@@ -634,14 +634,14 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         # 2. Stack pointer and callee-saved registers
         if tr["final_regs"].get(sp_name) != sp_entry:
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                "status": "FALSE", "cases_run": ran, "input": given,
                 "reason": f"stack pointer {sp_name} changed on return",
                 "expected": hex(sp_entry), "actual": hex(tr["final_regs"].get(sp_name, 0)),
             }
         for r in callee_saved:
             if tr["final_regs"].get(r) != init_regs[r]:
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"callee-saved register {r} changed on return",
                     "expected": hex(init_regs[r]), "actual": hex(tr["final_regs"].get(r, 0)),
                 }
@@ -657,7 +657,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             got = tr["final_regs"].get(ret_reg, 0)
             if got != want:
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"return value in {ret_reg} disagrees with contract",
                     "expected": str(want), "actual": str(got),
                 }
@@ -665,7 +665,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             if got < lo or (hi is not None and got >= hi):
                 bound = f">= {lo}" if got < lo else f"< {hi}"
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"return value in {ret_reg} violates contract bound `result {bound}`",
                     "expected": bound, "actual": str(got),
                 }
@@ -691,7 +691,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             what = oname + (f"[{first // wide}..{end // wide}]" if lv.get("part") else "")
             if len(got_list) != len(want_list):
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"`{what}` has {len(got_list) // wide} {unit}, and the contract gives {len(want_list) // wide}",
                     "expected": str(len(want_list) // wide), "actual": str(len(got_list) // wide),
                 }
@@ -701,7 +701,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                 wi = bad_ws[0]
                 of = f" of `{what}`" if lv.get("part") else ""
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"output `{oname}[{at + wi}]` disagrees with contract ({len(bad_ws)}/{len(w_want)} {unit}{of} differ)",
                     "expected": f"{oname}[{at + wi}]=0x{w_want[wi]:0{2 * wide}x}", "actual": f"{oname}[{at + wi}]=0x{w_got[wi]:0{2 * wide}x}",
                     "detail": "\n".join(_diagnose_word_mismatch(w_want, w_got)) if wide == 4 else "",
@@ -709,7 +709,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             if got_list != want_list:
                 i = next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "status": "FALSE", "cases_run": ran, "input": given,
                     "reason": f"output `{oname}[{first + i}]` disagrees with contract",
                     "expected": str(want_list[i]), "actual": str(got_list[i]),
                 }
@@ -726,18 +726,19 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             wide = {x: f"{run}[{off // size}]" if widths.get(run, 1) == size else f"{run}.u{8 * size}({off})" for x, run, off, size in contract.get("places") or ()}
             found = ", ".join(f"{wide.get(x, x)} = {said[x]}" for x in dict.fromkeys(_names(false)) if isinstance(said.get(x), int))
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                "status": "FALSE", "cases_run": ran, "input": given,
                 "reason": f"a promise of the contract is not so: `{_shown(false, wide)}`", "expected": _shown(false, wide), "actual": found,
             }
 
-        # 5. Check no read-only input buffer was overwritten
+        # 5. Check no read-only input buffer was overwritten, where it is no part of one that is written
+        written = {a + i for name, (a, n) in buf_info.items() if name in out_names for i in range(n)} if common else ()
         for name, (addr, blen) in buf_info.items():
             if name in out_names:
                 continue
             for i in range(blen):
-                if fmem.get(addr + i, 0) != init_mem.get(addr + i, 0):
+                if fmem.get(addr + i, 0) != init_mem.get(addr + i, 0) and addr + i not in written:
                     return {
-                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                        "status": "FALSE", "cases_run": ran, "input": given,
                         "reason": f"read-only input `{name}` modified at byte +{i}",
                         "expected": str(init_mem.get(addr + i, 0)), "actual": str(fmem.get(addr + i, 0)),
                     }

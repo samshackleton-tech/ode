@@ -184,6 +184,8 @@ def clause (N : Names) (c : Procedure) : Toks → Except String Procedure
   | "may" :: "change" :: w => return { c with mayChange := c.mayChange ++ [← place w] }
   | ["may", "reveal", "everything"] => return { c with mayReveal := none }
   | "may" :: "reveal" :: e => return { c with mayReveal := c.mayReveal.map (· ++ [← value N e]) }
+  | [a, ",", b, "may", "be", "the", "same"] => return { c with shared := c.shared ++ [(← place [a], ← place [b], false)] }
+  | [a, ",", b, "may", "overlap"] => return { c with shared := c.shared ++ [(← place [a], ← place [b], true)] }
   | "leaves" :: "open" :: w => return { c with leavesOpen := c.leavesOpen ++ [← place w] }
   | "where" :: _ => .ok c
   | "may" :: "use" :: w => match w.reverse with

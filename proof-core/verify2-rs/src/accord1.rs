@@ -64,6 +64,8 @@ pub struct Procedure {
     pub returns: Option<Kind>,
     pub requires: Vec<Expr>,
     pub may_change: Vec<usize>,
+    /// Two arrays that may have bytes in common: in any way (`may overlap`: `true`), or only as one array (`may be the same`).
+    pub shared: Vec<(usize, usize, bool)>,
     pub may_reveal: Option<Vec<Expr>>, // None: everything
     pub stack: Expr,
     pub needs: Vec<String>,
@@ -343,6 +345,7 @@ fn procedure(definitions: &[String], text: &str) -> Res<Procedure> {
         returns: None,
         requires: Vec::new(),
         may_change: Vec::new(),
+        shared: Vec::new(),
         may_reveal: Some(Vec::new()),
         stack: leaf(Num(Int::from(0))),
         needs: Vec::new(),
@@ -361,6 +364,8 @@ fn procedure(definitions: &[String], text: &str) -> Res<Procedure> {
                 let e = words.value(e)?;
                 p.may_reveal.iter_mut().for_each(|all| all.push(e.clone()));
             }
+            [a, ",", b, "may", "be", "the", "same"] => p.shared.push((place(&[a])?, place(&[b])?, false)),
+            [a, ",", b, "may", "overlap"] => p.shared.push((place(&[a])?, place(&[b])?, true)),
             ["leaves", "open", w @ ..] => drop(place(w)?), // (a claim about the contract itself)
             ["where", ..] => {}
             ["may", "use", e @ .., "bytes", "of", "stack"] => p.stack = Expr(Op("+"), vec![p.stack, words.value(e)?]),

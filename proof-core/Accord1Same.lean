@@ -976,19 +976,22 @@ where
     | _ => false
   isResult (x : String) : Bool := ((resultNames c p.returns).lookup x).isSome
 
+/-- The parameters that may be other than they were when it returns: those that it may change, and the arrays that may have bytes in common with another. -/
+def changed (p : Procedure) : List Nat := p.mayChange ++ p.shared.flatMap fun (k, j, _) => [k, j]
+
 /-- What is known when it is called: a parameter and its `old` are one value, and what is required is true. -/
 def atCall (p : Procedure) (names : List (String × Means)) : Known :=
   { takes := p.takes, names := names, here := p.names.map (·.unchanged []), given := (p.requires.map (·.unchanged [])).filter (·.fixed 0) }
 
 /-- What is known when it has returned. What was required is still so, if `where` gives nothing that may have changed. -/
 def atReturn (p : Procedure) (names : List (String × Means)) : Known :=
-  let here := p.names.map (·.unchanged p.mayChange)
+  let here := p.names.map (·.unchanged (changed p))
   let K := atCall p names
   { K with returns := p.returns, here := here, given := if here == K.here then K.given else [] }
 
 /-- Does the restated contract promise this, which the contract of Accord 1 promises? -/
 def promises (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) (names : List (String × Means)) (e : Expr) : Bool :=
-  follows p defs olds 64 c 8 (atReturn p names) (e.unchanged p.mayChange)
+  follows p defs olds 64 c 8 (atReturn p names) (e.unchanged (changed p))
 
 /-- **Does what the restated contract promises make true what the contract of Accord 1 promises, and does it ask for no more?** -/
 def restates (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) : Bool :=
@@ -997,7 +1000,7 @@ def restates (p : Procedure) (defs : List Definition) (olds : List Def) (c : Con
   | none => false
   | some names =>
     let K := atCall p names
-    let changes (x : String) : Option Bool := match names.lookup x with | some (.array (.old k) _) => some (p.mayChange.contains k) | _ => none
+    let array (x : String) : Option Nat := match names.lookup x with | some (.array (.old k) _) => some k | _ => none
     -- Every argument has a register and a name of its own, and no name of the result hides one.
     p.takes.all Kind.passed && (places p.takes (argRegs c.arm64)).isSome && decide (c.args.map (·.1)).Nodup
     && !(c.args.any fun (x, _) => x == "result" || c.result == some x) && c.places.isEmpty
@@ -1007,7 +1010,13 @@ def restates (p : Procedure) (defs : List Definition) (olds : List Def) (c : Con
     -- It asks for nothing of the caller but what C and Accord ask for, and the contract requires.
     && c.asks.all (asked defs olds fuel K c)
     && c.aligns.all (fun (x, a) => match names.lookup x with | some (.array _ w) => a == w | _ => false)
-    && c.disjoint.all (fun (x, y, g) => g == 1 && x != y && match changes x, changes y with | some a, some b => a || b | _, _ => false)
+    && c.disjoint.all (fun (x, y, g) => g == 1 && x != y && match array x, array y with
+      | some a, some b => (p.mayChange.contains a || p.mayChange.contains b) && !(p.shared.any fun (k, j, _) => k == a && j == b || k == b && j == a)
+      | _, _ => false)
+    -- It lets two arrays have bytes in common where the contract does: one that may change, and one that is only read.
+    && p.shared.all (fun (k, j, any) => c.shared.any fun (x, y, any') => any == any' && match array x, array y with
+      | some a, some b => p.mayChange.contains a && !p.mayChange.contains b && (k == a && j == b || k == b && j == a)
+      | _, _ => false)
     && p.mayReveal.all (reveals defs olds fuel K c)
     && resultThere p c
     && p.ensures.all (promises p defs olds c names)

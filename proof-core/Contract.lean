@@ -320,6 +320,8 @@ structure Contract where
                                       -- the table, so this says nothing here; it is carried for the caller to see.
   aligns : List (String × Nat) := []      -- (a parameter, A): the caller sees to it that its value is a multiple of A (A > 0)
   disjoint : List (String × String × Nat) := []  -- (argA, argB, G): granule-disjoint at granule size G (G > 0; 1 = byte, 64/128 = cache line, 4096/16384 = VM page)
+  shared : List (String × String × Bool) := []   -- (an array that it may write, one that it is given to read): these two may have bytes in common, in any
+                                          -- way (`true`), or only as one array (`false`)
   hidden : List String := []              -- the runs given to read whose bytes may be marked, and the
                                           -- numbers given that may be: what can be observed of a run of the
                                           -- function must not depend on them
@@ -451,6 +453,10 @@ def Contract.regions (c : Contract) : List (Nat × RegionLen) := regionsOf c.run
 /-- Those that it may write: (the argument's name, the register with the address, how many bytes). Those that it may also read (`inout`) are among them. -/
 def Contract.outs (c : Contract) : List (String × Nat × RegionLen) := outsOf c.runs
 
+/-- May the array `x`, which it may write, have bytes in common with the one that it is given to read whose address is in the register `r`? (`any`: in any way; else as
+one array.) -/
+def Contract.mayShare (c : Contract) (x : String) (r : Nat) (any : Bool) : Bool := c.shared.any fun (w, y, a) => w == x && a == any && c.regOf y == some r
+
 /-- Those that it may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × RegionLen) := inoutsOf c.runs
 
@@ -526,6 +532,7 @@ def Apart (a n b m : Nat) : Prop := n = 0 ∨ m = 0 ∨ a + n ≤ b ∨ b + m �
 x86-64, none on AArch64) are in memory; each run given to read
 lies in memory, apart from that frame and from the address to return to; each run given to
 write lies in memory, apart from that frame, from the address to return to, from every run given to read
+(but for two that may overlap, and two that may be one array: then they begin at one address and have as many bytes)
 and from every other run given to write; on AArch64 the stack pointer is a multiple of 16; and what the
 contract asks (`asks`, `aligns`, `disjoint`) holds. -/
 def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
@@ -535,7 +542,8 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
     s.reg r + l.val s ≤ M64 ∧ Apart (s.reg r) (l.val s) (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot)) ∧
   (∀ x r n, (x, r, n) ∈ c.outs →
     s.reg r + n.val s ≤ M64 ∧ Apart (s.reg r) (n.val s) (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot) ∧
-    ∀ r' l, (r', l) ∈ c.regions → Apart (s.reg r) (n.val s) (s.reg r') (l.val s)) ∧
+    ∀ r' l, (r', l) ∈ c.regions →
+      Apart (s.reg r) (n.val s) (s.reg r') (l.val s) ∨ c.mayShare x r' true = true ∨ c.mayShare x r' false = true ∧ s.reg r = s.reg r' ∧ n.val s = l.val s) ∧
   (c.outs.Pairwise fun (_, r, n) (_, r', n') => Apart (s.reg r) (n.val s) (s.reg r') (n'.val s)) ∧
   (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧

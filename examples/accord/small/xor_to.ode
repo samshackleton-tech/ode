@@ -1,0 +1,9 @@
+extern "C" fn xor_to(dst, src, key) = "nl7avd33j77tycf6xnq7nuyy2s576xz55q3tkfoezacy6zwkt7ha" {
+    let k = key & 255
+    for i in 0..dst.len
+        invariant every j in 0..<i has dst[j] = old src[j] xor key
+        invariant every j in i..<len(dst) has dst[j] = old dst[j]
+    {
+        dst[i] := src[i] ^ k
+    }
+}

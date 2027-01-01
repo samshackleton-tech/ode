@@ -144,6 +144,8 @@ theorem symLoad_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} {v : EV
     | region r o =>
       dsimp only at h
       vsplit at h
+      · exact (refuse_ok h).elim
+      vsplit at h
       · obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
         have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
         exact readArray_shape (opener_shape DEEP) e1
@@ -700,6 +702,10 @@ theorem symLoad_sound {p : Program} (E : Setting ctx p s0) : LoadOk E := by
       have hmem := List.mem_of_getElem? hreg
       have hbl := regions_lt hmem
       split at h
+      next => exact (refuse_ok h).elim
+      next hst =>
+      replace hst : still ctx s.facts s.mem r o (Lin.add o (Lin.const (size : Int))) = true := by simpa using hst
+      split at h
       next hsz =>
         obtain ⟨⟨v0, s1⟩, r1, e1, h⟩ := V.bind_ok h
         have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
@@ -723,9 +729,9 @@ theorem symLoad_sound {p : Program} (E : Setting ctx p s0) : LoadOk E := by
         have hadr : a = s0.reg base + (ev ρ' o).toNat := by omega
         have hmem_eq : load st.mem a size = load s0.mem a size :=
           load_congr _ _ _ _ fun x hx1 hx2 => by
-            apply c1.holds.mem
-            · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-            · exact E.region_notOut hmem (by omega) (by omega)
+            have eo' := ev_agree hbo c1.agree
+            have := (E.still H.facts H.entry H.mem H.pieces hreg hst (k := x - s0.reg base) (by omega) (by omega) (by rw [ev_add, ev_const]; omega)).1
+            rwa [show s0.reg base + (x - s0.reg base) = x by omega] at this
         refine ⟨ρ', c1, allowed_of _ _ _ (fun x x1 x2 => ?_), ?_, ?_, bv⟩
         · simp only [Contract.perm, Bool.or_eq_true]
           left; right

@@ -94,6 +94,7 @@ def linesOf (c : Contract) : List String :=
   c.asks.map (fun e => line ["ask", shown e]) ++
   c.decreases.toList.map (fun x => line ["fndecreases", x]) ++
   c.aligns.map (fun (x, k) => line ["align", x, n k]) ++ c.disjoint.map (fun (x, y, k) => line ["disjoint", x, y, n k]) ++
+  c.shared.map (fun (x, y, any) => line [if any then "may_overlap" else "same_or_disjoint", x, y]) ++
   c.hidden.map (fun x => line ["hidden", x]) ++ c.traceExprs.map (fun e => line ["traceexpr", shown e]) ++
   c.resultHidden.toList.map (fun xs => line ("resultdep" :: xs)) ++ c.result.toList.map (fun x => line ["result", x]) ++
   c.returns.toList.map (fun e => line ["returns", shown e]) ++

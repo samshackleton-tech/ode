@@ -1,0 +1,17 @@
+extern "C" fn memmove(dst, src) = "cxdaimts3w7urdub74zanlkgr2lmkbwdtgnl7vpuwfcyb6h65k5a" {
+    if dst.start <= src.start {
+        for i in 0..dst.len
+            invariant every j in 0..<i has dst[j] = old src[j]
+            invariant every j in i..<len(dst) has dst[j] = old dst[j]
+        {
+            dst[i] := src[i]
+        }
+    } else {
+        for i in 0..dst.len
+            invariant every j in 0..<len(dst) - i has dst[j] = old dst[j]
+            invariant every j in len(dst) - i..<len(dst) has dst[j] = old src[j]
+        {
+            dst[dst.len - 1 - i] := src[dst.len - 1 - i]
+        }
+    }
+}

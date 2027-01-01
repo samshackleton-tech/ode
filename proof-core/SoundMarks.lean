@@ -182,10 +182,10 @@ private theorem anyMarked_of_none {m : Nat → Bool} : ∀ (n a : Nat), (∀ k, 
 
 /-- A load the verifier takes as one of memory given to read only: its span is within the run and not marked. -/
 theorem hasSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int}
-    {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (C : Carried ctx s0 ρ s ρ1 s1 st1)
+    {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (C : Carried ctx s0 ρ s ρ1 s1 st1)
     {r base : Nat} {len : RegionLen} (hreg : ctx.contract.regions[r]? = some (base, len))
     (hnh : ctx.contract.hiddenAt base = false) {n : Nat} {o : Row}
-    (h : hasSpan ctx r o n s1 = true) (hpos : 0 < n) :
+    (h : hasSpan ctx r o n s1 = true) (hst : still ctx s1.facts s.mem r o (Lin.add o (Lin.const (n : Int))) true = true) (hpos : 0 < n) :
     0 ≤ ev ρ1 o ∧ ev ρ1 o < len.val s0 ∧
     anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat) n = false := by
   have within : 0 ≤ ev ρ1 o ∧ ev ρ1 o + n ≤ len.val s0 := by
@@ -209,8 +209,8 @@ theorem hasSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   obtain ⟨r1, r2⟩ := E.regionAt hmem
   refine ⟨g1, by omega, anyMarked_of_none n _ fun k hk => ?_⟩
   rw [show s0.reg base + (ev ρ1 o).toNat + k = s0.reg base + ((ev ρ1 o).toNat + k) by omega]
-  rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
-  exact E.quiet.2.2.1 base len hmem hnh _ (by omega)
+  exact (E.still C.holds.facts C.holds.entry H.mem (H.agree wf C.agree).pieces hreg hst (k := (ev ρ1 o).toNat + k) (by omega) (by omega) (by rw [ev_add, ev_const]; omega)).2
+    _ M.stable (Mm.agree (fun p hp => ⟨(wf.pieces p hp).lo, (wf.pieces p hp).len⟩) C.agree) rfl hnh
 
 /-- At entry the arrays given to read and to write are not marked, where the contract does not say that they are hidden. -/
 theorem MemMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} (entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) : MemMarksOk ctx s0 ρ (entrySym ctx).mem s0.marks.mem := fun a x q hq hc => by
@@ -258,9 +258,9 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       · next r o hl =>
           obtain ⟨base, len, hreg, ho⟩ := locate_region hl
           simp only [hreg, validWidth, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
-          obtain ⟨⟨hsize, hhas⟩, hnh⟩ := h
+          obtain ⟨⟨⟨hsize, hhas⟩, hst⟩, hnh⟩ := h
           have hpos : 0 < size := by rcases hsize with ((rfl | rfl) | rfl) | rfl <;> decide
-          obtain ⟨g1, g2, hmk⟩ := hasSpan_sound E M C hreg hnh hhas hpos
+          obtain ⟨g1, g2, hmk⟩ := hasSpan_sound E M Mm H wf C hreg hnh hhas hst hpos
           have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
           have hbase := (regions_lt hmem).1
           have eo : ev ρ1 o = ev ρ (Lin.add (signed x) (signed y)) - s0.reg base := by
@@ -1039,32 +1039,31 @@ theorem runClean_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   have len := RegionLen.ev_rowIn H hl
   have hx := H.reg r hr
   -- in a run of bytes given to this function, that is not hidden
-  have given : ∀ {b0 : Nat} {l0 : RegionLen}, (b0, l0) ∈ ctx.contract.regions → ctx.contract.hiddenAt b0 = false → s0.reg b0 ≤ st.reg r → st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 →
-      ∀ k, k < l.val st → st.marks.mem (st.reg r + k) = false := fun {b0 l0} hm hnh h1 h2 k hk => by
-    obtain ⟨_, r2⟩ := E.regionAt hm
+  have given : ∀ {j b0 : Nat} {l0 : RegionLen} {lo hi : Row}, ctx.contract.regions[j]? = some (b0, l0) → ctx.contract.hiddenAt b0 = false → s0.reg b0 ≤ st.reg r → st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 →
+      still ctx s.facts s.mem j lo hi true = true → ev ρ lo = (st.reg r : Int) - s0.reg b0 → ev ρ hi = ev ρ lo + l.val st →
+      ∀ k, k < l.val st → st.marks.mem (st.reg r + k) = false := fun {j b0 l0 lo hi} hj hnh h1 h2 hst e1 e2 k hk => by
     have ha : st.reg r + k = s0.reg b0 + (st.reg r - s0.reg b0 + k) := by omega
-    rw [ha, M.stable _ (notFrame (by omega)) (E.region_notOut hm (by omega) (by omega))]
-    exact E.quiet.2.2.1 b0 l0 hm hnh _ (by omega)
+    rw [ha]
+    exact (E.still H.facts H.entry H.mem H.pieces hj hst (k := st.reg r - s0.reg b0 + k) (by omega) (by omega) (by omega)).2 _ M.stable Mm rfl hnh
   split at h
   · next j hf =>
-    obtain ⟨b0, l0, _, hget, er, el⟩ := findRun_spec hf
-    rw [Nat.sub_zero] at hget
+    obtain ⟨b0, l0, hget, er, el, hst⟩ := findRun_spec hf
     simp only [hget, Bool.not_eq_true'] at h
     have hm := List.mem_of_getElem? hget
     obtain ⟨hb0, hl0⟩ := regions_lt hm
     rw [er, ev_var, H.entry b0 hb0] at hx
     rw [el, RegionLen.ev_row H.entry l0 hl0] at len
-    exact given hm h (by omega) (by omega)
+    exact given hget h (by omega) (by omega) hst (by rw [ev_const]; omega) (by rw [el, RegionLen.ev_row H.entry l0 hl0, ev_const]; omega)
   · split at h
     · next j off slen hfs =>
-      obtain ⟨b0, l0, hget, hoff, _, hp1, _, hp3⟩ := findRunSlice_spec hfs
+      obtain ⟨b0, l0, hget, hoff, _, hp1, _, hp3, hst⟩ := findRunSlice_spec hfs
       simp only [hget, Bool.not_eq_true'] at h
       have hm := List.mem_of_getElem? hget
       obtain ⟨hb0, hl0⟩ := regions_lt hm
       have p1 := plain_sound hp1 _ H.facts
       have p3 := plain_sound hp3 _ H.facts
       simp only [Row.holds, hoff, ev_sub, ev_add, ev_var, H.entry b0 hb0, RegionLen.ev_row H.entry l0 hl0, ← len] at p1 p3
-      exact given hm h (by omega) (by omega)
+      exact given hget h (by omega) (by omega) hst (by rw [hoff, ev_sub, ev_var, H.entry b0 hb0]; omega) (by rw [ev_add]; omega)
     · split at h
       · exact arrayQuiet_marks E Mm H wf hr h
       · cases h
@@ -1089,12 +1088,12 @@ theorem callQuiet_arrays {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
 theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
     {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) {c : Contract} {i : Instr}
     (hl : callLink i = c.link) (h8 : c.slot ≤ st.reg RSP)
-    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true)
+    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true) (none_ : ctx.contract.shared = [])
     {b0 : Nat} {l0 : RegionLen} {k : Nat} (hm : (b0, l0) ∈ ctx.contract.regions) (hk : k < l0.val s0) :
     (afterCall p q i st).mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k) := by
   obtain ⟨_, r2⟩ := E.regionAt hm
   have hnf : ctx.contract.inFrame s0 (s0.reg b0 + k) = false := notFrame (by omega)
-  have hno : ctx.contract.inOut s0 (s0.reg b0 + k) = false := E.region_notOut hm (by omega) (by omega)
+  have hno : ctx.contract.inOut s0 (s0.reg b0 + k) = false := E.region_notOut none_ hm (by omega) (by omega)
   have hnot : s0.reg b0 + k < st.reg RSP - c.slot ∨ st.reg RSP ≤ s0.reg b0 + k := by
     by_cases h1 : s0.reg b0 + k < st.reg RSP - c.slot
     · exact Or.inl h1
@@ -1107,13 +1106,13 @@ theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : S
 
 /-- `e` is the state in which the function called under `c` starts, and `st` that of its caller just before: the
 arguments are in their registers, what had no mark has none, the address to come back to has none, and the runs that the
-caller was given to read are as they were at its own start. -/
+caller was given to read are as they were at its own start, where none of them may be one that it writes. -/
 structure Begins (ctx : Ctx) (s0 st : State) (c : Contract) (e : State) : Prop where
   arg : ∀ r ∈ c.argRegs, r < ctx.nreg ∧ e.reg r = st.reg r
   regq : ∀ r, st.marks.reg r = false → e.marks.reg r = false
   memq : ∀ a, st.marks.mem a = false → e.marks.mem a = false
   back : c.backQuiet e
-  run : ∀ r l, (r, l) ∈ ctx.contract.regions → ∀ k, k < l.val s0 → e.mem (s0.reg r + k) = s0.mem (s0.reg r + k)
+  run : ctx.contract.shared = [] → ∀ r l, (r, l) ∈ ctx.contract.regions → ∀ k, k < l.val s0 → e.mem (s0.reg r + k) = s0.mem (s0.reg r + k)
 
 theorem Begins.call {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st)
     {c : Contract} {i : Instr} (F : Fits ctx st i c) (h8 : c.slot ≤ st.reg RSP)
@@ -1137,7 +1136,7 @@ theorem Begins.call {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx
       rw [ite_eq_left ha, afterCall_link (F.link.trans hlink)]
       show (if LINK = LINK then false else st.marks.reg LINK) = false
       rw [ite_eq_left rfl]
-  run _ _ hm _ hk := afterCall_region_byte E H F.link h8 hw hm hk
+  run none_ _ _ hm _ hk := afterCall_region_byte E H F.link h8 hw none_ hm hk
 
 theorem Begins.val {ctx : Ctx} {s0 st e : State} {c : Contract} (B : Begins ctx s0 st c e) {l : RegionLen} (hl : ∀ lr w, l = .reg lr w → lr ∈ c.argRegs) : l.val e = l.val st := by
   cases l with

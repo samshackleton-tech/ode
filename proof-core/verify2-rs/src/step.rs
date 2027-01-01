@@ -12,7 +12,7 @@ use crate::expr::{
     cut_span, entail, is_word32_row, quot_rem, r_row_upper, read_array, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
 };
 use crate::parser::ProofStream;
-use crate::memory::{area_of, load_number, number, quiet_at, readable, Area};
+use crate::memory::{area_of, load_number, number, quiet_at, readable, still, Area, MAY_HAVE_CHANGED};
 use crate::state::{FlagRel, FnCtx, KnownBinOp, Made, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
@@ -185,6 +185,9 @@ pub fn sym_load_words(
                 return Err(format!("{bytes} bytes that are of no run of words given to read"));
             };
             let c = place(&r_sub(addr, &r_var(base)), "a run given to read")?;
+            if !still(ctx, st, base, &r_const(Int::from(c)), &r_const(Int::from(c) + Int::from(bytes)), false) {
+                return Err(MAY_HAVE_CHANGED.to_string());
+            }
             entail(&st.facts, &r_sub(&ctx.buf_len[name], &r_const(Int::from(c) + Int::from(bytes))), stream)?;
             let run = SpecVal::Buf(name.clone());
             Ok((0..width).map(|i| st.entry_word(&run, base, c / 4 + i)).collect())
@@ -1280,8 +1283,12 @@ pub fn eval_table_expr(
                 // a run given to read
                 if let Some((name, base)) = given_to_read(ctx, &addr) {
                     let o = r_sub(&addr, &r_var(base));
+                    let end = r_add(&o, &r_const_u64(msz as u64));
+                    if !still(ctx, st, base, &o, &end, false) {
+                        return Err(MAY_HAVE_CHANGED.to_string());
+                    }
                     let r = read_array(ctx, st, &SpecVal::Buf(name.clone()), &o, msz, stream)?;
-                    return Ok((TableVal::Row(r), !ctx.buf_clean[name]));
+                    return Ok((TableVal::Row(r), !(ctx.buf_clean[name] && still(ctx, st, base, &o, &end, true))));
                 }
                 // the frame, or a run given to write
                 if let Some((area, o)) = area_of(ctx, &addr) {

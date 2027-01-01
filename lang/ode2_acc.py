@@ -9,7 +9,7 @@ import re
 from dataclasses import replace
 
 from ode2_parse import (
-    parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
+    parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, SHARED, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
     ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
     CompExpr, ListExpr, WithExpr, RefExpr, OldExpr, contents_in, names_in, rebuilt,
@@ -556,7 +556,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     args = []
     asks = []
     aligns = []
-    disjoint = []
+    disjoint, shared = [], []
     leaves = []
     post_facts = []
     returns = None
@@ -625,14 +625,6 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     plain = Terms(consts, const_types, fns)                # (where `old(...)` has no place)
     terms = Terms(consts, const_types, fns, old=bool(mut_caps))
 
-    # Automatic disjointness between exclusive `out`/`mut` capabilities and all other ref params
-    for i in range(len(ref_params)):
-        nm_i, m_i = ref_params[i]
-        for j in range(i + 1, len(ref_params)):
-            nm_j, m_j = ref_params[j]
-            if m_i in ("out", "mut") or m_j in ("out", "mut"):
-                disjoint.append(([nm_i, nm_j], 1))
-
     bool_names = {
         p.name for p in cd.params
         if isinstance(p.ty.base, PrimType) and p.ty.base.name == "bool"
@@ -649,6 +641,12 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         if al is None or al < 1 or (al & (al - 1)) != 0:
                             raise AccErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two")
                         aligns.append((e.args[0].name, al))
+                        continue
+                    if e.callee.name in SHARED:
+                        written, read = ([a.name for a in e.args if isinstance(a, IdentExpr) and (a.name, mode) in ref_params] for mode in ("mut", "ref"))
+                        if len(e.args) != 2 or len(written) != 1 or len(read) != 1:
+                            raise AccErr(f"`requires {format_expr(e)}` needs the names of two arrays: one that is `mut`, and one that is only read")
+                        shared.append((e.callee.name, *written, *read))
                         continue
                     if e.callee.name == "disjoint" and len(e.args) >= 3:
                         gran = eval_const_int(e.args[-1], consts)
@@ -703,6 +701,9 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     trace = list(dict.fromkeys(trace))
     # An array of `u32` begins at a multiple of 4, said or not.
     aligns = list(dict.fromkeys(aligns + [(nm, 4) for nm, eb in cap_elem_bytes.items() if eb == 4]))
+    # An array that is written has no byte in common with any other one, if the contract does not say of the two that they may have.
+    apart = [([x, y], 1) for i, (x, m) in enumerate(ref_params) for y, o in ref_params[i + 1:] if {m, o} & {"out", "mut"} and not any({x, y} == {*p[1:]} for p in shared)]
+    disjoint = apart + [d for d in disjoint if d not in apart]
 
     calling = None
     if cd.calling is not None:
@@ -741,7 +742,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
         args=args, ref_modes=dict(ref_params), elem_bytes=cap_elem_bytes, asks=asks, leaves=leaves,
         returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
         places=places, post_facts=post_facts, stack=stack,
-        needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
+        needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint, shared=shared,
         trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
         calling=calling, result_def=result_def,
     )

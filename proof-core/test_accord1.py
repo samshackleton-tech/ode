@@ -91,6 +91,12 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("other numbers", "result +% 32768", "result +% 32767")]),
     ("takes a: []u32 | returns n: u64 | ensures n = len(a)", [
         ("an array with a byte less", "a0.len < 2305843009213693952", "a0.len < 2305843009213693951")]),
+    ("takes r: []u8, a: []u8 | may change r | a, r may overlap | requires len(r) = len(a) | ensures every i in 0..<len(r) has r[i] = old a[i]", [
+        ("that the two are apart", "    requires may_overlap(a0, a1)\n", ""),
+        ("that they are apart or one array", "may_overlap", "same_or_disjoint")]),
+    ("takes r: [4]u32, a: [4]u32, b: [4]u32 | may change r | r, a may be the same | r, b may be the same | ensures r = (list i in 0..<4 of old a[i] xor old b[i])", [
+        ("that `b` is apart from it", "    requires same_or_disjoint(a0, a2)\n", ""),
+        ("that `a` is apart from it", "same_or_disjoint(a0, a1)", "disjoint(a0, a1, 1)")]),
     ("takes x: u8 | returns digit: bool | ensures if digit then 48 <= x <= 57 else x < 48 or x > 57", [
         ("one digit less", "u8(a0) <= 57", "u8(a0) <= 58"),
         ("nothing of what is above", " || 57 < u8(a0)", " || 56 < u8(a0)"),
@@ -301,6 +307,27 @@ class Files(unittest.TestCase):
                 if other != name:
                     with self.subTest(contract=name, says=other):
                         self.says(self.about(name, accord1.behind(self.files[other]).contract.decode()), identity(name), OTHER)
+
+    def test_a_proof_for_arrays_that_are_apart(self):
+        """It says nothing of arrays that have bytes in common. So where the contract lets them, a verifier has to find out whether the code is still right."""
+        spec = "accord 1\n\nprocedure spec\n    takes dst: []u8, src: []u8\n    may change dst\n%s    requires len(dst) = len(src)\n    ensures every i in 0..<len(dst) has dst[i] = old src[i]\n"
+        loop = "    for i in 0..dst.len\n        invariant every j in 0..<i has dst[j] = old src[j]\n        invariant every j in i..<len(dst) has dst[j] = old dst[j]\n    {\n%s        dst[i] := src[i]\n    }\n"
+        plain = accord1.ident(spec % "")
+        for first, right in (("", ["be the same"]), ("        dst[i] := 0\n", [])):
+            for target in ("x86_64", "arm64"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    for name, text in (("c.acc", spec % ""), ("c.ode", 'extern "C" fn copy(dst, src) = "%s" {\n%s}\n' % (plain, loop % first))):
+                        with open(os.path.join(tmp, name), "w", encoding="utf-8") as f: f.write(text)
+                    path = os.path.join(tmp, "c.o"); res = ode_audit.pack_verified(os.path.join(tmp, "c.ode"), path, target=target, stores=[tmp], verifier="both")
+                    self.assertEqual(res["verdict"], "shown", res["errors"])
+                    with open(path, "rb") as f: file = delivered.File.of(f.read())
+                for how, said in (("be the same", "same_or_disjoint"), ("overlap", "may_overlap")):
+                    text = spec % ("    dst, src may %s\n" % how); cid = accord1.ident(text); head, rest = file.proof.decode().replace(plain, cid).split("\n", 1)
+                    with self.subTest(first=first, may=how, target=target):
+                        there = replace(file, contract=accord1.bundle(text).encode(), functions=tuple(replace(f, name=f.name.replace(plain, cid)) for f in file.functions))
+                        self.says(there, cid, OTHER)
+                        proof = "restated %d\n%s" % (int(head.split()[1]) + 1, rest.replace("    ensures", "    requires %s(a0, a1)\n    ensures" % said, 1))
+                        self.says(replace(there, proof=proof.encode()), cid, *["shown"] if how in right else ["refused", "a read of an array that may have bytes in common with one that was changed there"])
 
     def test_what_asks_less_of_the_caller_is_right(self):
         # (The proof does not hold then: it uses what was asked. But it is about a contract that says all that the chosen one says.)

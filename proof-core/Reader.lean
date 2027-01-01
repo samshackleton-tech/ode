@@ -210,7 +210,7 @@ where items : SExpr → String
   | .cons a rest => " " ++ shown a ++ items rest
   | _ => ""
 
-def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "left", "ask", "postfact", "result", "ensures", "needs", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "def"]
+def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "left", "ask", "postfact", "result", "ensures", "needs", "align", "disjoint", "same_or_disjoint", "may_overlap", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "def"]
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   if line.any invalidRecordChar then
@@ -331,6 +331,8 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with disjoint := g.contract.disjoint ++ [(a, b, n)] } }
                 else throw s!"cannot read {line}"
     | none => throw s!"cannot read {line}"
+  | ["same_or_disjoint", a, b] => onLast fun g => { g with contract := { g.contract with shared := g.contract.shared ++ [(a, b, false)] } }
+  | ["may_overlap", a, b] => onLast fun g => { g with contract := { g.contract with shared := g.contract.shared ++ [(a, b, true)] } }
   | ["hidden", name] => onLast fun g => { g with contract := { g.contract with hidden := g.contract.hidden ++ [name] } }
   | "traceexpr" :: _ => do
     let e ← readSExpr (rest line 1)

@@ -590,7 +590,8 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 # What the language itself gives a meaning. No definition has such a name, so that a name in a contract has one meaning.
-OWN_NAMES = frozenset({"result", "len", "words", "bytes_of", "le_bytes", "bits", "aligned", "disjoint"})
+SHARED = frozenset({"same_or_disjoint", "may_overlap"})         # (how two arrays may lie that may have bytes in common)
+OWN_NAMES = frozenset({"result", "len", "words", "bytes_of", "le_bytes", "bits", "aligned", "disjoint"}) | SHARED
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 _HARD_RESERVED = frozenset({"out", "mut", "in"})
 

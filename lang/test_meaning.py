@@ -251,7 +251,7 @@ class Function:
         for clause in self.d.contracts:
             for e in ode2_type.split_conj_clauses(clause.items) if clause.kind in ("requires", "ensures") else ():
                 if clause.kind == "requires":
-                    if isinstance(e, P.CallExpr) and e.callee.name in ("disjoint", "aligned"): continue
+                    if isinstance(e, P.CallExpr) and e.callee.name in P.SHARED | {"disjoint", "aligned"}: continue
                     if not self.m.value(e, env)[1]: raise NoValue("not to be called with these")
                 elif isinstance(e, P.BinExpr) and e.op == "==":
                     left, part = e.lhs, None

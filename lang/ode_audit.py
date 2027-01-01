@@ -185,6 +185,8 @@ def _memory_promises(obs, text, arm):
             alignments[rest[0]] = max(int(rest[1]), alignments.get(rest[0], 1))
         elif kind == "disjoint":
             obs["requires"].append(f"disjoint({rest[0]}, {rest[1]}, {rest[2]})")
+        elif kind in ode2_parse.SHARED:
+            obs["requires"].append(f"{kind}({rest[0]}, {rest[1]})")
     reqs = list(dict.fromkeys([*obs["requires"], *(f"aligned({a}, {n})" for a, n in alignments.items())]))
     obs.update(requires=reqs, requires_count=len(reqs), alignments=alignments)
 

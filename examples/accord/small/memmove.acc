@@ -1,0 +1,9 @@
+accord 1
+
+// Copies src to dst. The two may overlap in any way, as for the function of this name in C.
+procedure spec
+    takes dst: []u8, src: []u8
+    may change dst
+    dst, src may overlap
+    requires len(dst) = len(src)
+    ensures every i in 0..<len(src) has dst[i] = old src[i]

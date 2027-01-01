@@ -1778,14 +1778,6 @@ theorem run_words (mem : Nat → Byte) : ∀ (c a : Nat),
     simp only [load, Nat.mul_zero, Nat.add_zero, List.cons.injEq, Val.int.injEq, and_true, show a + 2 = a + 1 + 1 from rfl, show a + 3 = a + 1 + 1 + 1 from rfl]
     omega
 
-/-- The number that `w` bytes of a run make is what is read there. -/
-theorem digits_run (mem : Nat → Byte) (a n : Nat) : ∀ (w o : Nat), o + w ≤ n →
-    digits ((List.range n).map fun k => Val.int (mem (a + k))) w o = some ((load mem (a + o) w : Nat) : Int)
-  | 0, _, _ => rfl
-  | w + 1, o, h => by
-    rw [digits, List.getElem?_map, List.getElem?_range (by omega), Option.map_some, digits_run mem a n w (o + 1) (by omega)]
-    simp only [load, Nat.add_assoc, Int.natCast_add, Int.natCast_mul]; rfl
-
 theorem digits_cons (x : Val) (l : List Val) : ∀ w o, digits (x :: l) w (o + 1) = digits l w o
   | 0, _ => rfl
   | w + 1, o => by rw [digits, digits, digits_cons x l w (o + 1), List.getElem?_cons_succ]

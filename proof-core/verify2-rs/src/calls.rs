@@ -15,7 +15,7 @@ use crate::expr::{
     weval,
 };
 use crate::lists::{indexed, lists_by, promised, Each};
-use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, Area, Piece, Says};
+use crate::memory::{number, quiet_at, readable, still, stretches, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::at_places;
 use crate::parser::{ArgKind, Extent, FnArg, FnDecl, Mode, ProofStream, ResultRange, SExpr};
 use crate::state::{
@@ -246,7 +246,16 @@ fn check_call_aligns(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &Sy
     Ok(())
 }
 
-/// Lean's `callDisjointOk`: the arguments that the called function's contract asks to be apart are.
+/// The contract says of each array that the function may write and each that it is given to read that they have no byte in common. (`Contract.exclusive`)
+fn exclusive(c: &FnDecl) -> bool {
+    let said = |x: &String, y: &String| c.disjoint.iter().any(|(a, b, n)| a == x && b == y && n.is_one());
+    let arrays = |read: bool| c.args.iter().filter(move |a| matches!(&a.kind, ArgKind::Array(m, _) if (*m == Mode::Read) == read)).map(|a| &a.name);
+    let once = c.args.iter().map(|a| &a.name).collect::<HashSet<_>>().len() == c.args.len();
+    once && arrays(false).all(|x| arrays(true).all(|y| said(x, y) || said(y, x)))
+}
+
+/// Lean's `callDisjointOk`: the arguments that the called function's contract asks to be apart are. Where two arrays that this function is given may have bytes in common, that is
+/// how it is known that the called one is given none twice.
 fn check_call_disjoint(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &SymState) -> Result<(), String> {
     let c_reg_by_name = arg_reg_map(c, c_arg_regs);
     let reg_of = |x: &str| c_reg_by_name.get(x).map(|&r| &st.regs[r]);
@@ -256,6 +265,9 @@ fn check_call_disjoint(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &
     };
     if let Some((x, y, block)) = c.disjoint.iter().find(|(x, y, block)| block.is_positive() && !apart(x, y, block)) {
         return Err(format!("arguments `{x}` and `{y}` are not shown to be {block}-byte disjoint"));
+    }
+    if !ctx.fn_decl.shared.is_empty() && !exclusive(c) {
+        return Err("a called function that lets two arrays have bytes in common: not here yet".to_string());
     }
     Ok(())
 }
@@ -417,24 +429,27 @@ fn name_of_region(ctx: &FnCtx<'_>, base: usize) -> Option<String> {
     ctx.buf_base.iter().find(|(_, b)| **b == r_var(base)).map(|(name, _)| name.clone())
 }
 
-/// `len` bytes where the register points, as a run that this function was given or a part of one.
-pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) -> Option<SpecVal> {
+/// `len` bytes where the register points, as a run that this function was given or a part of one, where they are as they were at entry.
+pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row, quiet: bool) -> Option<SpecVal> {
     let addr = &st.regs[rname];
-    if let Some((base, _)) = ctx.regions_list.iter().find(|(base, n)| *addr == r_var(*base) && *len == n.row()) {
+    let whole = ctx.regions_list.iter().find(|(base, n)| *addr == r_var(*base) && *len == n.row());
+    if let Some((base, _)) = whole.filter(|(base, _)| still(ctx, st, *base, &r_const_i64(0), len, quiet)) {
         return Some(SpecVal::Buf(name_of_region(ctx, *base)?));
     }
     let (_, base, size, off) = region_of(ctx, addr)?;
-    let within = st.facts.plain(&off) && st.facts.plain(len) && st.facts.plain(&r_sub(&size.row(), &r_add(&off, len)));
+    let end = r_add(&off, len);
+    let within = st.facts.plain(&off) && st.facts.plain(len) && st.facts.plain(&r_sub(&size.row(), &end)) && still(ctx, st, base, &off, &end, quiet);
     if !within {
         return None;
     }
     Some(SpecVal::Slice(name_of_region(ctx, base)?, off, len.clone()))
 }
 
-/// Such a part of a run of bytes given to read: the register its address was in at entry, the place, and the length. (`Core.regionPart`)
+/// Such a part of a run of bytes given to read, as it was at entry: the register its address was in then, the place, and the length. (`Core.regionPart`)
 fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) -> Option<(usize, Row, Row)> {
     let (_, base, size, off) = region_of(ctx, &st.regs[rname])?;
-    let within = st.facts.plain(&off) && st.facts.plain(&r_sub(&size.row(), &r_add(&off, len)));
+    let end = r_add(&off, len);
+    let within = st.facts.plain(&off) && st.facts.plain(&r_sub(&size.row(), &end)) && still(ctx, st, base, &off, &end, false);
     within.then(|| (base, off, len.clone()))
 }
 
@@ -778,7 +793,7 @@ fn run_clean_bytes(ctx: &FnCtx<'_>, st: &SymState, rn: &str, bytes: &Extent, rma
     if st.marks[rn] || said_by.is_some_and(|r| st.marks[r]) {
         return false;
     }
-    match find_run_slice(ctx, st, rn, &len) {
+    match find_run_slice(ctx, st, rn, &len, true) {
         Some(SpecVal::Buf(b) | SpecVal::Slice(b, _, _)) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
         Some(_) => false,
         None => bytes.fixed().is_some_and(|n| array_quiet(ctx, st, rn, n)),
@@ -942,9 +957,9 @@ fn call_arg_expr(
                 }
                 None
             }
-            ArgKind::Array(Mode::Read, bytes) => {
+            ArgKind::Array(Mode::Read, bytes) if ctx.fn_decl.shared.is_empty() => {
                 let (lrow, _) = bytes_len_row(bytes, rmap, &st.regs)?;
-                match find_run_slice(ctx, st, rn, &lrow)? {
+                match find_run_slice(ctx, st, rn, &lrow, false)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
                         SExpr::Atom("name".to_string()),
                         SExpr::Atom(b),
@@ -1231,7 +1246,7 @@ fn frame_arg(st: &mut SymState, cw: i64, n: usize, alloc: bool) -> Option<SpecVa
 /// that this function may change and the called one does not.
 fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &Extent, rn: &str, runs: &CalleeRuns, alloc: bool) -> Option<SpecVal> {
     let (len, _) = bytes_len_row(bytes, &runs.rmap, &st.regs)?;
-    if let Some(v) = find_run_slice(ctx, st, rn, &len) {
+    if let Some(v) = find_run_slice(ctx, st, rn, &len, false) {
         return Some(v);
     }
     let n = number(&len)?.to_usize()?;

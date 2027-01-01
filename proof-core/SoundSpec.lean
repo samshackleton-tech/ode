@@ -152,16 +152,6 @@ end
 
 /-! ## The specification on symbols -/
 
-theorem lookup_semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (x : String) : ∀ (env : List (String × SVal)),
-    (semEnv ctx s0 ρ env).lookup x = (env.lookup x).map (semv ctx s0 ρ)
-  | [] => rfl
-  | (n, v) :: rest => by
-    have ih := lookup_semEnv ctx s0 ρ x rest
-    simp only [semEnv, List.map, List.lookup] at ih ⊢
-    cases h : x == n with
-    | true => rfl
-    | false => exact ih
-
 /-- What a result on symbols says of the expression it is the result of. -/
 def SRes.sem (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × Val)) (e : SExpr) : SRes → Prop
   | .val v => Value ctx.defs env e (semv ctx s0 ρ v)

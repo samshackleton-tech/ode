@@ -163,8 +163,8 @@ theorem Begins.tail {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int}
         have := (E.outAt hm).2
         simp only [Bool.and_eq_true, decide_eq_true_eq]
         omega
-  run r l hm k hk := by
+  run none_ r l hm k hk := by
     obtain ⟨_, apart⟩ := E.regionAt hm
-    exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (E.region_notOut hm (by omega) (by omega))
+    exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (E.region_notOut none_ hm (by omega) (by omega))
 
 end Ode

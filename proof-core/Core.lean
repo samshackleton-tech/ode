@@ -892,6 +892,42 @@ def wholeAt (facts : Facts) (a : Area) (lo hi : Row) (mem : List Piece) : Option
 def quietAt (facts : Facts) (a : Area) (lo hi : Row) (mem : List Piece) : Bool :=
   (stretches facts a mem lo hi).all fun t => t.piece.any (·.quiet)
 
+/-- Number `x` of the list is what the array `v` has as its element `x`, of as many bytes as each in the list has. -/
+def Each.isOf (l : Each) (v : SVal) : Bool :=
+  let it (a : String) := a != l.x && l.env.lookup a == some v
+  match l.b with
+  | .index (.name a) (.name x) => l.eb == 1 && x == l.x && it a
+  | .call f (.cons (.name a) (.cons (.bin o (.num k) (.name x)) .nil)) => viewWidth f == l.eb && decide (0 < l.eb) && o == "*" && k == l.eb && x == l.x && it a
+  | _ => false
+
+/-- It says that the run to write number `w`, which has `len`, holds what it held at entry. -/
+def Says.entry (w : Nat) (len : RegionLen) : Says → Bool
+  | .value v st => v == .inRun w && st == Lin.const 0
+  | .made l _ st => l.isOf (.inRun w) && st == Lin.const 0 && match len with
+    | .reg _ each => each % l.eb == 0 && decide (M64 ≤ l.n * l.eb)
+    | .const n => n % l.eb == 0 && decide (n ≤ l.n * l.eb)
+  | _ => false
+
+/-- The bytes from `lo` to before `hi` of the run to write number `w` are as they were at entry, as many of them as it has (nobody changes one that lies before or after
+it): the newest piece that may have some of them has them all, and says so. `quiet`: they are also known not to depend on values kept out of the trace. -/
+def asAtEntry (facts : Facts) (w : Nat) (len : RegionLen) (lo hi : Row) (quiet : Bool) : List Piece → Bool
+  | [] => false
+  | p :: older =>
+    if p.area != .out w || p.apart facts lo hi then asAtEntry facts w len lo hi quiet older
+    else p.says.any (·.entry w len) && (p.quiet || !quiet) && (p.lo == Lin.const 0 || atOnce facts (Lin.sub lo p.lo)) && (p.hi == len.row || atOnce facts (Lin.sub p.hi hi))
+
+/-- The bytes from `lo` to before `hi` of the run number `r` of those to read are as they were at entry. They are, but where a run to write may have some of them: then
+it is asked of that run, of its bytes at the same addresses. (Of one that is the same array these have the same numbers; of one that overlaps in any way, numbers by how far
+the one begins from the other.) -/
+def still (ctx : Ctx) (facts : Facts) (mem : List Piece) (r : Nat) (lo hi : Row) (quiet : Bool := false) : Bool :=
+  ctx.contract.shared.isEmpty || (ctx.contract.regions[r]?).any fun (b, _) =>
+    ctx.contract.outs.zipIdx.all fun ((x, bw, len), w) =>
+      let there (o : Row) := Lin.add o (Lin.sub (Lin.var b) (Lin.var bw))
+      (!ctx.contract.mayShare x b false || asAtEntry facts w len lo hi quiet mem) && (!ctx.contract.mayShare x b true || asAtEntry facts w len (there lo) (there hi) quiet mem)
+
+/-- Why an array is not read where it may have been written. -/
+def mayHaveChanged : String := "a read of an array that may have bytes in common with one that was changed there"
+
 /-- Whether the places are numbers and `q` lies wholly under `p`: then nobody comes to `q` any more. -/
 def Piece.under (p q : Piece) : Bool :=
   p.area == q.area && match Lin.isConst p.lo, Lin.isConst p.len, Lin.isConst q.lo, Lin.isConst q.len with
@@ -1680,7 +1716,8 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
       | some (.region k off) =>
         match Lin.isConst off, ctx.contract.regions[k]? with
         | some c, some (b, l) =>
-          if 0 ≤ c ∧ c % 4 = 0 then do
+          if !still ctx s.facts s.mem k off (Lin.add off (Lin.const (4 * (width : Int)))) then refuse mayHaveChanged
+          else if 0 ≤ c ∧ c % 4 = 0 then do
             entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
             withTab s (termsOf (s.entryWord (.region k) b) ((List.range width).map (c.toNat / 4 + ·)))
           else refuse badSize
@@ -3654,7 +3691,8 @@ def inArea (ctx : Ctx) (s : Sym) (a : Area) (o : Row) (size : Nat) : V Sym :=
 def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match locate ctx addr with
   | some (.region r o) =>
-    if size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8 then do
+    if !still ctx s.facts s.mem r o (Lin.add o (Lin.const (size : Int))) then refuse mayHaveChanged
+    else if size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8 then do
       let (v, s) ← readArray ctx (opener ctx DEEP) s (.region r) o size
       pure (.lin v, s)
     else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
@@ -6162,7 +6200,7 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
     let addr := Lin.add (signed x) (signed y)
     match locate ctx addr with
     | some (.region r o) =>
-      validWidth size && hasSpan ctx r o size s1 &&
+      validWidth size && hasSpan ctx r o size s1 && still ctx s1.facts s.mem r o (Lin.add o (Lin.const (size : Int))) true &&
         match ctx.contract.regions[r]? with
         | some (base, _) => !ctx.contract.hiddenAt base
         | none => false
@@ -6435,19 +6473,23 @@ def Contract.scratch (c : Contract) : List Nat :=
 
 /-- Among the runs of bytes this function was given: the one whose address register `b` holds and whose
 length `lenRow` holds, both as they were at entry. -/
-def findRun (s : Sym) (b : Nat) (lenRow : Row) : List (Nat × RegionLen) → Nat → Option Nat
+def findRunIn (s : Sym) (b : Nat) (lenRow : Row) : List (Nat × RegionLen) → Nat → Option Nat
   | [], _ => none
-  | (b0, l0) :: more, k => if s.reg b == Lin.var b0 && lenRow == l0.row then some k else findRun s b lenRow more (k + 1)
+  | (b0, l0) :: more, k => if s.reg b == Lin.var b0 && lenRow == l0.row then some k else findRunIn s b lenRow more (k + 1)
+
+/-- The same, where its bytes are as they were at entry too. -/
+def findRun (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) (quiet : Bool := false) : Option Nat :=
+  (findRunIn s b lenRow ctx.contract.regions 0).filter fun k => still ctx s.facts s.mem k (Lin.const 0) lenRow quiet
 
 /-- Locate `(b, lenRow)` as a sub-slice `[off, off + lenRow)` of some caller read-only region `k` (`(b0, l0)`),
-when `s.facts` immediately shows `0 ≤ off`, `0 ≤ lenRow`, and `off + lenRow ≤ l0`. -/
-def findRunSlice (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) : Option (Nat × Row × Row) :=
+when `s.facts` immediately shows `0 ≤ off`, `0 ≤ lenRow`, and `off + lenRow ≤ l0`, and its bytes are as they were at entry. -/
+def findRunSlice (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) (quiet : Bool := false) : Option (Nat × Row × Row) :=
   match findRegion (s.reg b) ctx.contract.regions 0 with
   | some (.region k off) =>
     match ctx.contract.regions[k]? with
     | some (_, l0) =>
       if plain s.facts off && plain s.facts lenRow &&
-         plain s.facts (Lin.sub l0.row (Lin.add off lenRow)) then
+         plain s.facts (Lin.sub l0.row (Lin.add off lenRow)) && still ctx s.facts s.mem k off (Lin.add off lenRow) quiet then
         some (k, off, lenRow)
       else none
     | none => none
@@ -6600,7 +6642,7 @@ def frameArg (s : Sym) (cw : Int) (n : Nat) (alloc : Bool) : Option (SVal × Sym
 function was itself given, whole or a part that is seen to lie in it; and, of a fixed count, the value that stands there in the
 frame (as a whole or assembled from stores), or an array that this function may change and the called one does not. -/
 def readArg (ctx : Ctx) (c : Contract) (s : Sym) (r : Nat) (l : RegionLen) (alloc : Bool) : Option (SVal × Sym) :=
-  match findRun s r (l.rowIn s) ctx.contract.regions 0 with
+  match findRun ctx s r (l.rowIn s) with
   | some j => some (.region j, s)
   | none =>
     match findRunSlice ctx s r (l.rowIn s) with
@@ -6880,14 +6922,14 @@ def wordRun (ctx : Ctx) (s : Sym) (t : Target) (r n : Nat) : Option (List Nat) :
 
 /-- The part of a run of bytes with a length that a called function is given as such a run: the register
 `r` holds an address so far from where a run of this function's begins, `lenRow` holds the length, and the
-facts say at once that the place is no less than zero and that the part ends within the run. (The register
+facts say at once that the place is no less than zero and that the part ends within the run, where its bytes are as they were at entry. (The register
 the run's address was in at entry, the place and the length.) -/
 def regionPart (ctx : Ctx) (s : Sym) (r : Nat) (lenRow : Row) : Option (Nat × Row × Row) :=
   match findRegion (s.reg r) ctx.contract.regions 0 with
   | some (.region k off) =>
     match ctx.contract.regions[k]? with
     | some (b, lb) =>
-      if plain s.facts off = true ∧ plain s.facts (Lin.sub lb.row (Lin.add off lenRow)) = true then some (b, off, lenRow)
+      if plain s.facts off = true ∧ plain s.facts (Lin.sub lb.row (Lin.add off lenRow)) = true ∧ still ctx s.facts s.mem k off (Lin.add off lenRow) = true then some (b, off, lenRow)
       else none
     | none => none
   | _ => none
@@ -7240,11 +7282,16 @@ def argsApart (ctx : Ctx) (s : Sym) (c : Contract) (x y : String) (L : Nat) : Bo
   | some (bx, lx), some (by_, ly) => disjointPairOk ctx s bx lx by_ ly L
   | _, _ => (c.regOf x).isNone || (c.regOf y).isNone
 
-/-- The same of each two arguments of which the called function's contract says that they are so. -/
+/-- The contract says of each array that the function may write and each that it is given to read that they have no byte in common. -/
+def Contract.exclusive (c : Contract) : Bool :=
+  decide (c.args.map (·.1)).Nodup && c.runs.all fun a => decide (a.mode = .read) || c.runs.all fun b => decide (b.mode ≠ .read) || c.disjoint.contains (a.name, b.name, 1) || c.disjoint.contains (b.name, a.name, 1)
+
+/-- The same of each two arguments of which the called function's contract says that they are so. Where two arrays that this function is given may have bytes in common, that is
+how it is known that the called one is given none twice. -/
 def callDisjointOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
   match c.disjoint.find? fun (x, y, L) => L != 0 && !argsApart ctx s c x y L with
   | some (x, y, L) => refuse s!"arguments `{x}` and `{y}` are not shown to be {L}-byte disjoint"
-  | none => pure ()
+  | none => if ctx.contract.shared.isEmpty || c.exclusive then pure () else refuse "a called function that lets two arrays have bytes in common: not here yet"
 
 /-- The arguments of `c` that `c.asks` mentions, resolved to caller `SVal`s. -/
 def callAsksEnv (ctx : Ctx) (s : Sym) (c : Contract) : V (List (String × SVal) × Sym) :=
@@ -7341,13 +7388,13 @@ def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
   let lenClean := match l with | .reg lr _ => s.q.regq.contains lr | .const _ => true
   let lenRow := l.rowIn s
   s.q.regq.contains r && lenClean &&
-  match findRun s r lenRow ctx.contract.regions 0 with
+  match findRun ctx s r lenRow true with
   | some j =>
     match ctx.contract.regions[j]? with
     | some (base, _) => !ctx.contract.hiddenAt base
     | none => false
   | none =>
-    match findRunSlice ctx s r lenRow with
+    match findRunSlice ctx s r lenRow true with
     | some (j, _, _) =>
       match ctx.contract.regions[j]? with
       | some (base, _) => !ctx.contract.hiddenAt base
@@ -7416,8 +7463,8 @@ def callArgExpr (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Option SExpr
     | (_, .array .out _) :: args, _ :: regs => go args regs
     | (n, .array m e) :: args, r :: regs =>
       if n == x then
-        if m = .read then
-          match (c.lenOf e).bind fun l => findRun s r (l.rowIn s) ctx.contract.regions 0 with
+        if m = .read ∧ ctx.contract.shared = [] then
+          match (c.lenOf e).bind fun l => findRun ctx s r (l.rowIn s) with
           | some j => (callerRegionName ctx.contract j).map .name
           | none => none
         else none

@@ -97,7 +97,7 @@ def _contract_line(line, defs, params):
         slots = (1, 3)  # name and optional slice length
     elif tag in ('align', 'ensures', 'fndecreases'):
         slots = (1,)
-    elif tag in ('disjoint', 'left'):
+    elif tag in ('disjoint', 'same_or_disjoint', 'may_overlap', 'left'):
         slots = (1, 2)
     elif tag in ('stackbits', 'stacklin'):
         slots = (2,)

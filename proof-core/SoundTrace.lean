@@ -1037,7 +1037,7 @@ theorem callArgExpr_spec {ctx : Ctx} {s0 st e_ : State} {ρ : Nat → Int} {s : 
     | array m e =>
       by_cases hm : m = .out
       · subst hm; exact callArgExpr_spec B H args regs x e' hregs' h
-      have go : callArgExpr.go ctx s c x ((n, .array m e) :: args) (r :: regs) = if n == x then (if m = .read then match (c.lenOf e).bind fun l => findRun s r (l.rowIn s) ctx.contract.regions 0 with
+      have go : callArgExpr.go ctx s c x ((n, .array m e) :: args) (r :: regs) = if n == x then (if m = .read ∧ ctx.contract.shared = [] then match (c.lenOf e).bind fun l => findRun ctx s r (l.rowIn s) with
           | some j => (callerRegionName ctx.contract j).map .name
           | none => none else none) else callArgExpr.go ctx s c x args regs := by cases m <;> first | exact absurd rfl hm | rfl
       rw [go] at h
@@ -1046,13 +1046,13 @@ theorem callArgExpr_spec {ctx : Ctx} {s0 st e_ : State} {ρ : Nat → Int} {s : 
         rw [beq_self_eq_true, ite_eq_left rfl] at h
         split at h
         · next hread =>
-          subst hread
-          cases hf : (c.lenOf e).bind fun l => findRun s r (l.rowIn s) ctx.contract.regions 0 with
+          obtain ⟨rfl, none_⟩ := hread
+          cases hf : (c.lenOf e).bind fun l => findRun ctx s r (l.rowIn s) with
           | none => rw [hf] at h; cases h
           | some j =>
             rw [hf] at h
             obtain ⟨l, hl, hf⟩ := Option.bind_eq_some_iff.mp hf
-            obtain ⟨b0, l0, _, hget, er, el⟩ := findRun_spec hf
+            obtain ⟨b0, l0, hget, er, el, _⟩ := findRun_spec hf
             obtain ⟨y, hn, rfl⟩ := Option.map_eq_some_iff.mp h
             obtain ⟨_, b0', l0', hget', _, hl'⟩ := callerRegionName_spec (s0 := s0) [] ctx.contract.args ctx.contract.argRegs 0 y hn
             cases hget.symm.trans hget'
@@ -1063,7 +1063,7 @@ theorem callArgExpr_spec {ctx : Ctx} {s0 st e_ : State} {ρ : Nat → Int} {s : 
             have vl : l.val e_ = l0.val s0 := by
               rw [B.val la]; have := RegionLen.ev_rowIn H (l := l) fun lr w e => (B.arg lr (la lr w e)).1; rw [el, RegionLen.ev_row H.entry l0 hl0] at this; omega
             refine ⟨.bytes ((List.range (l.val e_)).map fun t => (e_.mem (e_.reg r + t)).val), by simp [envIn, hl], Or.inr ⟨y, rfl, ?_⟩⟩
-            rw [vr, vl, List.map_congr_left fun t ht => by rw [B.run _ _ hmem _ (List.mem_range.mp ht)]]; exact hl'
+            rw [vr, vl, List.map_congr_left fun t ht => by rw [B.run none_ _ _ hmem _ (List.mem_range.mp ht)]]; exact hl'
         · cases h
       · rw [beq_false_of_ne (Ne.symm hxn)] at h
         rw [envIn_cons_lookup_ne hxn]; exact callArgExpr_spec B H args regs x e' hregs' h

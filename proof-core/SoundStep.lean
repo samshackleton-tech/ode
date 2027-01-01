@@ -5,6 +5,119 @@ import SoundState
 namespace Ode
 open Arithmetic
 
+/-- The number that `w` bytes of a run make is what is read there. -/
+theorem digits_run (mem : Nat → Byte) (a n : Nat) : ∀ (w o : Nat), o + w ≤ n →
+    digits ((List.range n).map fun k => Val.int (mem (a + k))) w o = some ((load mem (a + o) w : Nat) : Int)
+  | 0, _, _ => rfl
+  | w + 1, o, h => by
+    rw [digits, List.getElem?_map, List.getElem?_range (by omega), Option.map_some, digits_run mem a n w (o + 1) (by omega)]
+    simp only [load, Nat.add_assoc, Int.natCast_add, Int.natCast_mul]; rfl
+
+theorem lookup_semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (x : String) : ∀ (env : List (String × SVal)),
+    (semEnv ctx s0 ρ env).lookup x = (env.lookup x).map (semv ctx s0 ρ)
+  | [] => rfl
+  | (n, v) :: rest => by
+    have ih := lookup_semEnv ctx s0 ρ x rest
+    simp only [semEnv, List.map, List.lookup] at ih ⊢
+    cases h : x == n with
+    | true => rfl
+    | false => exact ih
+
+/-- Element `j` of such a list is the number that the array has there. -/
+theorem Each.isOf_elem {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {l : Each} {v : SVal} (h : l.isOf v = true) {mem : Nat → Byte} {a n : Nat} (hv : semv ctx s0 ρ v = .bytes ((List.range n).map fun k => (mem (a + k)).val))
+    {j : Nat} (fit : l.eb * j + l.eb ≤ n) : 0 < l.eb ∧ l.elem ctx s0 ρ j (load mem (a + l.eb * j) l.eb) := by
+  have there {x : String} (h : (x != l.x && l.env.lookup x == some v) = true) :
+      ((l.x, Val.int j) :: semEnv ctx s0 ρ l.env).lookup x = some (.list ((List.range n).map fun k => Val.int (mem (a + k)))) := by
+    obtain ⟨ne, h⟩ := Bool.and_eq_true_iff.mp h
+    rw [List.lookup_cons, beq_false_of_ne (by simpa using ne), lookup_semEnv, beq_iff_eq.mp h, Option.map_some, hv, Val.bytes, List.map_map]; rfl
+  unfold Each.isOf at h
+  dsimp only at h
+  split at h
+  · next x y hb =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨e1, rfl⟩, h⟩ := h
+    have h := there (by simpa using h)
+    rw [e1] at fit ⊢
+    refine ⟨Nat.one_pos, 2, ?_⟩
+    simp only [hb, evalSpec, h, List.lookup_cons, beq_self_eq_true, Int.natCast_nonneg, ↓reduceIte, Int.toNat_natCast]
+    rw [List.getElem?_map, List.getElem?_range (by omega)]; simp [load]
+  · next f x o k y hb =>
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨e1, pos⟩, rfl⟩, rfl⟩, rfl⟩, h⟩ := h
+    have h := there (by simpa using h)
+    refine ⟨pos, 3, ?_⟩
+    have known : f ≠ "len" ∧ own.contains f = true ∧ viewWidth f ≠ 0 := by
+      have pos := pos; rw [← e1] at pos; unfold viewWidth at pos ⊢
+      split at pos
+      · next g => rw [beq_iff_eq.mp g]; decide
+      · split at pos
+        · next g => rw [beq_iff_eq.mp g]; decide
+        · split at pos
+          · next g => rw [beq_iff_eq.mp g]; decide
+          · omega
+    have prod : binop "*" (.int (l.eb : Int)) (.int (j : Int)) = some (.int ((l.eb * j : Nat) : Int)) := by rw [Int.natCast_mul]; rfl
+    simp only [hb, evalSpec, evalList, h, List.lookup_cons, beq_self_eq_true, Int.natCast_nonneg, ↓reduceIte, prod, beq_false_of_ne known.1, known.2.1, Bool.false_eq_true]
+    show builtin f [.list _, .int _] = _
+    have : ¬ (viewWidth f = 0 ∨ ((l.eb * j : Nat) : Int) < 0) := by have := known.2.2; omega
+    rw [builtin, if_neg this, e1, Int.toNat_natCast, digits_run mem a n l.eb (l.eb * j) fit, Option.map_some]
+  · cases h
+
+/-- What is said of it is so, and it is said that it is what it was: so it is. -/
+theorem Says.entry_so {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {y : Says} {w b : Nat} {x : String} {len : RegionLen} (hw : ctx.contract.outs[w]? = some (x, b, len)) (room : len.val s0 ≤ M64)
+    (h : y.entry w len = true) {lo : Int} {k c : Nat} (hk : k < len.val s0) (so : y.so ctx s0 ρ T lo k c) : c = (s0.mem (s0.reg b + k)).val := by
+  have hv : semv ctx s0 ρ (.inRun w) = .bytes ((List.range (len.val s0)).map fun k => (s0.mem (s0.reg b + k)).val) := by simp only [semv, hw]
+  unfold Says.entry at h
+  split at h
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact so _ hv k (by rw [ev_const]; omega) _ (by rw [List.getElem?_map, List.getElem?_range hk]; rfl)
+  · next l _ _ =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨of_, rfl⟩, h⟩ := h
+    have pos : 0 < l.eb := by
+      rcases Nat.eq_zero_or_pos l.eb with e | e
+      · unfold Each.isOf at of_; dsimp only at of_; split at of_ <;> simp [e] at of_
+      · exact e
+    have whole : len.val s0 % l.eb = 0 ∧ len.val s0 ≤ l.n * l.eb := by
+      split at h <;> simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+      · exact ⟨by rw [RegionLen.val, Nat.mul_mod, h.1, Nat.mul_zero, Nat.zero_mod], Nat.le_trans room h.2⟩
+      · exact h
+    have q := Nat.div_add_mod k l.eb; have r := Nat.mod_lt k pos
+    have fit : l.eb * (k / l.eb) + l.eb ≤ len.val s0 := by
+      obtain ⟨m, hm⟩ := Nat.dvd_of_mod_eq_zero whole.1
+      have : k / l.eb < m := Nat.div_lt_of_lt_mul (by omega)
+      rw [hm, ← Nat.mul_succ]; exact Nat.mul_le_mul_left _ this
+    have := so (k / l.eb) (k % l.eb) _ (Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; omega)) r (by rw [ev_const]; omega) (Each.isOf_elem of_ hv fit).2
+    rw [this, load_byteAt_gen _ _ _ _ r, Nat.add_assoc, q]
+  · cases h
+
+/-- The newest piece with such a byte says that it is what it was at entry. -/
+theorem asAtEntry_sound {facts : Facts} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) {w : Nat} {len : RegionLen} {lo hi : Row} {quiet : Bool} : ∀ {ps : List Piece},
+    asAtEntry facts w len lo hi quiet ps = true → ∀ x : Int, 0 ≤ x → ev ρ lo ≤ x → x < ev ρ hi → x < ev ρ len.row →
+      ∃ p, newest ρ (.out w) x ps = some p ∧ (∃ y ∈ p.says, y.entry w len = true) ∧ (quiet = true → p.quiet = true)
+  | [], h, _, _, _, _, _ => by cases h
+  | p :: older, h, x, h0, h1, h2, h3 => by
+    unfold asAtEntry at h
+    split at h
+    · next hc =>
+      have no : ¬ p.has ρ (.out w) x := by
+        rcases Bool.or_eq_true_iff.mp hc with ne | ap
+        · exact fun g => by rw [g.1] at ne; simp at ne
+        · exact Piece.apart_sound ap hf h1 h2
+      rw [newest_cons_not no]; exact asAtEntry_sound hf h x h0 h1 h2 h3
+    · next hc =>
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_true, beq_iff_eq] at h hc
+      obtain ⟨⟨⟨g1, g2⟩, g3⟩, g4⟩ := h
+      have a1 : ev ρ p.lo ≤ x := by
+        rcases g3 with e | g3
+        · rw [e, ev_const]; exact h0
+        · have := atOnce_sound g3 hf; rw [ev_sub] at this; omega
+      have a2 : x < ev ρ p.hi := by
+        rcases g4 with e | g4
+        · rw [e]; exact h3
+        · have := atOnce_sound g4 hf; rw [ev_sub] at this; omega
+      exact ⟨p, newest_cons_has ⟨hc.1, a1, a2⟩, g1, fun q => g2.resolve_right (by simp [q])⟩
+
 /-- The setting of every lemma here: the verifier's `ctx` is of the program `p`, and `s0` is a state at the
 function's entry of which the caller has seen to what the contract asks. -/
 structure Setting (ctx : Ctx) (p : Program) (s0 : State) : Prop where
@@ -60,8 +173,10 @@ theorem out {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contra
   obtain ⟨h1, h2⟩ := E.outAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
   exact ⟨h1, by omega⟩
+/-- A run given to write and one given to read: no byte in common, but where the contract says that they may have some. -/
 theorem outRegion {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
-    n.val s0 = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n.val s0 ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
+    (n.val s0 = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n.val s0 ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r) ∨
+      ctx.contract.mayShare x r' true = true ∨ ctx.contract.mayShare x r' false = true ∧ s0.reg r = s0.reg r' ∧ n.val s0 = l.val s0 := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
 /-- Two runs given to write, not the same one, lie apart. -/
 theorem outOut {i j : Nat} {x x' : String} {r r' : Nat} {n n' : RegionLen} (hi : ctx.contract.outs[i]? = some (x, r, n))
     (hj : ctx.contract.outs[j]? = some (x', r', n')) (ne : i ≠ j) :
@@ -76,15 +191,28 @@ theorem outOut {i j : Nat} {x x' : String} {r r' : Nat} {n n' : RegionLen} (hi :
   · have := P j i lj li gt
     rw [ei, ej] at this
     unfold Apart at this; omega
-/-- An address in a run given to read is in no run given to write. -/
-theorem region_notOut {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + l.val s0) :
-    ctx.contract.inOut s0 a = false := by
+/-- An address in a run given to read is in no run given to write, but one of which the contract says that the two may have bytes in common: if only as one array, they are. -/
+theorem region_out {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + l.val s0) :
+    ctx.contract.inOut s0 a = false ∨ ∃ x r' n, (x, r', n) ∈ ctx.contract.outs ∧ (s0.reg r' ≤ a ∧ a < s0.reg r' + n.val s0) ∧
+      (ctx.contract.mayShare x r true = true ∨ ctx.contract.mayShare x r false = true ∧ s0.reg r' = s0.reg r) := by
   unfold Contract.inOut
-  rw [List.any_eq_false]
-  intro ⟨x, r', n⟩ hm
-  have := E.outRegion hm h
-  simp only [Bool.and_eq_true, decide_eq_true_eq]
-  omega
+  cases hi : ctx.contract.outs.any fun (_, r, l) => s0.reg r ≤ a && a < s0.reg r + l.val s0 with
+  | false => exact Or.inl rfl
+  | true =>
+    obtain ⟨⟨x, r', n⟩, hm, hc⟩ := List.any_eq_true.mp hi
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    rcases E.outRegion hm h with no | g | ⟨g1, g2, _⟩
+    · omega
+    · exact Or.inr ⟨x, r', n, hm, hc, Or.inl g⟩
+    · exact Or.inr ⟨x, r', n, hm, hc, Or.inr ⟨g1, g2⟩⟩
+theorem share_none {x : String} {r : Nat} {any : Bool} (none_ : ctx.contract.shared = []) : ctx.contract.mayShare x r any ≠ true := fun h => by
+  have _ := E; unfold Contract.mayShare at h; rw [none_] at h; cases h
+/-- Where no two may have bytes in common, it is in none. -/
+theorem region_notOut (none_ : ctx.contract.shared = []) {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + l.val s0) :
+    ctx.contract.inOut s0 a = false := (E.region_out h h1 h2).resolve_right fun ⟨_, _, _, _, _, g⟩ => g.elim (E.share_none none_) fun g => E.share_none none_ g.1
+theorem outRegion_none (none_ : ctx.contract.shared = []) {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
+    n.val s0 = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n.val s0 ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r :=
+  (E.outRegion h h').resolve_right fun g => g.elim (E.share_none none_) fun g => E.share_none none_ g.1
 theorem frame_notOutAt {a : Nat} (h1 : s0.reg RSP - ctx.contract.stackAt s0 ≤ a) (h2 : a < s0.reg RSP + ctx.contract.slot) :
     ctx.contract.inOut s0 a = false := by
   unfold Contract.inOut
@@ -989,6 +1117,47 @@ theorem outs_lt {c : Contract} {x : String} {r : Nat} {n : RegionLen} (h : (x, r
 /-- The register that says how long such an array is. -/
 theorem outs_reg_lt {c : Contract} {x : String} {r lr w : Nat} {n : RegionLen} (h : (x, r, n) ∈ c.outs) (hr : n = .reg lr w) : lr < c.regs := by
   obtain ⟨_, _, m⟩ := mem_outsOf.mp h; exact runs_reg_lt m hr
+
+/-- **Bytes of a run given to read that are still as they were at entry.** They are, where no run given to write has them. Where one does, the verifier has seen that it
+holds there what it held at entry. So memory does, and `quiet` says of its marks what it says of a piece. -/
+theorem Setting.still {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {facts : Facts} (hf : ∀ f ∈ facts, f.holds ρ) {T : List Node} {ps : List Piece} {mem : Nat → Byte}
+    (entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) (outside : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → mem a = s0.mem a) (P : MemOk ctx s0 ρ T ps mem)
+    {r b : Nat} {l : RegionLen} (hr : ctx.contract.regions[r]? = some (b, l)) {lo hi : Row} {quiet : Bool} (h : Ode.still ctx facts ps r lo hi quiet = true)
+    {k : Nat} (hk : k < l.val s0) (h1 : ev ρ lo ≤ k) (h2 : (k : Int) < ev ρ hi) :
+    mem (s0.reg b + k) = s0.mem (s0.reg b + k) ∧ ∀ m : Nat → Bool, (∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → m a = s0.marks.mem a) →
+      MemMarksOk ctx s0 ρ ps m → quiet = true → ctx.contract.hiddenAt b = false → m (s0.reg b + k) = false := by
+  have hm := List.mem_of_getElem? hr
+  obtain ⟨_, apart⟩ := E.regionAt hm
+  have noFrame : ctx.contract.inFrame s0 (s0.reg b + k) = false := by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+  rcases E.region_out hm (Nat.le_add_right _ k) (by omega) with no | ⟨x, r', n, ho, ⟨i1, i2⟩, may⟩
+  · exact ⟨outside _ noFrame no, fun m stable _ _ hid => by rw [stable _ noFrame no]; exact E.quiet.2.2.1 b l hm hid k hk⟩
+  · obtain ⟨w, hw⟩ := List.getElem?_of_mem ho
+    have len : ev ρ n.row = (n.val s0 : Int) := RegionLen.ev_row entry n fun _ _ e => outs_reg_lt ho e
+    -- this is byte `q` of that run, which the newest piece that has it says to be what it was
+    obtain ⟨q, hq⟩ : ∃ q, s0.reg b + k = s0.reg r' + q := ⟨s0.reg b + k - s0.reg r', by omega⟩
+    have seen : ∃ p, newest ρ (.out w) (q : Int) ps = some p ∧ (∃ y ∈ p.says, y.entry w n = true) ∧ (quiet = true → p.quiet = true) := by
+      unfold Ode.still at h
+      have no : ctx.contract.shared.isEmpty = false := by
+        cases hs : ctx.contract.shared with
+        | nil => exact (may.elim (E.share_none hs) fun g => E.share_none hs g.1).elim
+        | cons _ _ => rfl
+      rw [no, Bool.false_or, hr] at h
+      have h := List.all_eq_true.mp h ((x, r', n), w) (List.mem_zipIdx_iff_getElem?.mpr hw)
+      dsimp only at h
+      obtain ⟨g1, g2⟩ := Bool.and_eq_true_iff.mp h
+      rcases may with may | ⟨may, e⟩
+      · rw [may, Bool.not_true, Bool.false_or] at g2
+        have eb := entry b (regions_lt hm).1; have er := entry r' (outs_lt ho)
+        exact asAtEntry_sound hf g2 q (by omega) (by rw [ev_add, ev_sub, ev_var, ev_var]; omega) (by rw [ev_add, ev_sub, ev_var, ev_var]; omega) (by omega)
+      · rw [may, Bool.not_true, Bool.false_or] at g1
+        exact asAtEntry_sound hf g1 q (by omega) (by omega) (by omega) (by omega)
+    obtain ⟨p, hn, ⟨y, my, hy⟩, quiet_⟩ := seen
+    have := Says.entry_so hw (Nat.le_trans (Nat.le_add_left ..) (E.outAt ho).1) hy (by omega) ((P.so _ _ _ hn).says _ my)
+    have ad : (Area.out w).addr ctx s0 q = s0.reg b + k := by simp only [Area.addr, Area.base, hw]; omega
+    rw [(newest_mem hn).2.1, ad, ← hq] at this
+    refine ⟨Fin.ext this, fun m _ Mm hq' _ => ?_⟩
+    have := Mm _ _ _ hn (quiet_ hq')
+    rwa [ad] at this
 
 /-- Where its length is a number that is written out. -/
 theorem Ctx.outWhole_some {ctx : Ctx} {w i m : Nat} (h : ctx.outWhole w = some (i, m)) : ∃ x, ctx.contract.outs[w]? = some (x, i, .const m) := by

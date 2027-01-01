@@ -504,7 +504,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     dj_clauses = c.get("disjoint") or []
     dj_pairs = ode.disjoint_pairs(c)
     if written and len(addresses) > 1:
-        missing = [(w, o) for w in written for o in addresses if o != w and ((w, o) if w < o else (o, w)) not in dj_pairs]
+        missing = [(w, o) for w in written for o in addresses if o != w and ((w, o) if w < o else (o, w)) not in dj_pairs and (w, o) not in {p[1:] for p in c["shared"]}]
         if missing:
             raise SystemExit(f"statement: the contract of {name} does not say `requires disjoint({', '.join(addresses)}, 1)`: what it writes is taken to overlap nothing else it is given")
     seen_aligns = set()
@@ -531,6 +531,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
                 if pair not in seen_dj:
                     seen_dj.add(pair)
                     out.append(f"disjoint {bufs[i]} {bufs[j]} {gran}")
+    out += map(" ".join, c["shared"])
     # A contract promises that which instructions run and which addresses are touched depend on nothing it is
     # given, but for what a `trace depends on` line names: not on the bytes of a run, and not on a number in a
     # register. In the account in Lean the bytes of a run given to read are not marked (nothing secret), but

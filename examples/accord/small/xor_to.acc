@@ -1,0 +1,9 @@
+accord 1
+
+// Changes each byte of src by the key and puts the result into dst. A caller who passes the same array for both has it done in place.
+procedure spec
+    takes dst: []u8, src: []u8, key: u8
+    may change dst
+    dst, src may be the same
+    requires len(dst) = len(src)
+    ensures every i in 0..<len(src) has dst[i] = old src[i] xor key

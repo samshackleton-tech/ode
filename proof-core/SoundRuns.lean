@@ -57,6 +57,41 @@ theorem mem_inoutsOf : (x, r, l) ∈ inoutsOf runs ↔ ⟨x, r, .inout, l⟩ ∈
   exact ⟨fun ⟨⟨_, _, _, _⟩, h, hm, h0, h1, h2⟩ => by subst hm h0 h1 h2; exact h, fun h => ⟨_, h, rfl, rfl, rfl, rfl⟩⟩
 end
 
+theorem apart_of_bytes {b n d m : Nat} (h : ∀ a, b ≤ a → a < b + n → ¬ (d ≤ a ∧ a < d + m)) : Apart b n d m := by
+  unfold Apart
+  rcases Nat.eq_zero_or_pos n with e | n0
+  · exact .inl e
+  rcases Nat.eq_zero_or_pos m with e | m0
+  · exact .inr (.inl e)
+  have := h (max b d)
+  omega
+
+/-- The names of the arrays are names of arguments, in their order. -/
+theorem runs_names (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat), ((runsIn c args regs).map (·.name)).Sublist (args.map (·.1))
+  | [], _ => by simp
+  | _ :: _, [] => by simp
+  | (x, k) :: args, r :: regs => by
+    have ih := runs_names c args regs
+    cases k with
+    | number => exact ih.cons _
+    | array m e =>
+      cases hl : c.lenOf e with
+      | none => rw [runsIn_none hl]; exact ih.cons _
+      | some l => rw [runsIn_some hl]; exact ih.cons_cons _
+
+/-- Where no two arguments have one name, an array is found by its name. -/
+theorem Contract.bufSpan_of {c : Contract} (once : (c.args.map (·.1)).Nodup) {s : State} {a : Run} (h : a ∈ c.runs) : c.bufSpan s a.name = some (s.reg a.base, a.len.val s) := by
+  have find : ∀ {l : List Run}, (l.map (·.name)).Nodup → a ∈ l → l.find? (·.name == a.name) = some a := fun {l} nd h => by
+    induction l with
+    | nil => cases h
+    | cons b l ih =>
+      simp only [List.map_cons, List.nodup_cons] at nd
+      rcases List.mem_cons.mp h with rfl | h
+      · simp
+      · have : b.name ≠ a.name := fun e => nd.1 (e ▸ List.mem_map_of_mem h)
+        rw [List.find?_cons_of_neg (by simpa using this)]; exact ih nd.2 h
+  unfold Contract.bufSpan Contract.runs; rw [find ((runs_names c _ _).nodup once) h]; rfl
+
 /-- Each is an argument: the array of that name, whose address is in the register of that argument. -/
 theorem mem_runsIn {c : Contract} {a : Run} : ∀ {args : List (String × Kind)} {regs : List Nat}, a ∈ runsIn c args regs →
     ∃ e, ((a.name, Kind.array a.mode e), a.base) ∈ args.zip regs ∧ c.lenOf e = some a.len

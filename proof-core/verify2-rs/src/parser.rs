@@ -122,6 +122,8 @@ pub struct FnDecl {
     pub defs: HashMap<String, DefDecl>,
     pub aligns: Vec<(String, Int)>,
     pub disjoint: Vec<(String, String, Int)>,
+    /// (an array that it may write, one that it is given to read): these two may have bytes in common, in any way (`true`), or only as one array (`false`).
+    pub shared: Vec<(String, String, bool)>,
     pub returns: Option<SExpr>,
     pub ret_range: ResultRange,
     /// (a name, run, off, size): in `post_facts` the name is the number that these bytes of the run make, at return.
@@ -428,6 +430,7 @@ enum StmtRecord {
     Left(String, String, usize, usize),
     Align(String, Int),
     Disjoint(String, String, Int),
+    Shared(String, String, bool),
     Returns(SExpr),
     ResultName(String),
     Stack(i64),
@@ -574,6 +577,9 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             Ok(StmtRecord::Disjoint(a, b, ln))
         });
 
+    let shared_rec = choice((kw("same_or_disjoint").to(false), kw("may_overlap").to(true))).then_ignore(s1.clone()).then(w.clone()).then_ignore(s1.clone()).then(w.clone())
+        .map(|((any, a), b)| StmtRecord::Shared(a, b, any));
+
     let returns_rec = kw("returns")
         .ignore_then(s1.clone())
         .ignore_then(sx.clone())
@@ -636,6 +642,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         left_rec.boxed(),
         align_rec.boxed(),
         disjoint_rec.boxed(),
+        shared_rec.boxed(),
         returns_rec.boxed(),
         result_rec.boxed(),
         stack_rec.boxed(),
@@ -735,6 +742,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::Left(x, run, off, sz) => cur.places.push((x, run, off, sz)),
                     StmtRecord::Align(a, b) => cur.aligns.push((a, b)),
                     StmtRecord::Disjoint(a, b, ln) => cur.disjoint.push((a, b, ln)),
+                    StmtRecord::Shared(a, b, any) => cur.shared.push((a, b, any)),
                     StmtRecord::Returns(_) | StmtRecord::ResultName(_) if cur.returns.is_some() || cur.result.is_some() => {
                         return Err(format!("duplicate result: {line}"));
                     }

@@ -29,10 +29,12 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/index": [("return 0xffffffffffffffff", "return a.len"), ("return i }", "return i + 1 }")],
     "small/load_be": [("<< 16", "<< 15")],
     "small/mask": [("a[i] ^ key[i]", "a[i] & key[i]"), ("0..a.len\n", "0..a.len - 1\n")],
+    "small/memmove": [("dst.start <= src.start", "src.start <= dst.start"), ("dst[i] := src[i]", "dst[i] := src[dst.len - 1 - i]")],
     "small/move": [("if to <= from {", "if to <= from || from < to {"), ("a[from + i]\n", "a[to + i]\n")],
     "small/prefix_sum": [("a[i] := s", "a[i] := s + 1"), ("0..a.len\n", "1..a.len\n")],
     "small/reverse": [("a[a.len - 1 - i] := x", "a[a.len - 1 - i] := y"), ("let y = a[a.len - 1 - i]", "let y = a[a.len - 2 - i]")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
+    "small/xor_to": [("        dst[i] := ", "        dst[i] := 0\n        dst[i] := "), ("key & 255", "key & 127")],
 }
 
 
@@ -77,6 +79,22 @@ class Names(unittest.TestCase):
                                 ("n = if b = 0 then 1 else 2 and b < 9", "and", "if"), ("n = if b = 0 then 1 else 2 = b", "=", "if")):
             with self.assertRaisesRegex(accord1.Bad, f"^parentheses have to say whether {join} belongs to the {word}: after "): accord1.ident(text % two)
         with self.assertRaisesRegex(accord1.Bad, "an if without else needs parentheses"): accord1.ident(text % "n = b and if b = 0 then n = 1")
+
+    def test_which_arrays_may_have_bytes_in_common(self):
+        text = "accord 1\n\nprocedure spec\n    takes a: []u8, b: []u8, c: []u8, w: []u16, f: [4]u8, x: u64\n    may change a\n    may change f\n%s    requires b[0] = 1\n    ensures every i in 0..<len(a) has a[i] = %s\n    leaves open f\n%s"
+        says = lambda clause, b="old b[i]", more="": accord1.ident(text % ("    %s\n" % clause, b, more))
+        plain = accord1.ident(text % ("", "old b[i]", ""))
+        self.assertEqual(says("a, b may overlap"), says("b, a may overlap"))
+        self.assertEqual(says("a, b may be the same\n    a, c may overlap"), says("c, a may overlap\n    b, a may be the same"))
+        self.assertEqual(len({plain, says("a, b may be the same"), says("a, b may overlap"), says("a, c may overlap")}), 4)
+        for clause in ("a, w may be the same", "f, a may overlap"): self.assertNotEqual(says(clause), plain)             # (of two sizes; and two that may both change)
+        for clause, why in (("a, x may overlap", "a, x may overlap: these have to be two arrays, of which one may change"), ("a, d may overlap", "these have to be two arrays"),
+                            ("b, c may overlap", "b, c may overlap: these have to be"), ("a, a may be the same", "a, a may be the same: these have to be"),
+                            ("a, b may overlap\n    b, a may be the same", "two clauses about a and b"), ("a, b, c may overlap", "expected 'may', found ','"), ("a, b may alias", "expected 'be', found 'alias'")):
+            with self.subTest(clause), self.assertRaisesRegex(accord1.Bad, why): says(clause)
+        for b, more in (("b[i]", ""), ("y", "    where y = b[0]\n"), ("z", "    where y = b[0]\n          z = y + 1\n"), ("old b[i]", "    always b[0] = 1\n")):       # (`requires` speaks of when it is called)
+            with self.subTest(b + more), self.assertRaisesRegex(accord1.Bad, "b may have been written by then: say old b"): says("a, b may overlap", b, more)
+        says("a, b may overlap", "old b[i] + len(b) - len(b)")
 
     def test_a_text_is_found_by_its_hash(self):
         cid = accord1.ident(sample("find.acc"))
@@ -160,6 +178,31 @@ class Implements(unittest.TestCase):
                 with open(os.path.join(store, "mask_to.acc"), "w", encoding="utf-8") as f: f.write(spec % requires)
                 got, said = check(code % accord1.ident(spec % requires), "x86_64", store)
                 self.assertEqual(got, want, said); self.assertIn(says, said)
+
+    def test_two_arrays_that_may_have_bytes_in_common(self):
+        """A copy from the first element on is right if `dst` does not begin after `src`, and one from the last element on if it does not begin before."""
+        spec = "accord 1\n\nprocedure spec\n    takes dst: []u%d, src: []u%d\n    may change dst\n%s    requires len(dst) = len(src)\n    ensures every i in 0..<len(dst) has dst[i] = old src[i]\n"
+        loop = "for i in 0..dst.len\n        invariant every j in %s has dst[j] = old src[j]\n        invariant every j in %s has dst[j] = old dst[j]\n    {\n        dst[%s] := src[%s]\n    }"
+        up, down = loop % ("0..<i", "i..<len(dst)", "i", "i"), loop % ("len(dst) - i..<len(dst)", "0..<len(dst) - i", "dst.len - 1 - i", "dst.len - 1 - i")
+        twice, both = up.replace("        dst[i] :=", "        dst[i] := 0\n        dst[i] :="), "if dst.start <= src.start {\n    %s\n    } else {\n    %s\n    }"
+        for bits, code, right, wrong in ((8, twice, "", "be the same"), (8, up, "be the same", "overlap"), (8, down, "be the same", "overlap"), (8, both % (up, down), "overlap", None), (32, both % (up, down), "overlap", None),
+                                         (32, both % (down, up), "be the same", "overlap")):
+            for how, want in ((right, 0), (wrong, 1)):
+                if how is None: continue
+                text = spec % (bits, bits, "    dst, src may %s\n" % how if how else "")
+                with tempfile.TemporaryDirectory() as store:
+                    with open(os.path.join(store, "move.acc"), "w", encoding="utf-8") as f: f.write(text)
+                    for target in ("x86_64", "arm64"):
+                        with self.subTest(code=code, bits=bits, may=how, target=target):
+                            got, said = check('extern "C" fn move(dst, src) = "%s" {\n    %s\n}\n' % (accord1.ident(text), code), target, store)
+                            self.assertEqual(got, want, said)
+                            if want: self.assertRegex(said, r"(?s)refused with a proof: counterexample .* src=dst([-+]1)?=\[.*a read of an array that may have bytes in common with one that was changed there")
+
+        text = spec % (8, 8, "    dst, src may be the same\n")
+        with tempfile.TemporaryDirectory() as store:
+            with open(os.path.join(store, "move.acc"), "w", encoding="utf-8") as f: f.write(text)
+            got, said = check('extern "C" fn move(dst, src) = "%s" {\n    %s\n}\n' % (accord1.ident(text), up.replace("        invariant every j in i..<len(dst) has dst[j] = old dst[j]\n", "")), "x86_64", store)
+            self.assertEqual(got, 1); self.assertIn("No mismatch", said); self.assertIn("hint: if nothing has written this element yet, the loop's `invariant` has to say so", said)
 
     def test_elements_with_a_sign(self):
         """In the proof such an element is so many more than it is. Code that takes its bytes for a number without a sign is refused."""

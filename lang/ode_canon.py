@@ -17,7 +17,7 @@ import re
 import struct
 
 from ode2_parse import (
-    parse_acc, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, NAMELESS as _SENTINEL,
+    parse_acc, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, SHARED, NAMELESS as _SENTINEL,
     ConstDecl, SpecFnDecl, ContractDecl, ContractClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, renamed, rebuilt, names_in,
@@ -290,7 +290,9 @@ def _split_conj(items):
 
 
 def _expand_disjoint(e):
-    """Normalize `disjoint(b, a, c, G)` into sorted canonical pairwise `disjoint(a, b, G)` calls."""
+    """Normalize `disjoint(b, a, c, G)` into sorted canonical pairwise `disjoint(a, b, G)` calls, and the order of two arrays that may have bytes in common."""
+    if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in SHARED and all(isinstance(a, IdentExpr) for a in e.args):
+        return [CallExpr(callee=e.callee, args=sorted(e.args, key=lambda a: a.name), line=e.line)]
     if not (isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3):
         return [e]
     bufs = e.args[:-1]

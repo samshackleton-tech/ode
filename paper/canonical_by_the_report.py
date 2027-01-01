@@ -187,7 +187,9 @@ def canonical(source: str, hash52) -> str:
         items = parens(expr) if k == "stack" else series(expr) if k in ("requires", "ensures", "reveal") else [expr()]
         for item in items:
             for e in split(item) if k in ("requires", "ensures") else (item,):
-                if k == "requires" and e[:2] == ("call", "disjoint"):
+                if k == "requires" and e[0] == "call" and e[1] in ("same_or_disjoint", "may_overlap"):
+                    clauses[k].append((*e[:2], sorted(e[2], key=lambda a: positions[a[1]])))
+                elif k == "requires" and e[:2] == ("call", "disjoint"):
                     *arrays, granule = e[2]
                     arrays.sort(key=lambda a: positions[a[1]])
                     clauses[k].extend(("call", "disjoint", [a, b, granule]) for a, b in combinations(arrays, 2))

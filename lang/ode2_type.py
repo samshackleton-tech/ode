@@ -8,7 +8,7 @@ also relies on its translation to a statement, including the bounds on function 
 """
 from dataclasses import dataclass, field, fields, is_dataclass
 from ode2_parse import (
-    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, FnDecl, call_targets, syntax_nodes, TypeRef, PrimType,
+    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, FnDecl, SHARED, call_targets, syntax_nodes, TypeRef, PrimType,
     IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt,
     MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr,
     BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr,
@@ -574,7 +574,7 @@ def _oblivious_names(expr, clean_vars, structs, fn_trace_ret):
         if isinstance(e, BinExpr):
             walk(e.lhs); walk(e.rhs); return
         if isinstance(e, FieldExpr):
-            if e.field != "len":
+            if e.field not in ("len", "start"):
                 walk(e.base)
             return
         if isinstance(e, IndexExpr):
@@ -656,7 +656,7 @@ def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret, mut_writes=Non
             sn = _base_struct_name(bt)
             if sn and sn in structs and expr.field in structs[sn].field_map:
                 return _expr_is_trace_clean(expr.base, clean_vars, structs, fn_trace_ret, mut_writes, consts, env_types)
-        if expr.field == "len":
+        if expr.field in ("len", "start"):
             return True
         return _expr_is_trace_clean(expr.base, clean_vars, structs, fn_trace_ret, mut_writes, consts, env_types)
     if isinstance(expr, IndexExpr):
@@ -805,7 +805,7 @@ def _infer_expr_type(expr, env_types, tm):
         sn = _base_struct_name(_infer_expr_type(expr.base, env_types, tm))
         if sn and sn in tm.structs and expr.field in tm.structs[sn].field_map:
             return tm.structs[sn].field_map[expr.field].ty
-        if expr.field == "len":           # (of an array: how many elements it has)
+        if expr.field in ("len", "start"):           # (of an array: how many elements it has, and its address)
             return TypeRef(base=IntType("u64", line=expr.line), trace=True, line=expr.line)
     if isinstance(expr, IndexExpr):
         bt = _infer_expr_type(expr.base, env_types, tm)
@@ -1185,6 +1185,17 @@ def _check_narrow_wraps(fn, tm, src):
     block(fn.body, {p.name: (value_type(p.ty, tm.consts), p.ty) for p in fn.params})
 
 
+def _check_starts(fn, src):
+    """Where an array begins, `a.start`: the code compares it with where another one begins, to choose a direction. It is no number that a contract or an invariant speaks of."""
+    arrays = {p.name for p in fn.params if isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, (ArrayType, SliceType))}
+    begins = lambda e: isinstance(e, FieldExpr) and e.field == "start" and isinstance(e.base, IdentExpr) and e.base.name in arrays
+    said = [fn.contracts, *(s.invariants for s in syntax_nodes(fn.body) if hasattr(s, "invariants"))]
+    compared = {id(x) for e in syntax_nodes(fn.body) if isinstance(e, BinExpr) and e.op in ("<", "<=", ">", ">=") and begins(e.lhs) and begins(e.rhs) for x in (e.lhs, e.rhs)}
+    for e in syntax_nodes(fn):
+        if begins(e) and id(e) not in compared - {id(x) for x in syntax_nodes(said)}:
+            raise Ode2TypeErr(f"{src}: line {e.line}: `{e.base.name}.start` is where the array begins: code can compare it with where another one begins, and no more")
+
+
 def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
     # Keep declaration identity through lowering. Later declarations can
     # reuse a spelling in a disjoint block with a different layout.
@@ -1340,7 +1351,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             _check_expr_caps(expr.lo, ro, outs, cl, mw, has_rev, line)
             _check_expr_caps(expr.hi, ro, outs, cl, mw, has_rev, line)
         elif isinstance(expr, FieldExpr):
-            if isinstance(expr.base, IdentExpr) and expr.base.name in outs and expr.field != "len":
+            if isinstance(expr.base, IdentExpr) and expr.base.name in outs and expr.field not in ("len", "start"):
                 raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `out` parameter `{expr.base.name}`")
             _check_expr_caps(expr.base, ro, outs, cl, mw, has_rev, line)
         elif isinstance(expr, BinExpr):
@@ -1765,6 +1776,7 @@ def check_module(file_ast):
             out_caps = set()
             mut_caps = set()
 
+            _check_starts(fn, src)
             for p in fn.params:
                 clean_vars.discard(p.name)
                 env_types[p.name] = p.ty
@@ -1792,7 +1804,7 @@ def check_module(file_ast):
                 if cl.kind == "requires":
                     for e in cl.items:
                         _check_old_usage(e, mut_caps, "`old(...)` has no place in a `requires`: a name stands for what is there at entry", src)
-                        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "aligned":
+                        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in SHARED | {"aligned"}:
                             continue
                         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3:
                             g = eval_const_int(e.args[-1], consts, src)

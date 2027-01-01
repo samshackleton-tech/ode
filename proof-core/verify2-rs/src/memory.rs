@@ -18,7 +18,7 @@ use crate::expr::{
 };
 use crate::lists::{Each, Use};
 use crate::parser::ProofStream;
-use crate::state::{FlatKey, FnCtx, SpecVal, SymState};
+use crate::state::{FlatKey, FnCtx, RegionLen, SpecVal, SymState};
 use crate::step::{find_in_runs, val_of_term};
 use crate::word::WordNode;
 
@@ -263,6 +263,47 @@ impl Piece {
         }
     }
 }
+
+impl Says {
+    /// It says that the run given to write number `w`, which has `len`, holds what it held at entry. (`Core.Says.entry`)
+    fn at_entry(&self, w: usize, len: RegionLen) -> bool {
+        let begins = |start: &Row| start.v.is_empty() && start.c.is_zero();
+        match self {
+            Says::Value(SpecVal::InRun(x), start) => *x == w && begins(start),
+            Says::Made(list, _, start) => {
+                let (unit, all) = match len {
+                    RegionLen::Reg(_, each) => (each, 1 << 64),
+                    RegionLen::Const(n) => (n, n as u128),
+                };
+                begins(start) && list.is_of(&SpecVal::InRun(w)) && unit % list.elem == 0 && all <= list.bytes()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The bytes from `lo` to before `hi` of the run number `w` of those given to write are as they were at entry, as many of them as it has (nobody changes one that
+/// lies before or after it): the newest piece that may have some of them has them all, and says so. `quiet`: and they do not depend on what is kept out of the trace. (`Core.asAtEntry`)
+fn as_at_entry(st: &SymState, w: usize, len: RegionLen, lo: &Row, hi: &Row, quiet: bool) -> bool {
+    let Some(p) = st.mem.iter().find(|p| p.area == Area::Out(w) && !p.apart(&st.facts, lo, hi)) else { return false };
+    let from_start = p.lo.v.is_empty() && p.lo.c.is_zero();
+    p.says.iter().any(|x| x.at_entry(w, len)) && (p.quiet || !quiet) && (from_start || at_once(&st.facts, &r_sub(lo, &p.lo)))
+        && (p.hi() == len.row() || at_once(&st.facts, &r_sub(&p.hi(), hi)))
+}
+
+/// The bytes from `lo` to before `hi` of the run given to read whose address the register `base` held at entry are as they were then. They are, but where a run
+/// given to write may have some of them: then it is asked of that run, of its bytes at the same addresses. Of one that is the same array these have the same
+/// numbers; of one that overlaps in any way, numbers by how far the one begins from the other. (`Core.still`)
+pub fn still(ctx: &FnCtx<'_>, st: &SymState, base: usize, lo: &Row, hi: &Row, quiet: bool) -> bool {
+    let shared = |name: &String, how: bool| ctx.fn_decl.shared.iter().any(|(w, r, any)| w == name && *any == how && ctx.arg_reg_idx_by_name.get(r) == Some(&base));
+    ctx.fn_decl.shared.is_empty() || ctx.outs_list.iter().enumerate().all(|(w, o)| {
+        let there = |x: &Row| r_add(x, &r_sub(&r_var(base), &r_var(o.base)));
+        (!shared(&o.name, false) || as_at_entry(st, w, o.len, lo, hi, quiet)) && (!shared(&o.name, true) || as_at_entry(st, w, o.len, &there(lo), &there(hi), quiet))
+    })
+}
+
+/// Why an array is not read where it may have been written.
+pub const MAY_HAVE_CHANGED: &str = "a read of an array that may have bytes in common with one that was changed there";
 
 /// The value that the `n` bytes from `lo` on are, as one: what was there as a whole, with the single bytes written since put
 /// into it; and whether all of it is quiet. `one`: also a list made thing by thing that no definition gives.

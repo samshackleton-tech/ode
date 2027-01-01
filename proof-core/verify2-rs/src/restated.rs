@@ -103,13 +103,13 @@ impl Expr {
         }
     }
 
-    /// A parameter that may not change is what it was: `p1` and `old p1` are one value, and it is written `old p1` here. An array that may change is
+    /// A parameter that is what it was: `p1` and `old p1` are one value, and it is written `old p1` here. An array that may be another (`changed`) is
     /// as long as it was.
-    fn settled(&self, may_change: &[usize]) -> Expr {
+    fn settled(&self, changed: &[usize]) -> Expr {
         match self.view() {
-            (Param(k), _) if !may_change.contains(k) => leaf(Old(*k)),
+            (Param(k), _) if !changed.contains(k) => leaf(Old(*k)),
             (Len, [a @ Expr(Param(_), _)]) => length(a),
-            _ => Expr(self.0.clone(), self.1.iter().map(|e| e.settled(may_change)).collect()),
+            _ => Expr(self.0.clone(), self.1.iter().map(|e| e.settled(changed)).collect()),
         }
     }
 
@@ -1259,8 +1259,10 @@ impl Chosen {
         let p = &self.contract;
         let names = self.arguments(f).ok_or(None)?;
         // When it is called, a parameter and its `old` are one value, and what is required is true.
-        let settled = |es: &[Expr], may_change: &[usize]| es.iter().map(|e| e.settled(may_change)).collect::<Vec<_>>();
-        let (before, after) = (settled(&p.names, &[]), settled(&p.names, &p.may_change));
+        let settled = |es: &[Expr], changed: &[usize]| es.iter().map(|e| e.settled(changed)).collect::<Vec<_>>();
+        // When it returns, other than it was may be what it may change, and an array that may have bytes in common with another.
+        let changed: Vec<usize> = p.may_change.iter().copied().chain(p.shared.iter().flat_map(|(k, j, _)| [*k, *j])).collect();
+        let (before, after) = (settled(&p.names, &[]), settled(&p.names, &changed));
         let mut given = settled(&p.requires, &[]);
         given.retain(|e| e.fixed(0));
         let known = Known { definitions: &self.definitions, restated, takes: &p.takes, returns: None, here: &before, names, given, vars: 0, old: true };
@@ -1274,13 +1276,19 @@ impl Chosen {
         let in_registers = f.args.len() <= if arm { 8 } else { 6 };
         let stack = f.scale.is_none() && p.stack.constant().is_some_and(|n| Int::from(f.stack) <= n);
         // It asks for nothing of the caller but what C and Accord ask for, and the contract requires. An array begins at a multiple of the size
-        // of its elements, and has no byte in common with one that may change.
+        // of its elements, and has no byte in common with one that may change, unless the two may have.
+        let may_share = |j: usize, k: usize| p.shared.iter().any(|&(a, b, _)| (a, b) == (j, k) || (b, a) == (j, k));
         let asks = f.asks.iter().all(|s| self.asked(&known, f, s))
             && f.aligns.iter().all(|(x, a)| array(x).is_some_and(|(_, w)| *a == Int::from(w)))
             && f.disjoint.iter().all(|(x, y, g)| match (array(x), array(y)) {
-                (Some((j, _)), Some((k, _))) => j != k && *g == Int::from(1) && (p.may_change.contains(&j) || p.may_change.contains(&k)),
+                (Some((j, _)), Some((k, _))) => j != k && *g == Int::from(1) && (p.may_change.contains(&j) || p.may_change.contains(&k)) && !may_share(j, k),
                 _ => false,
-            });
+            })
+            // And it lets two arrays have bytes in common where the contract does: one that may change, and one that is only read.
+            && p.shared.iter().all(|(j, k, any)| f.shared.iter().any(|(x, y, how)| match (array(x), array(y)) {
+                (Some((a, _)), Some((b, _))) => any == how && p.may_change.contains(&a) && !p.may_change.contains(&b) && ((a, b) == (*j, *k) || (b, a) == (*j, *k)),
+                _ => false,
+            }));
         let asks_no_more = c_calls && in_registers && stack && asks && f.places.is_empty() && self.reveals(&known, f);
 
         // What was required is still so when it has returned, if `where` gives nothing that may have changed.
@@ -1313,7 +1321,7 @@ impl Chosen {
             Some(Kind::Bool) => below(0, 2),
             _ => false,
         };
-        match p.ensures.iter().position(|e| !self.follows(&known, &result, f, 8, &e.settled(&p.may_change))) {
+        match p.ensures.iter().position(|e| !self.follows(&known, &result, f, 8, &e.settled(&changed))) {
             None if asks_no_more && own && there => Ok(()),
             missing => Err(missing),
         }

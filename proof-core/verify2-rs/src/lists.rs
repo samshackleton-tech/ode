@@ -7,7 +7,7 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Row};
-use crate::accord_read::{atom, s_name, s_num, slist};
+use crate::accord_read::{atom, s_bin, s_name, s_num, slist};
 use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, LIST};
 use crate::memory::{number, Area, Piece, Says};
 use crate::outputs::NO_LIST;
@@ -48,6 +48,18 @@ impl Each {
     /// The array whose own bytes such a list is, one for each thing. (`Core.Each.array?`)
     pub fn array(&self) -> Option<&SpecVal> {
         self.by_index().filter(|v| self.elem == 1 && is_byte_array(v))
+    }
+
+    /// Number `x` of the list is what the array `v` has as its element `x`, of as many bytes as each in the list has. (`Core.Each.isOf`)
+    pub fn is_of(&self, v: &SpecVal) -> bool {
+        let x = s_name(&self.x);
+        let view = |a: &str| match self.elem {
+            1 => Some(slist(vec![atom("index"), s_name(a), x.clone()])),
+            n @ (2 | 4 | 8) => Some(slist(vec![atom("call"), atom(&format!(".u{}", 8 * n)), s_name(a), s_bin("*", s_num(n as u64), x.clone())])),
+            _ => None,
+        };
+        let stands_for = |a: &str| self.env.iter().find(|(name, _)| name == a).map(|(_, u)| u);
+        self.env.iter().any(|(a, _)| *a != self.x && stands_for(a) == Some(v) && view(a).as_ref() == Some(&self.body))
     }
 
     /// Are two such lists of the same text, whatever its names stand for?

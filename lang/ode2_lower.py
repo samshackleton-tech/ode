@@ -8,7 +8,7 @@ Zero pre-2.0 syntax is ever emitted or parsed anywhere in this module.
 from dataclasses import replace
 import hl_ast as H
 from ode2_parse import (
-    SpecFnDecl, call_targets, syntax_nodes, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType,
+    SpecFnDecl, SHARED, call_targets, syntax_nodes, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType,
     PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt, BreakStmt,
     ContinueStmt, ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr,
     IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, rebuilt,
@@ -399,6 +399,8 @@ class DirectLowerer:
             op = expr.op + "32" if expr.bits == 32 else expr.op
             return H.BinOp(op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
         if isinstance(expr, FieldExpr):
+            if expr.field == "start" and isinstance(expr.base, IdentExpr) and isinstance(ctx["env_types"].get(expr.base.name) and ctx["env_types"][expr.base.name].base, RefType):
+                return H.Var(expr.base.name, ln)
             if expr.field == "len":
                 if isinstance(expr.base, IdentExpr) and expr.base.name in ctx["slice_len_map"]:
                     return H.Var(ctx["slice_len_map"][expr.base.name], ln)
@@ -1078,7 +1080,7 @@ class DirectLowerer:
                 }
                 req_fns = _types_of(self.tm.spec_fns, self.tm.consts).fns
                 for e in split_conj_clauses(cl.items):
-                    if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in ("aligned", "disjoint"):
+                    if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in SHARED | {"aligned", "disjoint"}:
                         acc_clauses.append(f"requires {format_expr(self._rw_spec_expr(e, env_types, fold_consts=True))}")
                         continue
                     if bad := sorted(contents_in(e, _given_lengths(env_types)) & out_caps):

@@ -250,6 +250,7 @@ structure Procedure where
   returns : Option Kind := none
   requires : List Expr := []
   mayChange : List Nat := []                   -- the parameters that are named, by their places
+  shared : List (Nat × Nat × Bool) := []       -- two arrays that may have bytes in common: in any way (`may overlap`: `true`), or only as one array (`may be the same`)
   mayReveal : Option (List Expr) := some []    -- `none`: `everything`
   stack : Expr := .num 0                       -- how many bytes of stack it may use
   needs : List String := []                    -- what the processor has to have
@@ -348,6 +349,9 @@ def Procedure.holds (p : Procedure) (arm : Bool) (s : State) (k a : Nat) : Prop 
 /-- Is it in an array that the procedure may change? -/
 def Procedure.inChanged (p : Procedure) (arm : Bool) (s : State) (a : Nat) : Prop := ∃ k ∈ p.mayChange, p.holds arm s k a
 
+/-- May these two arrays have bytes in common, in any way (`any`), or as one array? -/
+def Procedure.mayShare (p : Procedure) (k j : Nat) (any : Bool) : Prop := (k, j, any) ∈ p.shared ∨ (j, k, any) ∈ p.shared
+
 /-- Is it in the `n` bytes of stack that the procedure may use? -/
 def inStack (n : Nat) (s : State) (a : Nat) : Prop := s.reg Ode.RSP - n ≤ a ∧ a < s.reg Ode.RSP
 
@@ -379,8 +383,8 @@ structure Procedure.Called (p : Procedure) (defs : List Definition) (arm : Bool)
   may use, or begins above the address that it returns to. (An array without elements may be anywhere.) -/
   arrays : ∀ (k : Nat) (l : Option Nat) (el : Kind) (b m : Nat), p.takes[k]? = some (Kind.list l el) → p.array arm s k = some (b, m) →
     b + m ≤ 2 ^ 64 ∧ m < 2 ^ 63 ∧ b % el.bytes = 0 ∧ (m = 0 ∨ b + m ≤ s.reg Ode.RSP - n ∨ s.reg Ode.RSP + slot arm ≤ b)
-  /-- What the procedure may change is no part of another array. -/
-  apart : ∀ k ∈ p.mayChange, ∀ j, j ≠ k → ∀ a, p.holds arm s k a → ¬ p.holds arm s j a
+  /-- What the procedure may change is no part of another array, unless the two may overlap, or may be the same and are: with one address and one length. -/
+  apart : ∀ k ∈ p.mayChange, ∀ j, j ≠ k → ∀ a, p.holds arm s k a → p.holds arm s j a → p.mayShare k j true ∨ p.mayShare k j false ∧ p.array arm s k = p.array arm s j
   /-- And no instruction. -/
   code : ∀ a, code a → ¬ p.mayWrite arm n s a ∧ ¬ (s.reg Ode.RSP ≤ a ∧ a < s.reg Ode.RSP + slot arm)
 

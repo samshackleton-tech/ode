@@ -104,7 +104,7 @@ The tool has found a call on which the contract is broken. There is no 1 in `[65
 
 ## Write your own
 
-The folder [`small`](small) has twelve more contracts to start from, each with its source:
+The folder [`small`](small) has fifteen more contracts to start from, each with its source:
 
 | Contract | What the code does | Source |
 |---|---|---|
@@ -117,10 +117,12 @@ The folder [`small`](small) has twelve more contracts to start from, each with i
 | [`index.acc`](small/index.acc) | finds the first byte `b` in `a`, or gives -1 if there is none | [`index.ode`](small/index.ode) |
 | [`load_be.acc`](small/load_be.acc) | reads a 32-bit number, the highest byte first | [`load_be.ode`](small/load_be.ode) |
 | [`mask.acc`](small/mask.acc) | XORs an array with another one of the same length, and its timing shows only how long they are | [`mask.ode`](small/mask.ode) |
+| [`memmove.acc`](small/memmove.acc) | copies an array to another one, which may overlap it in any way | [`memmove.ode`](small/memmove.ode) |
 | [`move.acc`](small/move.acc) | moves bytes from one place of an array to another, where the two may overlap | [`move.ode`](small/move.ode) |
 | [`prefix_sum.acc`](small/prefix_sum.acc) | replaces each number of an array by the sum of all numbers up to it | [`prefix_sum.ode`](small/prefix_sum.ode) |
 | [`reverse.acc`](small/reverse.acc) | turns an array around, in place | [`reverse.ode`](small/reverse.ode) |
 | [`sorted.acc`](small/sorted.acc) | says whether an array is in order | [`sorted.ode`](small/sorted.ode) |
+| [`xor_to.acc`](small/xor_to.acc) | XORs each byte of an array with a key and writes the result to another array, or to the same one | [`xor_to.ode`](small/xor_to.ode) |
 
 1. Say what you want in a contract. The [Accord report](../../paper/ACCORD-LANGUAGE.pdf) describes the language.
 2. Get its ID with `./accord id`.
@@ -141,6 +143,7 @@ The report describes the whole language. So far the tools read contracts of proc
 
 - numbers, with or without a sign, and truth values,
 - arrays of numbers, whose length is part of the contract, as in `[8]u32`, or any number, as in `[]u32`; those whose numbers have a sign are only read,
+- two arrays that may be the same or overlap, where one of them may change and the other one is only read,
 
 and that return a number, a truth value, or nothing. What is required and what is promised can be said with `if`, `and`, `or` and `not`, and what is promised also with `every`, `some`, `sum`, `where`, and definitions. For an array that may change, the contract has to say what all of it is afterwards.
 

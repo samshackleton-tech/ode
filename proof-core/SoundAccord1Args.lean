@@ -679,11 +679,11 @@ theorem Passed.atReturn (P : Passed p c arm names ms) {s : State} {mem' : Nat �
     (olds : (ms.map Arg.place).mapM (valueAt s s.mem) = some vs) (news : (ms.map Arg.place).mapM (valueAt s mem') = some vs')
     (look : ∀ {x v}, x ∈ c.args.map (·.1) → (c.env s).lookup x = some v → env.lookup x = some v) (res : ∀ {κ}, p.returns = some κ → ∃ v, r = some v ∧ κ.has v = true)
     (req : ∀ e ∈ p.requires, True' defs { params := vs, old := vs, names := p.names } e) :
-    Related (atReturn p names) defs (Env.unchanged p.mayChange { params := vs', old := vs, result := r, names := p.names }) env := by
+    Related (atReturn p names) defs (Env.unchanged (changed p) { params := vs', old := vs, result := r, names := p.names }) env := by
   refine (P.related small olds news look res _).with_given fun e m => ?_
   split at m
   · rename_i same
-    have same : p.names.map (·.unchanged p.mayChange) = p.names.map (·.unchanged []) := eq_of_beq same
+    have same : p.names.map (·.unchanged (changed p)) = p.names.map (·.unchanged []) := eq_of_beq same
     obtain ⟨m, f⟩ := List.mem_filter.mp m
     obtain ⟨e, he, rfl⟩ := List.mem_map.mp m
     obtain ⟨n, hn⟩ := (unchanged_has same_kept).mpr (req e he)

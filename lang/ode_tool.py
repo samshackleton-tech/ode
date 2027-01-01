@@ -1179,6 +1179,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "one that a contracted `fn` with `ensures o == f(...)` has filled, `f` being a `spec fn`, or a copy of an array. "
             "Single stores do not make a local array known as a whole: let such a `fn` fill it (not an `inline fn`), or give the called function the numbers."
         )
+    if "may have bytes in common with one that was changed there" in reason:
+        return ("hint: if nothing has written this element yet, the loop's `invariant` has to say so: which elements of the written array are still the `old` ones. "
+                "If something has, read the element before that, or go through the arrays the other way.")
     if "bytes of the frame that are not known words" in reason:
         return "the proof has no matching 32-bit words for this vector read. Scalar slots are tracked separately."
     if "a part of a list that is no array of bytes" in reason:

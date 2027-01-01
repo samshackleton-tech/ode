@@ -42,6 +42,7 @@ def CalleesMeetAt (world : List Program) (ctx : Ctx) (s0 : State) : Prop :=
 
 /-- Callee entry preconditions checked uniformly by `callPreOk`: stack fit, `aligns`, `disjoint`, and `asks`. -/
 structure CallExtra (ctx : Ctx) (s0 st : State) (c : Contract) (d : Nat) (st1 : State) : Prop where
+  one : ctx.contract.shared = [] ∨ c.exclusive = true
   stack : (st.reg RSP : Int) ≤ s0.reg RSP ∧ -(ctx.contract.stackAt s0 : Int) ≤ (st.reg RSP : Int) - s0.reg RSP - d - (c.stackAt st1 : Int)
   aligns : ∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → st1.reg r % al = 0
   disjoint : ∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
@@ -96,21 +97,27 @@ theorem le_div_of_le_sub {a sub div k : Nat} (hdiv : 0 < div) (h : sub + div * k
   rw [Nat.le_div_iff_mul_le hdiv, Nat.mul_comm]
   omega
 
-theorem findRun_spec {s : Sym} {b : Nat} {lenRow : Row} : ∀ {regs : List (Nat × RegionLen)} {k j : Nat}, findRun s b lenRow regs k = some j →
+theorem findRunIn_spec {s : Sym} {b : Nat} {lenRow : Row} : ∀ {regs : List (Nat × RegionLen)} {k j : Nat}, findRunIn s b lenRow regs k = some j →
     ∃ b0 l0, k ≤ j ∧ regs[j - k]? = some (b0, l0) ∧ s.reg b = Lin.var b0 ∧ lenRow = l0.row
-  | [], _, _, h => by simp [findRun] at h
+  | [], _, _, h => by simp [findRunIn] at h
   | (b0, l0) :: more, k, j, h => by
-    simp only [findRun] at h
+    simp only [findRunIn] at h
     split at h
     next hc =>
       injection h with h; subst h
       have hc' : s.reg b = Lin.var b0 ∧ lenRow = l0.row := by simpa using hc
       exact ⟨b0, l0, Nat.le_refl _, by simp, hc'.1, hc'.2⟩
     next =>
-      obtain ⟨b1, l1, hk, hr, e1, e2⟩ := findRun_spec h
+      obtain ⟨b1, l1, hk, hr, e1, e2⟩ := findRunIn_spec h
       refine ⟨b1, l1, by omega, ?_, e1, e2⟩
       have : j - k = (j - (k + 1)) + 1 := by omega
       rw [this, List.getElem?_cons_succ]; exact hr
+
+theorem findRun_spec {ctx : Ctx} {s : Sym} {b j : Nat} {lenRow : Row} {quiet : Bool} (h : findRun ctx s b lenRow quiet = some j) :
+    ∃ b0 l0, ctx.contract.regions[j]? = some (b0, l0) ∧ s.reg b = Lin.var b0 ∧ lenRow = l0.row ∧ still ctx s.facts s.mem j (Lin.const 0) lenRow quiet = true := by
+  obtain ⟨h, hst⟩ := Option.filter_eq_some_iff.mp h
+  obtain ⟨b0, l0, _, hr, e1, e2⟩ := findRunIn_spec h
+  exact ⟨b0, l0, by simpa using hr, e1, e2, hst⟩
 
 theorem regions_args {c : Contract} {b : Nat} {l : RegionLen} (h : (b, l) ∈ c.regions) :
     b ∈ c.argRegs ∧ ∀ lr w, l = .reg lr w → lr ∈ c.argRegs := by
@@ -276,12 +283,12 @@ theorem afterCall_back {c : Contract} {p q : Program} {i : Instr} {st : State} (
     show (if LINK = LINK then (p.base + i.next) % M64 else st.reg LINK) = p.base + i.next
     rw [if_pos rfl, Nat.mod_eq_of_lt hret]
 
-theorem findRunSlice_spec {ctx : Ctx} {s : Sym} {b j : Nat} {lenRow off slen : Row}
-    (h : findRunSlice ctx s b lenRow = some (j, off, slen)) :
+theorem findRunSlice_spec {ctx : Ctx} {s : Sym} {b j : Nat} {lenRow off slen : Row} {quiet : Bool}
+    (h : findRunSlice ctx s b lenRow quiet = some (j, off, slen)) :
     ∃ b0 l0, ctx.contract.regions[j]? = some (b0, l0) ∧
       off = Lin.sub (s.reg b) (Lin.var b0) ∧ slen = lenRow ∧
       plain s.facts off = true ∧ plain s.facts lenRow = true ∧
-      plain s.facts (Lin.sub l0.row (Lin.add off lenRow)) = true := by
+      plain s.facts (Lin.sub l0.row (Lin.add off lenRow)) = true ∧ still ctx s.facts s.mem j off (Lin.add off lenRow) quiet = true := by
   unfold findRunSlice at h
   cases hfr : findRegion (s.reg b) ctx.contract.regions 0 with
   | none => simp [hfr] at h
@@ -296,7 +303,7 @@ theorem findRunSlice_spec {ctx : Ctx} {s : Sym} {b j : Nat} {lenRow off slen : R
       injection h2 with h2 h3
       subst h1 h2 h3
       simp only [Bool.and_eq_true] at hc
-      exact ⟨b0, l0, hr', ho, rfl, hc.1.1, hc.1.2, hc.2⟩
+      exact ⟨b0, l0, hr', ho, rfl, hc.1.1.1, hc.1.1.2, hc.1.2, hc.2⟩
     next => simp at h
 
 /-- What `callerMutAt` finds: where the array lies, that the register points there, and what stands there as one value. -/
@@ -339,12 +346,12 @@ theorem callerMutAt_spec {ctx : Ctx} {s : Sym} {r n : Nat} {a : Area} {o : Int} 
       · cases h
     · cases h
 
-/-- What the state in which a called function starts has in common with the one at the call: its arguments, the runs that this function was given to
+/-- What the state in which a called function starts has in common with the one at the call (`st`): its arguments, the runs that this function was given to
 read, and every byte of an area that does not lie in the frame below the stack pointer. -/
 structure Entered (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) (c : Contract) (s1 : State) : Prop where
   lt : ∀ r ∈ c.argRegs, r < ctx.nreg
   reg : ∀ r ∈ c.argRegs, (s1.reg r : Int) = ev ρ (s.reg r)
-  run : ∀ b0 l0, (b0, l0) ∈ ctx.contract.regions → ∀ k, k < l0.val s0 → s1.mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k)
+  run : ∀ b0 l0, (b0, l0) ∈ ctx.contract.regions → ∀ k, k < l0.val s0 → s1.mem (s0.reg b0 + k) = st.mem (s0.reg b0 + k)
   mem : ∀ (a : Area) (x : Int), a.inside ctx s0 x → (a = .frame → ∀ sp, s.sp = some sp → sp ≤ x) → s1.mem (a.addr ctx s0 x) = st.mem (a.addr ctx s0 x)
   low : ∀ sp, s.sp = some sp → -(ctx.contract.stackAt s0 : Int) ≤ sp
 
@@ -723,7 +730,8 @@ theorem readArg_spec {ctx : Ctx} {c : Contract} {s s' : Sym} {r : Nat} {l : Regi
     (s' = s ∧ ∃ j b0 l0, ctx.contract.regions[j]? = some (b0, l0) ∧
       ((v = .region j ∧ s.reg r = Lin.var b0 ∧ l.rowIn s = l0.row) ∨
        (v = .slice j (Lin.sub (s.reg r) (Lin.var b0)) (l.rowIn s) ∧ plain s.facts (Lin.sub (s.reg r) (Lin.var b0)) = true ∧
-        plain s.facts (l.rowIn s) = true ∧ plain s.facts (Lin.sub l0.row (Lin.add (Lin.sub (s.reg r) (Lin.var b0)) (l.rowIn s))) = true))) ∨
+        plain s.facts (l.rowIn s) = true ∧ plain s.facts (Lin.sub l0.row (Lin.add (Lin.sub (s.reg r) (Lin.var b0)) (l.rowIn s))) = true)) ∧
+      ∃ lo hi, still ctx s.facts s.mem j lo hi = true ∧ ∀ ρ, ev ρ lo = ev ρ (s.reg r) - ρ b0 ∧ ev ρ hi = ev ρ lo + ev ρ (l.rowIn s)) ∨
     (∃ (n : Nat) (cw sp : Int), l.constIn s = some n ∧ s.sp = some sp ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧ frameAt s r = some cw ∧
       ((s' = s ∧ ∃ q : Bool, valueAt ctx s .frame (Lin.const cw) n true s.mem = some (v, q)) ∨
        frameArg s cw n alloc = some (v, s'))) ∨
@@ -732,16 +740,16 @@ theorem readArg_spec {ctx : Ctx} {c : Contract} {s s' : Sym} {r : Nat} {l : Regi
   split at h
   · next j hf =>
     injection h with h; injection h with h1 h2; subst h1 h2
-    obtain ⟨b0, l0, _, hr, e1, e2⟩ := findRun_spec hf
-    exact Or.inl ⟨rfl, j, b0, l0, by simpa using hr, Or.inl ⟨rfl, e1, e2⟩⟩
+    obtain ⟨b0, l0, hr, e1, e2, hst⟩ := findRun_spec hf
+    exact Or.inl ⟨rfl, j, b0, l0, hr, Or.inl ⟨rfl, e1, e2⟩, _, _, hst, fun ρ => by rw [e1, ev_var, ev_const]; omega⟩
   · cases hs : findRunSlice ctx s r (l.rowIn s) with
     | some t =>
       obtain ⟨j, off, n⟩ := t
       rw [hs] at h
       injection h with h; injection h with h1 h2; subst h1 h2
-      obtain ⟨b0, l0, hr, e1, e2, p1, p2, p3⟩ := findRunSlice_spec hs
+      obtain ⟨b0, l0, hr, e1, e2, p1, p2, p3, hst⟩ := findRunSlice_spec hs
       subst e1 e2
-      exact Or.inl ⟨rfl, j, b0, l0, hr, Or.inr ⟨rfl, p1, p2, p3⟩⟩
+      exact Or.inl ⟨rfl, j, b0, l0, hr, Or.inr ⟨rfl, p1, p2, p3⟩, _, _, hst, fun ρ => by rw [ev_add, ev_sub, ev_var]; exact ⟨rfl, rfl⟩⟩
     | none =>
       rw [hs] at h
       cases hci : l.constIn s with
@@ -846,7 +854,7 @@ theorem Entered.readArg {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       semv ctx s0 ρ' v = .bytes ((List.range len).map fun k => (s1.mem (s1.reg r + k)).val) := by
   have hx := N.reg r hr
   have hspec := readArg_spec h; clear h
-  rcases hspec with ⟨hs', j, b0, l0, hreg, h⟩ | ⟨n, cw, sp, hci, hsp, h1, h2, h3, hfa, hfv⟩ | ⟨hs', n, w, o, q, hci, hcm, hsafe⟩
+  rcases hspec with ⟨hs', j, b0, l0, hreg, h, lo, hi, hst, at_⟩ | ⟨n, cw, sp, hci, hsp, h1, h2, h3, hfa, hfv⟩ | ⟨hs', n, w, o, q, hci, hcm, hsafe⟩
   · subst s'
     have hm := List.mem_of_getElem? hreg
     have lt := regions_lt hm
@@ -856,7 +864,8 @@ theorem Entered.readArg {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         (List.range len).map (fun k => (s0.mem (s0.reg b0 + o + k)).val) = (List.range len).map fun k => (s1.mem (s1.reg r + k)).val := fun o ho e =>
       List.map_congr_left fun k hk => by
         have := List.mem_range.mp hk
-        rw [← e, Nat.add_assoc, N.run b0 l0 hm _ (by omega)]
+        have at_ := at_ ρ
+        rw [← e, Nat.add_assoc, N.run b0 l0 hm _ (by omega), (E.still H.facts H.entry H.mem H.pieces hreg hst (k := o + k) (by omega) (by omega) (by omega)).1]
     rcases h with ⟨rfl, e1, e2⟩ | ⟨rfl, p1, p2, p3⟩
     · rw [e1, ev_var, eb] at hx
       rw [e2, el] at hlen
@@ -1504,13 +1513,18 @@ theorem callAlignsOk_sound {ctx : Ctx} {p : Program} {s0 st st1 : State} {ρ : N
 theorem callDisjointOk_sound {ctx : Ctx} {p : Program} {s0 st st1 : State} {ρ : Nat → Int} {s : Sym} {c : Contract} {items rest : Items}
     (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (hspBound : ∀ sp, s.sp = some sp → -(ctx.contract.stackAt s0 : Int) ≤ sp)
     (hreg : ∀ r ∈ c.argRegs, (st1.reg r : Int) = ev ρ (s.reg r)) (h : callDisjointOk ctx s c items = .ok ((), rest)) :
-    ∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L → ∀ bx lx by_ ly, c.bufSpan st1 x = some (bx, lx) → c.bufSpan st1 y = some (by_, ly) →
+    (ctx.contract.shared = [] ∨ c.exclusive = true) ∧ ∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L → ∀ bx lx by_ ly, c.bufSpan st1 x = some (bx, lx) → c.bufSpan st1 y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L := by
-  intro x y L m hL bx lx by_ ly hbx hby
   unfold callDisjointOk at h
   vsplit at h
   · exact (refuse_ok h).elim
   next hf =>
+  have hone : (ctx.contract.shared.isEmpty || c.exclusive) = true := by
+    cases hc : ctx.contract.shared.isEmpty || c.exclusive with
+    | true => rfl
+    | false => simp only [hc, Bool.false_eq_true, ite_false] at h; exact (refuse_ok h).elim
+  refine ⟨(Bool.or_eq_true_iff.mp hone).imp_left List.isEmpty_iff.mp, ?_⟩
+  intro x y L m hL bx lx by_ ly hbx hby
   have hok : argsApart ctx s c x y L = true := by simpa [Nat.ne_of_gt hL] using List.find?_eq_none.mp hf _ m
   unfold argsApart at hok
   split at hok
@@ -1544,8 +1558,6 @@ private theorem Enter.entered {ctx : Ctx} {p q : Program} {s0 st entry : State} 
     fun b0 l0 hm k hk => ?_, fun a x hi hx => mem _ ?_, fun sp' hsp' => by rw [hsp] at hsp'; injection hsp' with hsp'; omega⟩
   · obtain ⟨fit, apart⟩ := E.regionAt hm
     rw [mem _ (by omega)]
-    exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
-      (E.region_notOut hm (Nat.le_add_right _ _) (by omega))
   · have := E.above_call here (cst := d) (by omega) le hi fun ha => hx ha sp hsp
     omega
 
@@ -1635,9 +1647,8 @@ theorem Enter.extra {ctx : Ctx} {p q : Program} {s0 st entry : State} {c : Contr
   have g2 := H.entry RSP ctx.rsp_lt
   have hstack : (st.reg RSP : Int) ≤ s0.reg RSP ∧ -(ctx.contract.stackAt s0 : Int) ≤ (st.reg RSP : Int) - s0.reg RSP - d - (c.stackAt entry : Int) := by omega
   have hreg : ∀ r ∈ c.argRegs, (entry.reg r : Int) = ev ρ (s.reg r) := fun r hr => by rw [(W.arg r hr).2]; exact H.reg r (W.arg r hr).1
-  exact ⟨hstack, callAlignsOk_sound E H hreg h1,
-    callDisjointOk_sound E H (fun sp' h' => by rw [hsp] at h'; cases h'; omega) hreg h3,
-    callAsksOk_sound W E H wf (W.entered E H hsp hstack) h2⟩
+  obtain ⟨one, disjoint⟩ := callDisjointOk_sound E H (fun sp' h' => by rw [hsp] at h'; cases h'; omega) hreg h3
+  exact ⟨one, hstack, callAlignsOk_sound E H hreg h1, disjoint, callAsksOk_sound W E H wf (W.entered E H hsp hstack) h2⟩
 
 theorem callPreOk_sound {ctx : Ctx} {p q : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String} {c : Contract}
     {i : Instr} (E : Setting ctx p s0) (F : Fits ctx st i c) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {items rest items_dj rest_dj : Items}
@@ -2167,6 +2178,27 @@ structure AtCall (ctx : Ctx) (q : Program) (s0 : State) (ρ : Nat → Int) (s : 
   slot : d ≤ st.reg RSP
   entered : Entered ctx s0 ρ s st c entry
 
+/-- Two arrays of the called function of which its contract says that they have no byte in common. -/
+theorem CallExtra.apart {ctx : Ctx} {s0 st : State} {c : Contract} {d : Nat} {e : State} (X : CallExtra ctx s0 st c d e) (h : c.exclusive = true) {x : String} {r : Nat} {n : RegionLen}
+    (hm : (x, r, n) ∈ c.outs) {r' : Nat} {l : RegionLen} (hm' : (r', l) ∈ c.regions) : Apart (e.reg r) (n.val e) (e.reg r') (l.val e) := by
+  unfold Contract.exclusive at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨once, h⟩ := h
+  obtain ⟨m, no, ha⟩ := mem_outsOf.mp hm
+  obtain ⟨y, hb⟩ := mem_regionsOf.mp hm'
+  have h := List.all_eq_true.mp h _ ha
+  simp only [no, decide_false, Bool.false_or] at h
+  have h := List.all_eq_true.mp h _ hb
+  simp only [ne_eq, not_true_eq_false, decide_false, Bool.false_or, Bool.or_eq_true, List.contains_iff_mem] at h
+  have ex := Contract.bufSpan_of once (s := e) ha; have ey := Contract.bufSpan_of once (s := e) hb
+  dsimp only at ex ey h
+  refine apart_of_bytes fun a h1 h2 ⟨h3, h4⟩ => ?_
+  rcases h with h | h
+  · have := X.disjoint _ _ 1 h (by decide) _ _ _ _ ex ey (a - e.reg r) (by omega) (a - e.reg r') (by omega)
+    rw [Nat.div_one, Nat.div_one] at this; omega
+  · have := X.disjoint _ _ 1 h (by decide) _ _ _ _ ey ex (a - e.reg r') (by omega) (a - e.reg r) (by omega)
+    rw [Nat.div_one, Nat.div_one] at this; omega
+
 theorem atCall {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {sp : Int} (H : Holds ctx s0 ρ s st)
     (hsp : s.sp = some sp) {q : Program} {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : AtCall ctx q s0 ρ s st c d entry sp := by
   have esp := ev_isConst (ρ := ρ) hsp
@@ -2184,7 +2216,6 @@ theorem atCall {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ
     fun b0 l0 hm k hk => ?_, fun a x hi hx => mem _ ?_, fun sp' hsp' => by rw [hsp] at hsp'; injection hsp' with hsp'; omega⟩
   · obtain ⟨fit, apart⟩ := E.regionAt hm
     rw [mem _ (by omega)]
-    exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (E.region_notOut hm (Nat.le_add_right _ _) (by omega))
   · have := E.above_call here (cst := d) (by omega) le hi fun ha => hx ha sp hsp
     omega
 
@@ -2263,7 +2294,7 @@ theorem AtCall.pre {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s
   have rd : ∀ y, ctx.contract.inFrame s0 y = true → (ctx.contract.perm s0).read y = true := fun y h => by simp only [Contract.perm, h, Bool.true_or]
   have wr : ∀ y, ctx.contract.inFrame s0 y = true → (ctx.contract.perm s0).write y = true := fun y h => by simp only [Contract.perm, h, Bool.true_or]
   refine ⟨⟨A.enter.rip, A.enter.small, by rw [a5]; omega, by rw [a5]; omega, hq, fun r l m => fit (regions r l m),
-    fun x r n m => ⟨(fit (outs x r n m)).1, (fit (outs x r n m)).2, apart x r n m⟩, outs1,
+    fun x r n m => ⟨(fit (outs x r n m)).1, (fit (outs x r n m)).2, fun r' l m' => Or.inl (apart x r n m r' l m')⟩, outs1,
     A.enter.aligned, A.extra.aligns, A.extra.disjoint, A.extra.asks⟩, fun a ha => ?_, fun a ha => ?_⟩
   · simp only [Contract.perm, Contract.inFrame, Contract.inInout, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, a5] at ha
     rcases ha with ((ha | ha) | ha) | ha
@@ -2629,6 +2660,7 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       (fun x r' m hm => by obtain ⟨rfl, rfl⟩ := single hm; rw [hro_eq]; exact handed.1)
       (by rw [ho]; exact List.pairwise_singleton _ _)
       (fun x r1 m hm r' l m' => by
+        refine X.one.elim (fun one => ?_) fun one => X.apart one hm m'
         obtain ⟨rfl, rfl⟩ := single hm
         have num : ∀ (s : State) (k : Nat), RegionLen.val s (.const k) = k := fun _ _ => rfl
         rw [hro_eq, num]
@@ -2638,7 +2670,7 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           | out w =>
             obtain ⟨nm, r0, size, hw, l0, l1, _⟩ := htgt
             simp only [Area.base, hw] at base
-            have := E.outRegion (List.mem_of_getElem? hw) hreg; rw [num] at this; omega
+            have := E.outRegion_none one (List.mem_of_getElem? hw) hreg; rw [num] at this; omega
           | frame =>
             obtain ⟨_, h1, h2⟩ := htgt
             simp only [Area.base] at base

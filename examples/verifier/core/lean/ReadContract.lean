@@ -237,8 +237,6 @@ theorem loop {α σ : Type} {l : List α} {f : α → σ → Except String (ForI
   | cons a l ih =>
     rw [List.forIn_cons, h a List.mem_cons_self]
     exact ih (fun b hb => h b (List.mem_cons_of_mem _ hb)) _
-theorem idle {α σ : Type} {l : List α} {f : α → σ → Except String (ForInStep σ)} (h : ∀ a ∈ l, ∀ s, f a s = .ok (.yield s)) (s : σ) : forIn l s f = .ok s := by
-  rw [loop (g := fun s _ => s) h]; congr 1; induction l with | nil => rfl | cons a l ih => exact ih fun b hb => h b (List.mem_cons_of_mem _ hb)
 
 /-- What a range adds to the contract. -/
 def bound (s : Contract) (p : Param) : Contract := match p.range with
@@ -365,14 +363,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
       have s1 := small lo hi rfl
       by_cases h0 : lo > 0 <;> by_cases h1 : hi < 2 ^ 64 <;> simp [bound, asParam, Param.isArray, h0, h1, List.forIn_nil] <;> rfl
   simp only [bounds_are small]
-  rw [idle]
-  rotate_left
-  · intro x hx s
-    have hx : x.1 ∈ qs.map asParam := by obtain ⟨p, i⟩ := x; exact (List.mem_zipIdx hx).2.2 ▸ List.getElem_mem _
-    obtain ⟨q, -, e⟩ := List.mem_map.mp hx
-    rw [idle]
-    intro p hp s; rw [← e, flat]; rfl
-  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, run_named]
+  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.zipIdx_nil, List.flatMap_nil, List.filter_nil, List.append_nil, List.eraseDups_nil, List.any_nil, Bool.or_self, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, run_named]
   rw [no_name _ _ (fun e => by cases e <;> rfl)]
   simp only [Bool.not_false, Bool.and_self, ite_true]
   rw [hv]

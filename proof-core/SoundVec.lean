@@ -1603,7 +1603,8 @@ theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
       | some (.region k off) =>
         match Lin.isConst off, ctx.contract.regions[k]? with
         | some c, some (b, l) =>
-          if 0 ≤ c ∧ c % 4 = 0 then do
+          if !still ctx s.facts s.mem k off (Lin.add off (Lin.const (4 * (width : Int)))) then refuse mayHaveChanged
+          else if 0 ≤ c ∧ c % 4 = 0 then do
             entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
             let made := termsOf (s.entryWord (.region k) b) ((List.range width).map (c.toNat / 4 + ·)) s.tab
             pure (made.1, { s with tab := made.2 })
@@ -1632,6 +1633,10 @@ theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
           obtain ⟨r, lr⟩ := rl
           simp only [hc, hrg] at h
           split at h
+          next => exact (refuse_ok h).elim
+          next hst =>
+          replace hst : still ctx s.facts s.mem k off (Lin.add off (Lin.const (4 * (width : Int)))) = true := by simpa using hst
+          split at h
           next hcond =>
             obtain ⟨hc0, hc4⟩ := hcond
             obtain ⟨r_, o_, b0, l0, hw, _, hk, hsub⟩ := findRegion_spec hfr
@@ -1655,9 +1660,9 @@ theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
             have hA : a = s0.reg b0 + c.toNat := ha (s0.reg b0 + c.toNat) (by omega) (by unfold M64 at rfit ⊢; omega)
             have hmem : ∀ m, m < 4 * width → st.mem (s0.reg b0 + c.toNat + m) = s0.mem (s0.reg b0 + c.toNat + m) := by
               intro m hm'
-              apply H.mem
-              · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-              · exact E.region_notOut hm (by omega) (by omega)
+              have eo : ev ρ off = c := ev_isConst hc
+              have := (E.still H.facts H.entry H.mem H.pieces hk' hst (k := c.toNat + m) (by omega) (by omega) (by rw [ev_add, ev_const]; omega)).1
+              rwa [← Nat.add_assoc] at this
             obtain ⟨cr, len, lt, dn⟩ := loadWords_terms (ρ := ρ) H wf
               (fun i T eT okT => Sym.entryWord_step (src := .region k) H wf ⟨b0, l0, hk', rfl, rfl⟩ (fun _ _ => rfl) eT okT) hmem (by omega)
             refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
