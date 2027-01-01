@@ -10,7 +10,7 @@ open Arithmetic
 theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (callFrameTouch ctx s c) st := by
   unfold callFrameTouch
-  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s ρ with
+  induction c.frameReads ++ c.inouts.filterMap (fun (_, r, l) => l.const?.map (r, ·)) generalizing s ρ with
   | nil => exact ⟨ρ, Carried.here H wf⟩
   | cons arg more ih =>
     obtain ⟨r, n⟩ := arg
@@ -26,7 +26,7 @@ theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contra
 
 theorem callFrameTouch_shape (ctx : Ctx) (c : Contract) (s : Sym) : (callFrameTouch ctx s c).shape = s.shape := by
   unfold callFrameTouch
-  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
+  induction c.frameReads ++ c.inouts.filterMap (fun (_, r, l) => l.const?.map (r, ·)) generalizing s with
   | nil => rfl
   | cons arg more ih =>
     obtain ⟨r, n⟩ := arg
@@ -40,7 +40,7 @@ theorem callFrameTouch_shape (ctx : Ctx) (c : Contract) (s : Sym) : (callFrameTo
 
 theorem callFrameTouch_reg (ctx : Ctx) (c : Contract) (s : Sym) : (callFrameTouch ctx s c).reg = s.reg := by
   unfold callFrameTouch
-  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
+  induction c.frameReads ++ c.inouts.filterMap (fun (_, r, l) => l.const?.map (r, ·)) generalizing s with
   | nil => rfl
   | cons arg more ih =>
     obtain ⟨r, n⟩ := arg

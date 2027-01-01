@@ -12,7 +12,7 @@ from ode2_parse import (
     parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
     ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
-    CompExpr, ListExpr, WithExpr, RefExpr, OldExpr, names_in, rebuilt,
+    CompExpr, ListExpr, WithExpr, RefExpr, OldExpr, contents_in, names_in, rebuilt,
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
@@ -23,6 +23,11 @@ from ode2_type import (
 
 class AccErr(ValueError):
     """Error parsing or translating an Ode 2.0 `.acc` contract."""
+
+
+def times(n, k):
+    """`n * k`, as both readers of a contract write it."""
+    return k if n == 1 else ("num", n * k[1]) if k[0] == "num" else ("bin", "*", ("num", n), k)
 
 
 def _array_elem_bytes(ty):
@@ -109,13 +114,12 @@ class Terms(Types):
 
     def element_of(self, x, n, i):
         """Element `i` of an array held as its bytes, `n` for each."""
-        return ("call", f".u{8 * n}", [x, ("num", n * i[1]) if i[0] == "num" else ("bin", "*", ("num", n), i)])
+        return ("call", f".u{8 * n}", [x, times(n, i)])
 
     def with_bytes(self, x, n, puts, env):
         """An array held as its bytes, `n` for each element, with some of its elements replaced: `.u32(k)` for the place says that it is
         four bytes from `k` on."""
-        at = lambda k: ("num", n * k[1]) if k[0] == "num" else ("bin", "*", ("num", n), k)
-        return ("with", x, [(("call", f".u{8 * n}", [at(k)]), v) for k, v in puts])
+        return ("with", x, [(("call", f".u{8 * n}", [times(n, k)]), v) for k, v in puts])
 
     # A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array.
     # What an `if` asks is a test: `test` reads an expression as one, and `lower` reads it as a value.
@@ -194,7 +198,7 @@ class Terms(Types):
             hi = self.lower(e.hi, env) if e.hi else self.lower(FieldExpr(e.base, "len"), env)
             pw = _pack_width(u)
             if pw:
-                lo, hi = (("num", pw * y[1]) if y[0] == "num" else ("bin", "*", ("num", pw), y) for y in (lo, hi))
+                lo, hi = times(pw, lo), times(pw, hi)
             return self.adapt_arr(want, u, ("slice", x, lo, hi))
         if isinstance(e, CallExpr):
             return self.call(e, env, t, want)
@@ -583,14 +587,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
             ib = b.inner.base
             if isinstance(ib, SliceType):
                 eb = _array_elem_bytes(b.inner)
-                if eb != 1:
-                    raise AccErr(
-                        f"contract param `{p.name}`: dynamic slice `[]T` only supports 1-byte `u8` elements "
-                        f"(use fixed-size `[N]T` for multi-byte elements)"
-                    )
                 ln_nm = f"{p.name}_len"
                 slice_len_map[p.name] = ln_nm
-                args.append((p.name, f"{ln_nm} bytes"))
+                args.append((p.name, f"{ln_nm} bytes" if eb == 1 else f"{ln_nm} * {eb} bytes"))
+                cap_elem_bytes[p.name] = eb
                 args.append((ln_nm, "number"))
                 trace.append(ln_nm)
                 if b.mode != "out" and _is_trace_type(p.ty):
@@ -658,7 +658,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                if bad := sorted(names_in(e) & out_caps):
+                if bad := sorted(contents_in(e, slice_len_map) & out_caps):
                     raise AccErr(f"in `requires`, `{bad[0]}` is an `out` array and holds nothing at entry")
                 req_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
                 asks.append(plain.fact(req_ast, env))
@@ -669,10 +669,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                     ln = part[0] if part else e.lhs.name
                     if ln in out_caps or ln in mut_caps:
                         t = env[ln][0]
-                        want = (*t[:2], part[2] - part[1]) if part else t
-                        rhs_t = terms.lower(e.rhs, env, want)
+                        known = part and all(isinstance(x, int) for x in part[1:])
+                        rhs_t = terms.lower(e.rhs, env, (*t[:2], part[2] - part[1]) if known else t)
                         k = t[1] // 8
-                        bounds = (("num", k * part[1]), ("num", k * part[2])) if part else None      # (from which byte to before which)
+                        bounds = part and tuple(times(k, ("num", x) if isinstance(x, int) else plain.lower(x, env)) for x in part[1:])      # (from which byte to before which)
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
                 e = named(e, at_return, consts, places)

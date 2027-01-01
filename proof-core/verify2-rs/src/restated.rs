@@ -6,11 +6,11 @@
 //! `proof-core/Accord1Same.lean` it is proved that a yes is right.
 
 use crate::accord1::{leaf, Chosen, Definition, Expr, Is::*, Kind};
-use crate::accord_read::{s_bin, s_call, s_name, s_num};
+use crate::accord_read::{s_bin, s_call, s_name, s_num, s_times};
 use crate::arith::Int;
 use crate::expr::is_native;
 use crate::lists::parts;
-use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
+use crate::parser::{ArgKind, DefDecl, Extent, FnDecl, Mode, SExpr};
 use num_traits::ToPrimitive;
 use std::collections::HashMap;
 
@@ -32,6 +32,11 @@ fn not(e: &Expr) -> Expr {
 
 fn len(a: &Expr) -> Expr {
     Expr(Len, vec![a.clone()])
+}
+
+/// The length of an array, as `settled` writes it.
+fn length(a: &Expr) -> Expr {
+    len(&if let Param(k) = a.0 { leaf(Old(k)) } else { a.clone() })
 }
 
 fn element(a: &Expr, v: usize) -> Expr {
@@ -98,10 +103,12 @@ impl Expr {
         }
     }
 
-    /// A parameter that may not change is what it was: `p1` and `old p1` are one value, and it is written `old p1` here.
+    /// A parameter that may not change is what it was: `p1` and `old p1` are one value, and it is written `old p1` here. An array that may change is
+    /// as long as it was.
     fn settled(&self, may_change: &[usize]) -> Expr {
-        match self.0 {
-            Param(k) if !may_change.contains(&k) => leaf(Old(k)),
+        match self.view() {
+            (Param(k), _) if !may_change.contains(k) => leaf(Old(*k)),
+            (Len, [a @ Expr(Param(_), _)]) => length(a),
             _ => Expr(self.0.clone(), self.1.iter().map(|e| e.settled(may_change)).collect()),
         }
     }
@@ -577,6 +584,11 @@ impl<'a> Known<'a> {
     fn sum_there<'s>(&'s self, depth: usize, s: &'s SExpr) -> Sum<Part<'s>> {
         let part = |s| self.sum_there(depth, s);
         let one = || Sum::one(Part::There(s));
+        // how many elements an array has that has so many bytes for each
+        let length = |x, each: &Int| match self.means(x) {
+            Some(Array(a, w)) if *w > 0 && *each == Int::from(*w) => self.length(a).filter(|_| depth > 0).map_or_else(|| Sum::one(Part::Length(a)), Sum::known),
+            _ => one(),
+        };
         match parts(s) {
             ("num", _) => num(s).map_or_else(one, Sum::known),
             ("name", _) => match self.means(s) {
@@ -586,15 +598,16 @@ impl<'a> Known<'a> {
                 }
                 _ => one(),
             },
-            ("call", [f, x]) if is(f, "len") => match self.means(x) {
-                Some(Array(a, 1)) => self.length(a).filter(|_| depth > 0).map_or_else(|| Sum::one(Part::Length(a)), Sum::known),
-                _ => one(),
-            },
+            ("call", [f, x]) if is(f, "len") => length(x, &Int::from(1)),
             ("bin", [o, a, b]) => match (o.as_atom().unwrap_or(""), num(a), num(b)) {
                 ("+", ..) => part(a).plus(part(b)),
                 ("-", ..) => part(a).less(part(b)),
                 ("*", _, Some(n)) => part(a).times(&n),
                 ("*", Some(n), _) => part(b).times(&n),
+                ("/", _, Some(n)) => match parts(a) {
+                    ("call", [f, x]) if is(f, "len") => length(x, &n),
+                    _ => one(),
+                },
                 _ => one(),
             },
             _ => one(),
@@ -644,6 +657,7 @@ impl<'a> Known<'a> {
     fn part(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
         let inside = || match e.view() {
             (Here(k), _) => self.closed().offset(depth, self.here.get(*k)?, s),
+            _ if matches!(parts(s), ("ifx", _)) => self.by_side(depth, e, s),
             (Use(k), args) => {
                 let (inside, e, s) = self.inside(depth, *k, args, s)?;
                 inside.offset(depth, e, s)
@@ -662,7 +676,24 @@ impl<'a> Known<'a> {
         self.by_form(depth, e, s).or_else(same).or_else(inside)
     }
 
-    /// The same where both are one operation, or a choice, or this is the lowest bytes of what has a name.
+    /// The same of a choice there: it is so on each side of it. What is given may rule out some of the cases in which a side is taken, or all.
+    fn by_side(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
+        let ("ifx", [test, yes, no]) = parts(s) else { return None };
+        let side = |(t, s)| {
+            let mut may = cases(test, t);
+            may.retain(|facts| !self.given.iter().any(|g| self.shows(depth, facts, false, g)));
+            let is = |so: bool, c: &Expr| may.iter().all(|facts| self.shows(depth, facts, so, c));
+            (!may.is_empty()).then(|| match e.view() {
+                (If, [c, a, _]) if is(true, c) => self.offset(depth, a, s),
+                (If, [c, _, b]) if is(false, c) => self.offset(depth, b, s),
+                _ => self.offset(depth, e, s),
+            })
+        };
+        let all: Vec<_> = if few(test) { [(true, yes), (false, no)].into_iter().filter_map(side).collect() } else { Vec::new() };
+        all.first()?.clone().filter(|_| all.iter().all(|n| *n == all[0]))
+    }
+
+    /// The same where both are one operation, or this is the lowest bytes of what has a name.
     fn by_form(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
         let same = |yes: bool| yes.then(|| Int::from(0));
         match (parts(s), e.view()) {
@@ -697,17 +728,6 @@ impl<'a> Known<'a> {
                 },
                 _ => None,
             },
-            // each case of the test shows which of the two it is, and it is the same in all
-            (("ifx", [test, x, y]), (If, [c, a, b])) if few(test) => {
-                let side = |(v, x)| cases(test, v).into_iter().map(move |facts| (facts, x));
-                let mut all = [(true, x), (false, y)].into_iter().flat_map(side).map(|(facts, x)| match self.shows(depth, &facts, true, c) {
-                    true => self.offset(depth, a, x),
-                    false if self.shows(depth, &facts, false, c) => self.offset(depth, b, x),
-                    false => None,
-                });
-                let first = all.next()??;
-                all.all(|n| n.as_ref() == Some(&first)).then_some(first)
-            }
             _ => None,
         }
     }
@@ -993,6 +1013,22 @@ impl<'a> Known<'a> {
         taken_apart.iter().any(|cases| cases.iter().all(|facts| self.shows(DEPTH, &[&facts[..], &together].concat(), true, e)))
     }
 
+    /// Is `s` the number `e`, or one that is equal to it by what is given?
+    fn equals(&self, e: &Expr, s: &SExpr) -> bool {
+        let other = |g: &Expr| match g.view() {
+            (Op("="), [x, y]) => x == e && self.number(DEPTH, y, s) || y == e && self.number(DEPTH, x, s),
+            _ => false,
+        };
+        self.number(DEPTH, e, s) || self.given.iter().any(other)
+    }
+
+    /// Is `t` one of the numbers from `lo` on and before `hi`, by what is given?
+    fn between(&self, t: &Expr, lo: &SExpr, hi: &SExpr) -> bool {
+        let from = |g: &Expr| matches!(g.view(), (Op("<="), [x, m]) if m == t && self.equals(x, lo));
+        let before = |g: &Expr| matches!(g.view(), (Op("<"), [m, x]) if m == t && self.equals(x, hi));
+        (is_num(lo, 0) && self.natural(t) || self.given.iter().any(from)) && self.given.iter().any(before)
+    }
+
     // --- Arrays ---
 
     /// Is `s` element `v0` of the list `e`, of `n` numbers of `w` bytes each?
@@ -1058,15 +1094,16 @@ impl Chosen {
     fn arguments(&self, f: &FnDecl) -> Option<HashMap<String, Means>> {
         let (mut names, mut args) = (HashMap::new(), f.args.iter());
         for (k, kind) in self.contract.takes.iter().enumerate() {
-            let (a, changes, old) = (args.next()?, self.contract.may_change.contains(&k), leaf(Old(k)));
+            let (a, old) = (args.next()?, leaf(Old(k)));
+            let does = if self.contract.may_change.contains(&k) { Mode::Inout } else { Mode::Read };
             let means = match (kind, &a.kind) {
-                (Kind::List(None, of), ArgKind::Bytes(length)) if **of == Kind::Unsigned(1) && !changes => {
+                (Kind::List(None, of), ArgKind::Array(mode, Extent::Given(length, each))) if **of == Kind::Unsigned(*each) && *mode == does => {
                     args.next().filter(|l| l.name == *length && l.kind == ArgKind::Number)?;
                     names.insert(length.clone(), Means::number(len(&old)));
-                    Array(old, 1)
+                    Array(old, *each)
                 }
-                (Kind::List(Some(n), of), ArgKind::BytesConst(m) | ArgKind::Inout(m)) => match **of {
-                    Kind::Unsigned(w) if *n > 0 && n.checked_mul(w) == Some(*m) && changes == matches!(a.kind, ArgKind::Inout(_)) => Array(old, w),
+                (Kind::List(Some(n), of), ArgKind::Array(mode, Extent::Const(size))) if *mode == does => match **of {
+                    Kind::Unsigned(w) if *n > 0 && n.checked_mul(w) == Some(*size) => Array(old, w),
                     _ => return None,
                 },
                 (Kind::Unsigned(8), ArgKind::Number) => Means::number(old),
@@ -1122,47 +1159,75 @@ impl Chosen {
         named && f.trace_exprs.iter().all(is_shown)
     }
 
-    /// Does this promise follow from those that are there? `result`: the same as is known, and the name of the result.
-    fn follows(&self, known: &Known, result: &Known, f: &FnDecl, depth: usize, e: &Expr) -> bool {
+    /// Does this promise follow from those that are there, where this is known? `result`: the name of the result there, and what it stands for.
+    fn follows(&self, known: &Known, result: &Option<(String, Means)>, f: &FnDecl, depth: usize, e: &Expr) -> bool {
         let Some(depth) = depth.checked_sub(1) else { return false };
-        let follows = |e: &Expr| self.follows(known, result, f, depth, e);
-        let truth = || leaf(Truth(true));
+        let follows = |known: &Known, e: &Expr| self.follows(known, result, f, depth, e);
+        let truth = |t: &Expr| known.sure(DEPTH, t) == Some(Sure::Truth);
         let equation = |y: Expr| self.contract.returns == Some(Kind::Unsigned(8)) && f.returns.as_ref().is_some_and(|s| known.gives(&y, s));
-        result.promised(e, &f.post_facts)
+        let mut named = known.clone();
+        named.names.extend(result.clone());
+        named.promised(e, &f.post_facts)
             || e.result().is_some_and(equation)
+            || known.given.contains(e)
             || match e.view() {
-                (If, [c, a, b]) if *a != truth() && *b != truth() => {
-                    follows(&Expr(If, vec![c.clone(), a.clone(), truth()])) && follows(&Expr(If, vec![c.clone(), truth(), b.clone()]))
+                (Truth(b), _) => *b,
+                (If, [t, a, b]) => {
+                    let (yes, part) = (leaf(Truth(true)), |a: &Expr, b: &Expr| Expr(If, vec![t.clone(), a.clone(), b.clone()]));
+                    *a != yes && *b != yes && follows(known, &part(a, &yes)) && follows(known, &part(&yes, b))
+                        || truth(t) && follows(&known.and(t.known(true)), a) && follows(&known.and(t.known(false)), b)
                 }
-                (Op("and"), [a, b]) => follows(a) && follows(b),
-                (Here(k), _) => result.here.get(*k).is_some_and(follows),
-                (Op("="), [x, y]) => self.written(known, f, x, y) || self.written(known, f, y, x),
-                (Through("every"), [a @ Expr(Param(_), _), body]) => follows(&through("every", &number(0), &len(a), body.at(0, a))),
-                // of each element of an array that may change
-                (Through("every"), [Expr(Op("..<"), range), Expr(Op("="), two)]) if range[0] == number(0) => match two[0].view() {
-                    (Index, [a @ Expr(Param(k), _), i]) if *i == leaf(Var(0)) => match known.array(&leaf(Old(*k))) {
-                        Some((Some(n), _)) => {
-                            let whole = range[1] == len(a) || range[1].constant() == Some(Int::from(n));
-                            whole && self.written(known, f, a, &through("list", &number(0), &number(n), two[1].clone()))
-                        }
-                        _ => false,
-                    },
-                    _ => false,
-                },
+                (Op("and"), [a, b]) => follows(known, a) && follows(known, b),
+                (Op("or"), [a, b]) => truth(a) && follows(&known.and(a.known(false)), b) || truth(b) && follows(&known.and(b.known(false)), a),
+                (Here(k), _) => known.here.get(*k).is_some_and(|e| follows(&known.closed(), e)),
+                (Op("="), [x, y]) => {
+                    self.equal(known, f, &follows, x, y) || self.equal(known, f, &follows, y, x) || x == y && known.sure(DEPTH, x).is_some()
+                }
+                (Through("every"), [Expr(Op("..<"), range), body]) => {
+                    let (lo, hi, v) = (&range[0], &range[1], leaf(Var(known.vars)));
+                    let inside = Known { vars: known.vars + 1, ..known.clone() }.and(vec![op("<=", lo, &v), op("<", &v, hi)]);
+                    range.iter().all(|e| e.fixed(known.vars) && known.sure(DEPTH, e) == Some(Sure::Number))
+                        && known.names.values().all(|means| means.fixed(known.vars))
+                        && follows(&inside, body)
+                }
+                (Through("every"), [a, body]) => {
+                    known.array(a).is_some() && follows(known, &through("every", &number(0), &length(a), body.at(known.vars, a)))
+                }
                 _ => false,
+            }
+    }
+
+    /// Are these equal? Two arrays are if they are as long as each other, and each element is the same.
+    fn equal(&self, known: &Known, f: &FnDecl, follows: &dyn Fn(&Known, &Expr) -> bool, x: &Expr, y: &Expr) -> bool {
+        let long = |n: &Expr| follows(known, &op("=", &length(x), n));
+        let each = |n: &Expr, y: &Expr| follows(known, &through("every", &number(0), n, op("=", &element(x, known.vars), y)));
+        self.written(known, f, x, y)
+            || self.stands(known, f, x, y)
+            || match y.view() {
+                (If, [c, a, b]) => follows(known, &Expr(If, vec![c.clone(), op("=", x, a), op("=", x, b)])),
+                _ if known.array(x).is_none() => false,
+                (Through("list"), [Expr(Op("..<"), range), body]) => range[0] == number(0) && long(&range[1]) && each(&range[1], body),
+                _ => known.array(y).is_some() && long(&length(y)) && each(&length(x), &element(y, known.vars)),
             }
     }
 
     /// Is `x` an array that may change, and are its bytes there those of `y`?
     fn written(&self, known: &Known, f: &FnDecl, x: &Expr, y: &Expr) -> bool {
         let Param(k) = x.0 else { return false };
-        let array = known.names.iter().find(|(_, m)| matches!(m, Array(Expr(Old(j), _), _) if *j == k));
-        match (known.array(&leaf(Old(k))), array) {
-            (Some((Some(n), w)), Some((array, _))) if self.contract.may_change.contains(&k) => {
-                f.ensures.iter().any(|(run, lo, hi, value)| run == array && is_num(lo, 0) && is_num(hi, n * w) && known.bytes(DEPTH, n, w, y, value))
-            }
-            _ => false,
-        }
+        let Some((Some(n), w)) = known.array(&leaf(Old(k))) else { return false };
+        f.ensures.iter().any(|(run, lo, hi, value)| {
+            known.names.get(run) == Some(&Array(leaf(Old(k)), w)) && is_num(lo, 0) && is_num(hi, n * w) && known.bytes(DEPTH, n, w, y, value)
+        })
+    }
+
+    /// Is `x` an element of an array that may change, and is `y` what it is there?
+    fn stands(&self, known: &Known, f: &FnDecl, x: &Expr, y: &Expr) -> bool {
+        let (Index, [Expr(Param(k), _), t]) = x.view() else { return false };
+        let Some((_, w)) = known.array(&leaf(Old(*k))) else { return false };
+        f.ensures.iter().any(|(run, from, _, value)| {
+            let said = things(w, from, value).filter(|_| known.names.get(run) == Some(&Array(leaf(Old(*k)), w)));
+            said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).number(DEPTH, y, b))
+        })
     }
 
     /// **Does the contract `f`, whose definitions are `restated`, promise all that this one promises, and ask for no more?** If a promise is
@@ -1199,7 +1264,6 @@ impl Chosen {
         let given = if before == after { known.given.clone() } else { Vec::new() };
         let known = Known { returns: p.returns.as_ref(), here: &after, given, ..known.clone() };
         // The result has a name of its own, and is there as a number of at least 32 bits. Of fewer, it has to be promised that it fits.
-        let mut result = known.clone();
         let name = f.result.clone().or_else(|| f.returns.as_ref().map(|_| "result".to_string()));
         let means = match p.returns {
             Some(Kind::Unsigned(8)) => Some(Means::number(leaf(Returned))),
@@ -1209,8 +1273,8 @@ impl Chosen {
             _ => None,
         };
         let own = name.as_ref().is_none_or(|x| !known.names.contains_key(x));
-        result.names.extend(name.clone().zip(means));
-        let is_result = |s: &SExpr| name.as_ref().is_some_and(|x| *s == s_name(x));
+        let result = name.zip(means);
+        let is_result = |s: &SExpr| result.as_ref().is_some_and(|(x, _)| *s == s_name(x));
         let more = |s: &SExpr, up: usize| match parts(s) {
             ("bin", [o, x, m]) => is(o, "+64") && is_num(m, up) && is_result(x),
             _ => up == 0 && is_result(s),
@@ -1230,6 +1294,20 @@ impl Chosen {
             None if asks_no_more && own && there => Ok(()),
             missing => Err(missing),
         }
+    }
+}
+
+/// What an `ensures` says of an array of numbers of `w` bytes, from byte `from` on, where it does so one by one: number `v` of them is `b`, for each
+/// `v` from `lo` on and before `hi`.
+fn things<'s>(w: usize, from: &SExpr, value: &'s SExpr) -> Option<(&'s SExpr, &'s SExpr, &'s SExpr, &'s SExpr)> {
+    let list = match parts(value) {
+        ("call", [f, m, list]) if is(f, "le_bytes") && is_num(m, w) => list,
+        _ if w == 1 => value,
+        _ => return None,
+    };
+    match parts(list) {
+        ("each", [b, v, lo, hi]) if *from == s_times(w, lo.clone()) => Some((v, b, lo, hi)),
+        _ => None,
     }
 }
 
@@ -1265,7 +1343,10 @@ fn has_value(f: &FnDecl, s: &SExpr) -> bool {
     match parts(s) {
         ("num", _) => true,
         ("name", [x]) => f.args.iter().any(|a| is(x, &a.name) && a.kind == ArgKind::Number),
-        ("bin", [o, a, b]) => has_value(f, a) && (["+", "*", "+64"].iter().any(|plus| is(o, plus)) && has_value(f, b) || is(o, "%") && num(b).is_some_and(|m| m > Int::from(0))),
+        ("bin", [o, a, b]) => {
+            let any = |signs: &[&str]| signs.iter().any(|sign| is(o, sign));
+            has_value(f, a) && (any(&["+", "*", "+64"]) && has_value(f, b) || any(&["%", "/"]) && num(b).is_some_and(|m| m > Int::from(0)))
+        }
         _ => false,
     }
 }

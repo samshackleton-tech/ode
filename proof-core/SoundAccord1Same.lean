@@ -1727,8 +1727,26 @@ theorem Related.sumThere (R : Related K defs E env) {fuel : Nat} : ∀ {s : SExp
     obtain ⟨m, rfl, tot⟩ := out ms h
     rw [← tot]; simpa [Ode.binop] using e.symm
   | case11 => intro v i; exact .one i
-  | case12 => intro v i; exact .one i
+  | case12 o _ _ _ ho f x m a w hx c =>
+    intro v i
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at c
+    obtain ⟨⟨rfl, rfl⟩, pos⟩ := c
+    cases eq_of_beq ho
+    obtain ⟨y, z, hy, hz, e⟩ := i.bin
+    cases hz.num.1
+    obtain ⟨_, there, bs, vs, rfl, _, has, len, _⟩ := R.names hx
+    obtain ⟨l, hl, rfl⟩ := hy.len
+    cases hl.name.symm.trans there
+    obtain rfl : v = .int vs.length := by
+      simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at e
+      rw [if_pos (by omega)] at e
+      injection e with e; rw [← e, len, Int.natCast_mul, Int.mul_ediv_cancel_left _ (by omega)]
+    exact .named R (by rw [Int.sub_zero]; simpa using has.len)
   | case13 => intro v i; exact .one i
+  | case14 => intro v i; exact .one i
+  | case15 => intro v i; exact .one i
+  | case16 => intro v i; exact .one i
+  | case17 => intro v i; exact .one i
 
 theorem take_right {off : Expr → SExpr → Option Int} (O : Shift defs E olds env off) {k : Int} {e : Expr} : ∀ {m m' : List (Int × Part)} {vs : List Ode.Val} {c : Int}, take off k e m = some (c, m') → Parts olds env defs E m vs →
     ∃ (n : Int) (vs' : List Ode.Val), Has defs E e (.int (n - c)) ∧ Parts olds env defs E m' vs' ∧ ∀ ms' : List Int, vs' = ms'.map .int → ∃ ms : List Int, vs = ms.map .int ∧ total m ms = k * n + total m' ms'
@@ -3378,6 +3396,30 @@ theorem offset_shows : ∀ (fuel : Nat),
       · obtain ⟨x, hx, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨n, rfl, hn⟩ := O R.closed h i
         exact ⟨n, rfl, Has.here (by rw [R.here]; exact hx) hn⟩
+      · -- of a choice, by each side of it that may be
+        rename_i t a b _
+        split at h
+        · have all := agreed_all h
+          have side {v : Bool} {l : SExpr} (m : (v, l) ∈ [(true, a), (false, b)]) (ht : Is olds env t (.bool v)) {u : Ode.Val} (hl : Is olds env l u) : ∃ n : Int, u = .int n ∧ Has defs E e (.int (n - d)) := by
+            obtain ⟨A, mA, hA⟩ := cases_right v t (.of_value ht)
+            have may : A ∈ (cases v t).filter fun A => !K.given.any (shows defs olds fuel K A false) := List.mem_filter.mpr ⟨mA, by
+              simp only [Bool.not_eq_true', List.any_eq_false]
+              intro g mg out
+              cases (S R out hA).unique (R.given mg).2⟩
+            have h := all _ (List.mem_filterMap.mpr ⟨_, m, if_neg fun none => by rw [List.isEmpty_iff.mp none] at may; cases may⟩)
+            obtain ⟨n, rfl, hn⟩ := O R h hl
+            refine ⟨n, rfl, ?_⟩
+            split at hn
+            · split at hn
+              · rename_i h1; exact (S R (List.all_eq_true.mp h1 _ may) hA).ite (by simpa using hn)
+              · split at hn
+                · rename_i h1; exact (S R (List.all_eq_true.mp h1 _ may) hA).ite (by simpa using hn)
+                · exact hn
+            · exact hn
+          rcases i.ifx with ⟨ht, i⟩ | ⟨ht, i⟩
+          · exact side (by simp) ht i
+          · exact side (by simp) ht i
+        · cases h
       · obtain ⟨⟨K', e', s'⟩, hi, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨E', env', R', i', out⟩ := inner_right R (O R) (S R) hi i
         obtain ⟨n, rfl, hn⟩ := O R' h i'
@@ -3397,22 +3439,6 @@ theorem offset_shows : ∀ (fuel : Nat),
         · rename_i c
           obtain ⟨n, rfl, hn⟩ := O R h i
           exact ⟨n, rfl, at_right (array_closed c) (by rw [R.vars]; exact hn)⟩
-        · cases h
-      · rename_i c x y t a b
-        split at h
-        · have all := agreed_all h
-          have side {v : Bool} {l : SExpr} (m : (v, l) ∈ [(true, a), (false, b)]) (ht : Is olds env t (.bool v)) {u : Ode.Val} (hl : Is olds env l u) : ∃ n : Int, u = .int n ∧ Has defs E (.ite c x y) (.int (n - d)) := by
-            obtain ⟨A, mA, hA⟩ := cases_right v t (.of_value ht)
-            have h := all _ (List.mem_flatMap.mpr ⟨_, m, List.mem_map.mpr ⟨A, mA, rfl⟩⟩)
-            dsimp only at h
-            split at h
-            · rename_i h1; obtain ⟨n, rfl, hn⟩ := O R h hl; exact ⟨n, rfl, (S R h1 hA).ite (by simpa using hn)⟩
-            · split at h
-              · rename_i h1; obtain ⟨n, rfl, hn⟩ := O R h hl; exact ⟨n, rfl, (S R h1 hA).ite (by simpa using hn)⟩
-              · cases h
-          rcases i.ifx with ⟨ht, i⟩ | ⟨ht, i⟩
-          · exact side (by simp) ht i
-          · exact side (by simp) ht i
         · cases h
       · cases h
     · intro K E env R A yes e h hA

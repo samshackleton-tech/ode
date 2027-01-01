@@ -836,7 +836,7 @@ private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : Frame
       c.outs.foldl (fun acc (_, r, n) =>
         match frameAt s r with
         | some off =>
-          let indexed := (indexedRuns t).any fun fr => fr.off == off && fr.bytes == n
+          let indexed := (indexedRuns t).any fun fr => fr.off == off && n.const? == some fr.bytes
           record acc off pc (if indexed then "indexed" else cells)
         | none => acc) notes
   | _, _ => notes

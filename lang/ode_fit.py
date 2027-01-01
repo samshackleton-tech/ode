@@ -583,7 +583,7 @@ class Reader:
         for r in (x for clause in c.contracts if clause.kind == "requires" for x in clause.items):
             if isinstance(r, P.CallExpr) and isinstance(r.callee, P.IdentExpr) and r.callee.name == "aligned": continue
             if isinstance(r, P.CallExpr) and isinstance(r.callee, P.IdentExpr) and r.callee.name == "disjoint" and len({format_expr(a) for a in r.args[:-1]}) == len(r.args) - 1: continue
-            if P.names_in(r) & out_names: self.bad("in `requires`, an `out` array holds nothing at entry")
+            if P.contents_in(r, {p.name for p in c.params if isinstance(p.ty.base, P.RefType) and isinstance(p.ty.base.inner.base, P.SliceType)}) & out_names: self.bad("in `requires`, an `out` array holds nothing at entry")
             rows += self.split(r, env, rows)[0]
             reqs.append(r)
         paths = [[]]

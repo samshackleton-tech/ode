@@ -592,8 +592,8 @@ fn f(out dst: [4]u8, src: [8]u8) ensures dst == [src[i] for i in 0..4] stack(0) 
     for i in 0..4 invariant dst[0..i] == src[1..i + 1] { dst[i] := src[i] }
 }
 """),
-            ("multibyte_dynamic_slice", """
-fn f(a: []u16) -> u64 ensures result == 0 stack(0) { return 0 }
+            ("slice_of_truths", """
+fn f(a: []bool) -> u64 ensures result == 0 stack(0) { return 0 }
 """),
             ("reserved_ode2_prefix", """
 spec fn __ode2_elem_f(a: []u8, o: nat) -> u64 { 0 }

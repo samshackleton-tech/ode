@@ -88,8 +88,8 @@ def linesOf (c : Contract) : List String :=
   let line (ws : List String) := " ".intercalate ws
   let n := fun (k : Nat) => toString k
   (c.args.map fun (x, k) => line (["arg", x] ++ match k with
-    | .number => ["number"] | .bytes len => ["bytes", len] | .bytesConst k => ["bytes", n k]
-    | .out k => ["out", n k] | .inout k => ["inout", n k])) ++
+    | .number => ["number"]
+    | .array m e => [match m with | .read => "bytes" | .out => "out" | .inout => "inout", match e with | .const k => n k | .given len 1 => len | .given len w => line [len, n w]])) ++
   c.needs.map (fun w => line ["needs", w]) ++
   c.asks.map (fun e => line ["ask", shown e]) ++
   c.decreases.toList.map (fun x => line ["fndecreases", x]) ++

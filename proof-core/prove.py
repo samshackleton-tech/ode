@@ -1612,6 +1612,22 @@ class Prover:
         cut = [0, *_item_ends(proof)][item]
         return pc, cut, choices
 
+    def _try_beside(self, proof, rep, goal, facts, allow_split, split_depth, in_spec):
+        """An instruction was asked whether its bytes lie in a stretch of memory, and they do not. It is shown before the instruction that they lie
+        beside it, as many bytes as it may have: then the verifier passes that stretch by."""
+        at = self._before_cut(proof, rep)
+        for size in (64, 32, 16, 8, 4, 2, 1) if at is not None else ():
+            row = klin.Lin([(n, -c) for n, c in goal.c], -goal.k - size)
+            if refutation(facts + [negation(row)]) is None: continue
+            cand = proof[:at[1]] + [f"t at {at[0]}", "K " + row_text(dict(row.c), row.k)]
+            ans = parse_reply(self.ask(cand))
+            if ans.raw == rep.raw: continue
+            with self.speculative(restore_diag=True) as ok:
+                done = self._solve_from(cand, ans, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                if done is not None: ok[0] = True
+                return done
+        return None
+
     def _try_choices(self, proof, rep, goal, allow_split, split_depth, in_spec):
         """Take apart one of the choices known where `rep` began, newest first (`t either k`), or show `goal` before the instruction."""
         cuts = [0, *_item_ends(proof)]
@@ -1823,7 +1839,7 @@ class Prover:
         return ans
 
     def note(self, proof, said):
-        if os.environ.get("PROVE_TRACE"): print(f"-- after {len(proof)} lines ({[l for l in proof if l.startswith('t ')][-6:]}): {said.splitlines()[0]}", file=sys.stderr)
+        if os.environ.get("PROVE_TRACE"): print(f"-- after {len(proof)} lines ({[l for l in proof if l.startswith('t ')][-6:]}): {said if os.environ['PROVE_TRACE'] == '2' else said.splitlines()[0]}", file=sys.stderr)
 
     def fail(self, proof, said, force=False, in_spec=False):
         """Record a branch failure, preserving the furthest partial proof reached across backtracking.
@@ -2109,7 +2125,9 @@ class Prover:
                                     break
                             if next_rep is not None:
                                 continue
-                    done_c = self._try_choices(proof, rep, goals[0] if what == "entail" else None, allow_split, split_depth, in_spec)
+                    done_c = self._try_beside(proof, rep, goals[0], facts, allow_split, split_depth, in_spec) if what == "entail" else None
+                    if done_c is None:
+                        done_c = self._try_choices(proof, rep, goals[0] if what == "entail" else None, allow_split, split_depth, in_spec)
                     if done_c is not None:
                         return done_c
                     self.fail(proof, said, in_spec=in_spec); return None

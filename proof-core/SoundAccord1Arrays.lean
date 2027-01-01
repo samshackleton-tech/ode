@@ -324,4 +324,157 @@ theorem bytes_right {defs : List Definition} {olds : List Def} {fuel : Nat} : �
           | _ => simp [Ode.builtin] at hb
         · cases h
 
+/-! ## Elements, one by one -/
+
+/-- A list that is made one by one has a thing for each number from its first to before its last. -/
+theorem Is.each {olds : List Def} {env : List (String × Ode.Val)} {x : String} {b lo hi : SExpr} {xs : List Ode.Val} (h : Is olds env (.each b x lo hi) (.list xs)) :
+    ∃ L H : Int, Is olds env lo (.int L) ∧ Is olds env hi (.int H) ∧ xs.length = (H - L).toNat ∧ ∀ i (hi : i < xs.length), Is olds ((x, .int (L + i)) :: env) b xs[i] := by
+  obtain ⟨f, hf⟩ := h
+  cases f with | zero => simp [Ode.evalSpec] at hf | succ f =>
+  simp only [Ode.evalSpec] at hf
+  split at hf
+  · rename_i L H hl hh
+    obtain ⟨ys, hy, e⟩ := Option.map_eq_some_iff.mp hf
+    cases e
+    obtain ⟨len, get⟩ := Ode.evalEach_inv _ _ _ hy
+    exact ⟨L, H, ⟨f, hl⟩, ⟨f, hh⟩, len, fun i hi => ⟨f, get i (by omega)⟩⟩
+  · cases hf
+
+/-- What is written as `w * i` is so many times what `i` is. -/
+theorem Is.times {olds : List Def} {env : List (String × Ode.Val)} {w : Nat} {i : SExpr} {a n : Int} (h : Is olds env (.times w i) (.int a)) (hi : Is olds env i (.int n)) : a = w * n := by
+  unfold SExpr.times at h
+  split at h
+  · rename_i e; cases eq_of_beq e; cases Ode.Value.unique h hi; omega
+  · split at h
+    · cases (Is.num h).1; cases (Is.num hi).1; rfl
+    · obtain ⟨x, y, hx, hy, e⟩ := Is.bin h
+      cases (Is.num hx).1; cases Ode.Value.unique hy hi
+      simpa [Ode.binop] using e.symm
+
+/-- **Where an `ensures` says what each element is, that is what stands in memory.** -/
+theorem things_right {olds : List Def} {env : List (String × Ode.Val)} {w : Nat} {s : Ode.Ensure} {v : String} {b lo hi : SExpr} (h : things w s = some (v, b, lo, hi))
+    {a : Int} {l : List Nat} (begins : Is olds env s.lo (.int a)) (a0 : 0 ≤ a) (value : Is olds env s.value (.list (l.map fun (n : Nat) => .int n)))
+    {mem : Nat → Ode.Byte} {base : Nat} (there : ∀ k (h : k < l.length), (mem (base + a.toNat + k)).val = l[k]) :
+    ∃ L H : Int, 0 ≤ L ∧ Is olds env lo (.int L) ∧ Is olds env hi (.int H) ∧
+      ∀ j : Nat, L ≤ j → (j : Int) < H → (j + 1) * w ≤ a.toNat + l.length ∧ Is olds ((v, .int (j : Int)) :: env) b (.int (Ode.load mem (base + j * w) w : Nat)) := by
+  unfold things at h
+  obtain ⟨h, e⟩ := Option.filter_eq_some_iff.mp h
+  have from_ {L : Int} (hl : Is olds env lo (.int L)) : a = w * L := Is.times (by rw [← eq_of_beq e]; exact begins) hl
+  split at h
+  · rename_i hv
+    split at h <;> cases h
+    rename_i one
+    cases eq_of_beq one
+    rw [hv] at value
+    obtain ⟨L, H, hl, hh, len, all⟩ := Is.each value
+    obtain rfl : L = a := by have := from_ hl; omega
+    refine ⟨L, H, a0, hl, hh, fun j h1 h2 => ?_⟩
+    have lt : j - L.toNat < l.length := by rw [List.length_map] at len; omega
+    refine ⟨by omega, ?_⟩
+    have := all (j - L.toNat) (by simpa using lt)
+    rw [show L + ((j - L.toNat : Nat) : Int) = (j : Int) by omega, List.getElem_map, ← there _ lt, show base + L.toNat + (j - L.toNat) = base + j * 1 by omega] at this
+    simpa [Ode.load] using this
+  · rename_i hv
+    split at h <;> cases h
+    rename_i c
+    simp only [Bool.and_eq_true, beq_iff_eq] at c
+    obtain ⟨rfl, rfl⟩ := c
+    rw [hv] at value
+    obtain ⟨vs, hvs, hb⟩ := (Ode.Value.own_iff (by decide) (by decide)).mp value
+    obtain ⟨x, _, rfl, hx, hr⟩ := hvs.cons_inv
+    obtain ⟨y, _, rfl, hy, hr⟩ := hr.cons_inv
+    cases hr.nil_inv
+    cases (Is.num hx).1
+    cases y with
+    | list xs =>
+      simp only [Ode.builtin, Int.toNat_natCast] at hb
+      split at hb
+      · rename_i wide
+        obtain ⟨bs, hbs, e1⟩ := Option.map_eq_some_iff.mp hb
+        cases e1
+        obtain ⟨ds, rfl, stands⟩ := Stands.of_ints hbs
+        obtain ⟨L, H, hl, hh, len, all⟩ := Is.each hy
+        have ea := from_ hl
+        have pos : 0 < w := by simp [Ode.validWidth] at wide; omega
+        have L0 : 0 ≤ L := by
+          by_cases g : L < 0
+          · have := Int.mul_neg_of_pos_of_neg (show (0 : Int) < w by omega) g; omega
+          · omega
+        obtain ⟨k, rfl⟩ : ∃ k : Nat, L = k := ⟨L.toNat, by omega⟩
+        obtain rfl : a = ((w * k : Nat) : Int) := by rw [ea, Int.natCast_mul]
+        refine ⟨k, H, L0, hl, hh, fun j h1 h2 => ?_⟩
+        obtain ⟨i, rfl⟩ : ∃ i, j = k + i := ⟨j - k, by omega⟩
+        have lt : i < ds.length := by rw [List.length_map] at len; omega
+        refine ⟨?_, ?_⟩
+        · rw [stands.1, Int.toNat_natCast, ← Nat.mul_add, Nat.mul_comm]; exact Nat.mul_le_mul_left w (by omega)
+        · have := all i (by simpa using lt)
+          rw [List.getElem_map] at this
+          have m := stands.load (base := base + w * k) (mem := mem) (fun k' h => there k' (by simpa using h)) i lt
+          rw [show base + w * k + i * w = base + (k + i) * w by rw [Nat.add_mul, Nat.mul_comm w k, Nat.add_assoc]] at m
+          rw [m, show ((k + i : Nat) : Int) = k + i by omega]; exact this
+      · cases hb
+    | _ => simp [Ode.builtin] at hb
+  · cases h
+
+section
+variable {defs : List Definition} {K : Known} {E : Env} {olds : List Def} {env : List (String × Ode.Val)}
+
+theorem equals_right (R : Related K defs E env) {fuel : Nat} : Right defs E olds env (equals defs olds fuel K) := by
+  intro e s v h i
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · exact number_right R fuel h i
+  · obtain ⟨g, hg, h⟩ := List.any_eq_true.mp h
+    have hg := (R.given hg).2
+    split at h
+    · obtain ⟨u, w, hu, hw, e'⟩ := hg.op_inv (by decide) (by decide)
+      have same : u = w := by simpa [Op.apply] using e'
+      subst same
+      rcases Bool.or_eq_true_iff.mp h with h | h
+      · obtain ⟨e1, h⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨n, rfl, hn⟩ := number_right R fuel h i
+        cases hw.unique hn
+        exact ⟨n, rfl, eq_of_beq e1 ▸ hu⟩
+      · obtain ⟨e1, h⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨n, rfl, hn⟩ := number_right R fuel h i
+        cases hu.unique hn
+        exact ⟨n, rfl, eq_of_beq e1 ▸ hw⟩
+    · cases h
+
+theorem between_right (R : Related K defs E env) {fuel : Nat} {t : Expr} {lo hi : SExpr} {L H : Int} (h : between defs olds fuel K t lo hi = true) (hl : Is olds env lo (.int L)) (hh : Is olds env hi (.int H)) :
+    ∃ j : Int, Has defs E t (.int j) ∧ L ≤ j ∧ j < H := by
+  obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨g, hg, h2⟩ := List.any_eq_true.mp h2
+  have hg := (R.given hg).2
+  split at h2
+  · obtain ⟨e, below⟩ := Bool.and_eq_true_iff.mp h2
+    cases eq_of_beq e
+    obtain ⟨n, e, hn⟩ := equals_right R below hh
+    cases e
+    obtain ⟨u, w, hu, hw, e⟩ := hg.op_inv (by decide) (by decide)
+    cases hw.unique hn
+    cases u with
+    | int j =>
+      have lt : j < H := by simpa [Op.apply] using e
+      refine ⟨j, hu, ?_, lt⟩
+      rcases Bool.or_eq_true_iff.mp h1 with h1 | h1
+      · obtain ⟨e, h1⟩ := Bool.and_eq_true_iff.mp h1
+        cases eq_of_beq e
+        cases (Is.num hl).1
+        exact natural_right R h1 hu
+      · obtain ⟨g, hg, h1⟩ := List.any_eq_true.mp h1
+        have hg := (R.given hg).2
+        split at h1
+        · obtain ⟨e, above⟩ := Bool.and_eq_true_iff.mp h1
+          cases eq_of_beq e
+          obtain ⟨n, e, hn⟩ := equals_right R above hl
+          cases e
+          obtain ⟨u, w, hu', hw, e⟩ := hg.op_inv (by decide) (by decide)
+          cases hu'.unique hn; cases hw.unique hu
+          simpa [Op.apply] using e
+        · cases h1
+    | _ => simp [Op.apply] at e
+  · cases h2
+
+end
+
 end Accord

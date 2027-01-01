@@ -1,0 +1,6 @@
+accord 1
+
+procedure spec
+    takes a: []u32
+    may change a
+    ensures every i in 0..<len(a) has a[i] = (sum j in 0..<i + 1 of old a[j]) mod 2**32

@@ -570,6 +570,15 @@ pub(crate) fn s_num(k: u64) -> SExpr {
 fn s_num_big(k: &BigUint) -> SExpr {
     slist(vec![atom("num"), atom(&k.to_string())])
 }
+/// `w * i`, as it is written of a number that is written out, and of any other: where element `i` of an array begins that has `w` bytes for each.
+/// (`SExpr.times`)
+pub(crate) fn s_times(w: usize, i: SExpr) -> SExpr {
+    match (w, number_of(&i)) {
+        (1, _) => i,
+        (w, Some(k)) => s_num_big(&(k * w)),
+        (w, None) => s_bin("*", s_num(w as u64), i),
+    }
+}
 pub(crate) fn s_name(x: &str) -> SExpr {
     slist(vec![atom("name"), atom(x)])
 }
@@ -1081,11 +1090,12 @@ impl Defs {
     }
 }
 
-/// An expression and all expressions in it.
+/// An expression and all expressions in it. (`a.len` has no array in it: it says nothing of what the array holds.)
 pub(crate) fn nodes(e: &Ast) -> Vec<&Ast> {
     let mut out = vec![e];
     match e {
         Ast::Num(_) | Ast::Const(_, _) | Ast::Bool(_) | Ast::Var(_) => {}
+        Ast::Field(a, f) if f == "len" && matches!(**a, Ast::Var(_)) => {}
         Ast::Un(_, a) | Ast::Field(a, _) => out.extend(nodes(a)),
         Ast::Bin(_, a, b) | Ast::Index(a, b) | Ast::Let(_, _, a, b) => [a, b].iter().for_each(|x| out.extend(nodes(x))),
         Ast::If(a, b, c) | Ast::Slice(a, b, c) | Ast::Each(a, _, b, c) => [a, b, c].iter().for_each(|x| out.extend(nodes(x))),

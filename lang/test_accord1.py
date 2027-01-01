@@ -24,10 +24,13 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/count": [("== c, 1, 0", "== c, 2, 0"), ("0..a.len", "1..a.len"), ("let c = b & 255", "let c = b")],
     "small/digit": [("low <= 57", "low <= 58"), ("c & 255", "c")],
     "small/equal": [("select(a[i] != b[i], 1, differ)", "select(a[i] != b[i], 1, 0)")],
+    "small/fill": [("a[i] := b", "a[i] := b + 1"), ("0..a.len\n", "1..a.len\n")],
     "small/hex": [("b <= 70", "b <= 71"), ("b -% 87", "b -% 86"), ("0xffffffff", "0xffffffffffff0000"), ("c & 255", "c")],
     "small/index": [("return 0xffffffffffffffff", "return a.len"), ("return i }", "return i + 1 }")],
     "small/load_be": [("<< 16", "<< 15")],
-    "small/reverse": [("unroll i in 0..4", "unroll i in 0..3")],
+    "small/mask": [("a[i] ^ key[i]", "a[i] & key[i]"), ("0..a.len\n", "0..a.len - 1\n")],
+    "small/prefix_sum": [("a[i] := s", "a[i] := s + 1"), ("0..a.len\n", "1..a.len\n")],
+    "small/reverse": [("a[a.len - 1 - i] := x", "a[a.len - 1 - i] := y"), ("let y = a[a.len - 1 - i]", "let y = a[a.len - 2 - i]")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
 }
 
@@ -120,6 +123,33 @@ class Implements(unittest.TestCase):
                         with self.subTest(kind=kind, target=target, code=e):
                             got, said = check('extern "C" fn f(%s) = "%s" {\n    return %s\n}\n' % (names, accord1.ident(spec), e), target, store)
                             self.assertEqual(got, code, said)
+
+    def test_elements_of_each_width(self):
+        spec = "accord 1\n\nprocedure spec\n    takes a: []u%d, k: u64\n    may change a\n    may reveal k\n    requires k <= len(a)\n" \
+               "    ensures every i in 0..<len(a) - k has a[i] = old a[i + k]\n    ensures every i in len(a) - k..<len(a) has a[i] = 0\n"
+        code = """extern "C" fn shift(a, k) = "%s" {
+    for i in 0..a.len - k
+        invariant every j in 0..<i has a[j] = old a[j + k]
+        invariant every j in i..<len(a) has a[j] = old a[j]
+    {
+        a[i] := a[i + k]
+    }
+    for i in a.len - k..a.len
+        invariant every j in 0..<len(a) - k has a[j] = old a[j + k]
+        invariant every j in len(a) - k..<i has a[j] = 0
+    {
+        a[i] := 0
+    }
+}
+"""
+        for bits in (8, 16, 32, 64):
+            with tempfile.TemporaryDirectory() as store:
+                with open(os.path.join(store, "shift.acc"), "w", encoding="utf-8") as f: f.write(spec % bits)
+                text = code % accord1.ident(spec % bits)
+                for target in ("x86_64", "arm64"):
+                    with self.subTest(bits=bits, target=target):
+                        self.assertEqual(check(text, target, store)[0], 0)
+                        self.assertEqual(check(text.replace("a[i] := a[i + k]", "a[i] := a[i]"), target, store)[0], 1)
 
     def test_packed_and_verified(self):
         """From the source to a file, and from the file and the contract's ID to a verdict, by the commands that a reader has."""

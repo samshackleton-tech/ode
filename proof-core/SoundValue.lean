@@ -175,9 +175,9 @@ theorem readStanding_sound {p : Program} (E : Setting ctx p s0) {st : State} {v 
       have := Val.bytes_inj hbs; subst this
       simpa using And.intro ho0 hle)
     rw [← ev_agree bo c.agree] at g1 g2 e
-    have le : (ev ρ o).toNat + size ≤ ((List.range n).map fun j => (s0.mem (s0.reg base + j)).val).length := by simp; omega
+    have le : (ev ρ o).toNat + size ≤ ((List.range (n.val s0)).map fun j => (s0.mem (s0.reg base + j)).val).length := by simp; omega
     refine ⟨_, by simp only [semv, ho], g1, le, ρ', c, b, ?_⟩
-    rw [e, load_eq_loadN_bytes (bs := (List.range n).map fun j => (s0.mem (s0.reg base + j)).val) (o := (ev ρ o).toNat) size le fun j hj c' hc => ?_]
+    rw [e, load_eq_loadN_bytes (bs := (List.range (n.val s0)).map fun j => (s0.mem (s0.reg base + j)).val) (o := (ev ρ o).toNat) size le fun j hj c' hc => ?_]
     rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
     injection hc with hc; rw [Nat.add_assoc]; exact hc
   | mutCall len f args =>

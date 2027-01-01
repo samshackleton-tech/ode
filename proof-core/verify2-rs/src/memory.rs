@@ -132,10 +132,9 @@ impl Piece {
 
     /// The values that the piece says: as such, and a list made thing by thing, where the piece has all of it.
     /// It is seen at once that the piece has all `len` bytes from `start` on. (`Core.Piece.hasAll`)
-    pub fn has_all(&self, facts: &FactList, start: &Row, len: usize) -> bool {
-        (*start == self.lo && number(&self.len) == Some(&Int::from(len)))
-            || (at_once(facts, &r_sub(start, &self.lo))
-                && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(len as u64)))))
+    pub fn has_all(&self, facts: &FactList, start: &Row, len: u128) -> bool {
+        let len = r_const(Int::from(len));
+        (*start == self.lo && self.len == len) || (at_once(facts, &r_sub(start, &self.lo)) && at_once(facts, &r_sub(&self.hi(), &r_add(start, &len))))
     }
 
     pub fn values(&self, facts: &FactList, all: bool) -> Vec<(SpecVal, Row)> {
@@ -248,7 +247,7 @@ pub fn quiet_at(facts: &FactList, area: Area, mem: &[Piece], lo: &Row, hi: &Row)
 impl Piece {
     /// The one value of length `n` that `self` says from `lo` on. (`Piece.wholeVal`)
     fn whole_val(&self, ctx: &FnCtx<'_>, facts: &FactList, lo: &Row, n: usize, one: bool) -> Option<SpecVal> {
-        let all: Vec<SpecVal> = self.values(facts, one).into_iter().filter(|(v, start)| start == lo && ctx.mut_val_len(v) == Some(n)).map(|(v, _)| v).collect();
+        let all: Vec<SpecVal> = self.values(facts, one).into_iter().filter(|(v, start)| start == lo && ctx.has_len(v, n)).map(|(v, _)| v).collect();
         let made = |v: &&SpecVal| matches!(v, SpecVal::Made(_));
         all.iter().find(|v| !made(v)).or_else(|| all.iter().find(|_| one)).cloned()
     }
@@ -395,7 +394,7 @@ impl SymState {
                 Some(FlatKey::WBytes(ids))
             }
             SpecVal::MutCall(n, f, vs) => {
-                let ids = self.value_words(v, n / 4);
+                let ids = self.value_words(v, (n / 4) as usize);
                 let known = self.known_calls.by_fn.get(f).is_some_and(|uses| uses.iter().any(|(_, known)| *known == ids));
                 if !known && vs.iter().all(|v| can_hold(ctx, fuel - 1, v)) {
                     let keys = vs.iter().map(|v| self.hold_words(ctx, fuel - 1, v)).collect::<Option<Vec<_>>>()?;
@@ -407,7 +406,8 @@ impl SymState {
         }
     }
 
-    fn touch_these(&mut self, ctx: &FnCtx<'_>, which: &[bool], run: Option<(usize, usize)>) {
+    fn touch_these(&mut self, ctx: &FnCtx<'_>, which: &[bool], run: Option<usize>) {
+        let run = run.and_then(|w| Some((ctx.outs_list[w].base, ctx.out_size(w)?)));
         let mut mem = std::mem::take(&mut self.mem);
         for (p, _) in mem.iter_mut().zip(which).filter(|(_, w)| **w) {
             p.add_words(ctx, run, self);
@@ -418,13 +418,13 @@ impl SymState {
     /// The words of the run given to write are put into the table, wherever a piece of it is whole words.
     pub fn touch(&mut self, ctx: &FnCtx<'_>, w: usize) {
         let which: Vec<bool> = self.mem.iter().map(|p| p.area == Area::Out(w)).collect();
-        self.touch_these(ctx, &which, ctx.outs_list.get(w).map(|&(_, b, n)| (b, n)));
+        self.touch_these(ctx, &which, Some(w));
     }
 
     /// The same where a piece has some of the bytes of it from `lo` to before `hi`.
     pub fn touch_part(&mut self, ctx: &FnCtx<'_>, w: usize, lo: &Int, hi: &Int) {
         let which = self.reaching(Area::Out(w), lo, hi);
-        self.touch_these(ctx, &which, ctx.outs_list.get(w).map(|&(_, b, n)| (b, n)));
+        self.touch_these(ctx, &which, Some(w));
     }
 
     /// Which pieces are not seen to have none of these bytes.
@@ -434,7 +434,7 @@ impl SymState {
     }
 
     pub fn touch_named(&mut self, ctx: &FnCtx<'_>, run: &str) {
-        if let Some(w) = ctx.outs_list.iter().position(|o| o.0 == run) {
+        if let Some(w) = ctx.outs_list.iter().position(|o| o.name == run) {
             self.touch(ctx, w);
         }
     }
@@ -490,7 +490,7 @@ fn words_made(v: &SpecVal) -> Option<Vec<Row>> {
         SpecVal::Row(r) => Some(r.clone()),
         _ => None,
     });
-    (list.elem == 4 && list.count == vs.len()).then(|| numbers.collect()).flatten()
+    (list.elem == 4 && list.count == vs.len() as u128).then(|| numbers.collect()).flatten()
 }
 
 /// Is there a key for this value?
@@ -507,13 +507,13 @@ fn can_hold(ctx: &FnCtx<'_>, fuel: usize, v: &SpecVal) -> bool {
 pub fn readable(ctx: &FnCtx<'_>, area: Area) -> bool {
     match area {
         Area::Frame => true,
-        Area::Out(w) => ctx.outs_list.get(w).is_some_and(|o| ctx.inouts_list.contains(o)),
+        Area::Out(w) => ctx.outs_list[w].readable,
     }
 }
 
 /// Which area an address lies in, and where.
 pub fn area_of(ctx: &FnCtx<'_>, addr: &Row) -> Option<(Area, Row)> {
-    if let Some((w, off, _)) = find_in_runs(addr, &ctx.outs_list) {
+    if let Some((w, off)) = find_in_runs(ctx, addr) {
         return Some((Area::Out(w), off));
     }
     let sp = &ctx.entry_regs[ctx.sp_reg];
@@ -522,13 +522,13 @@ pub fn area_of(ctx: &FnCtx<'_>, addr: &Row) -> Option<(Area, Row)> {
 
 /// From where to where a function may write now: of a run, all of it; of the frame, what lies above the stack pointer, where that
 /// stands at a known place in the frame that the contract allows.
-pub fn span(ctx: &FnCtx<'_>, st: &SymState, area: Area) -> Result<(Int, Int), String> {
+pub fn span(ctx: &FnCtx<'_>, st: &SymState, area: Area) -> Result<(Int, Row), String> {
     match area {
         Area::Frame => match ctx.cur_sp_off(st) {
-            Some(sp) if sp <= 0 && -(ctx.fn_decl.stack as i128) <= sp as i128 => Ok((Int::from(sp), Int::zero())),
+            Some(sp) if sp <= 0 && -(ctx.fn_decl.stack as i128) <= sp as i128 => Ok((Int::from(sp), r_const_i64(0))),
             _ => Err("the stack pointer is not at a known place in the frame that the contract allows".to_string()),
         },
-        Area::Out(w) => Ok((Int::zero(), Int::from(ctx.outs_list[w].2))),
+        Area::Out(w) => Ok((Int::zero(), ctx.outs_list[w].len.row())),
     }
 }
 
@@ -537,7 +537,7 @@ pub fn span(ctx: &FnCtx<'_>, st: &SymState, area: Area) -> Result<(Int, Int), St
 pub fn in_area(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<(), String> {
     let (lo, hi) = span(ctx, st, area)?;
     let from = r_sub(o, &r_const(lo));
-    let to = r_sub(&r_const(hi - Int::from(size)), o);
+    let to = r_sub(&r_sub(&hi, &r_const_u64(size as u64)), o);
     entail(&st.facts, &from, stream)?;
     entail(&st.facts, &to, stream)?;
     if number(o).is_none() {
@@ -635,7 +635,7 @@ pub fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size:
 
 /// The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte of a
 /// value, in this order. (Eight bytes are two words before they are bytes of a value.)
-fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+pub fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let k = st.facts.const_of(&r_sub(o, &p.lo));
     let r = if let (Some(x), Some(k), Some(n)) = (p.num(), &k, number(&p.len)) {
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)

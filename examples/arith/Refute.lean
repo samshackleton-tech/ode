@@ -11,7 +11,7 @@ rules (`RefuteMath.refutesBytes_sound`), and the agreement of the readers of num
 
 namespace Refute
 open Ode Ode.Arithmetic RefuteMath
-open InLean (cons_ nil_ name_)
+open InLean (cons_ nil_ bytes_)
 
 /-! ## Agreement of byte decoders with `proof-core/Machine.lean` -/
 
@@ -223,7 +223,7 @@ def SoundReturn (arm : Bool) (st out : State) : Prop :=
 
 theorem observed {arm : Bool} {initial final : State} (post : (order arm).post text initial final) : SoundReturn arm initial final := by
   have heq : final.reg 0 = refutesBytes (givenBytes arm initial) (proofBytes arm initial) :=
-    Receipt.returns post rfl (InLean.Is.of_value fun _ => f45.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_)))
+    Receipt.returns post rfl (InLean.Is.of_value fun _ => f45.said _ _ (by cases arm <;> exact cons_ (bytes_ rfl) (cons_ (bytes_ rfl) nil_)))
   exact ⟨heq, fun h1 => refutesBytes_sound (heq ▸ h1)⟩
 
 /-- The receipt: of a function with this contract, `shown` says `SoundReturn`. -/

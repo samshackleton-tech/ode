@@ -5271,8 +5271,8 @@ CASES = [
         "t value\n",
         "def f0 a0 = (call le_bytes (num 4) (each (bin ^ (call .u32 (name a0) (bin * (num 4) (name v0))) (bin % (num 1) (num 4294967296))) v0 (num 0) (num 2)))\n", "def f0 a0 = (num 1)\n"),
     (
-        "refused: an `ensures`: no list made thing by thing",
-        "refused: an `ensures`: no list made thing by thing",
+        "need entail",  # (the 8 bytes of a0 are all of a1 only where a1 has 8)
+        "proof ended early",
         "fn accord_s7iu24awlj6gl42dgq33sxqbypxkiptcwqtmtjyfka2tiuv4tksa\n"
         "i 0 4 .mov 64 (.reg .r10) (.mem .rsi 0x4)\n"
         "i 4 7 .mov 64 (.mem .rdi 0x0) (.reg .r10)\n"

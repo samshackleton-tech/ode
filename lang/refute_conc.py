@@ -39,14 +39,14 @@ def _numbers(bs, wide):
 
 
 def _parse_arg_kind(ptype):
-    """A parameter of a contract as ('number',), or as ('bytes', how many: a number or the parameter that says it)."""
+    """A parameter of a contract as ('number',), or as ('bytes', how many elements: a number or the parameter that says it, the bytes of each)."""
     t = str(ptype).strip()
     if t == "number":
         return ("number",)
-    m = re.fullmatch(r"(\w+)\s+bytes", t)
+    m = re.fullmatch(r"(\w+)(?: \* (\d+))? bytes", t)
     if m:
         s = m.group(1)
-        return ("bytes", int(s) if s.isdigit() else s)
+        return ("bytes", int(s) if s.isdigit() else s, int(m.group(2) or 1))
     return ("unsupported", t)
 
 
@@ -340,7 +340,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
         prev_bytes = None
         for name, k in kinds:
             if k[0] == "bytes":
-                ln = k[1] if isinstance(k[1], int) else env[k[1]]
+                ln = k[2] * (k[1] if isinstance(k[1], int) else env[k[1]])
                 if name in out_names and name not in inout_names:
                     bs = [0xAA] * ln
                 elif pat == "b64_valid":
@@ -684,7 +684,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             except Exception as exc:
                 return {"status": "skipped", "reason": f"spec eval failed: {exc}", "cases_run": ran}
             want_list = _to_int_list(want_val)
-            first, end = (bound[1] for bound in lv["part"]) if lv.get("part") else (0, blen)      # (a promise may be about a part of an array)
+            first, end = (_to_int(spec.eval(N, bound, env)) for bound in lv["part"]) if lv.get("part") else (0, blen)      # (a promise may be about a part of an array)
             got_list = [fmem.get(addr + i, 0) for i in range(first, end)]
             wide = widths.get(oname, 1)
             unit = {1: "bytes", 4: "words"}.get(wide, "elements")
@@ -888,7 +888,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
         if k[0] == "number":
             init_regs[reg] = number(name)
         else:
-            nbytes = k[1] if isinstance(k[1], int) else number(k[1])
+            nbytes = k[2] * (k[1] if isinstance(k[1], int) else number(k[1]))
             init_regs[reg] = cur_addr
             for w in range(nbytes // 4):
                 tval = ((0xA0 + idx) << 24) | w

@@ -38,25 +38,34 @@ theorem region {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) :
 theorem byte {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) (k : Nat) (hk : k < l.val s0) : (s0.mem (s0.reg r + k)).val < 256 :=
   (s0.mem _).isLt
 /-- A run given to write: in memory, and with no byte in the frame or the address to return to. -/
-theorem outAt {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
-    s0.reg r + n ≤ M64 ∧ (n = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨
-      s0.reg r + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+theorem outAt {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contract.outs) :
+    s0.reg r + n.val s0 ≤ M64 ∧ (n.val s0 = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨
+      s0.reg r + n.val s0 ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
   obtain ⟨h1, h2, _⟩ := E.pre.2.2.2.2.2.2.1 x r n h
   have := E.stackAt
   unfold Apart at h2
   exact ⟨h1, by omega⟩
-theorem out {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
-    s0.reg r + n ≤ M64 ∧ (n = 0 ∨ ctx.contract.stack + ctx.contract.slot = 0 ∨
-      s0.reg r + n ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+/-- Any array that the function is given. -/
+theorem runAt {a : Run} (h : a ∈ ctx.contract.runs) :
+    s0.reg a.base + a.len.val s0 ≤ M64 ∧ (a.len.val s0 = 0 ∨ ctx.contract.stackAt s0 + ctx.contract.slot = 0 ∨
+      s0.reg a.base + a.len.val s0 ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg a.base) := by
+  obtain ⟨x, r, m, l⟩ := a
+  cases m with
+  | read => exact E.regionAt (mem_regionsOf.mpr ⟨x, h⟩)
+  | out => exact E.outAt (mem_outsOf.mpr ⟨.out, by decide, h⟩)
+  | inout => exact E.outAt (mem_outsOf.mpr ⟨.inout, by decide, h⟩)
+theorem out {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contract.outs) :
+    s0.reg r + n.val s0 ≤ M64 ∧ (n.val s0 = 0 ∨ ctx.contract.stack + ctx.contract.slot = 0 ∨
+      s0.reg r + n.val s0 ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
   obtain ⟨h1, h2⟩ := E.outAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
   exact ⟨h1, by omega⟩
-theorem outRegion {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
-    n = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
+theorem outRegion {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
+    n.val s0 = 0 ∨ l.val s0 = 0 ∨ s0.reg r + n.val s0 ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
 /-- Two runs given to write, not the same one, lie apart. -/
-theorem outOut {i j : Nat} {x x' : String} {r n r' n' : Nat} (hi : ctx.contract.outs[i]? = some (x, r, n))
+theorem outOut {i j : Nat} {x x' : String} {r r' : Nat} {n n' : RegionLen} (hi : ctx.contract.outs[i]? = some (x, r, n))
     (hj : ctx.contract.outs[j]? = some (x', r', n')) (ne : i ≠ j) :
-    n = 0 ∨ n' = 0 ∨ s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + n' ≤ s0.reg r := by
+    n.val s0 = 0 ∨ n'.val s0 = 0 ∨ s0.reg r + n.val s0 ≤ s0.reg r' ∨ s0.reg r' + n'.val s0 ≤ s0.reg r := by
   have P := List.pairwise_iff_getElem.mp E.pre.2.2.2.2.2.2.2.1
   obtain ⟨li, ei⟩ := List.getElem?_eq_some_iff.mp hi
   obtain ⟨lj, ej⟩ := List.getElem?_eq_some_iff.mp hj
@@ -115,38 +124,27 @@ theorem regOfIn_mem (name : String) : ∀ (args : List (String × Kind)) (regs :
     · injection h with h; subst h; exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (regOfIn_mem name args regs r h)
 
-theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat) (b : Nat) (l : RegionLen),
-    (b, l) ∈ regionsIn c args regs → b ∈ regs ∧ ∀ lr, l = .reg lr → ∃ len, c.regOf len = some lr
-  | [], _, _, _, h => by simp [regionsIn] at h
-  | _ :: _, [], _, _, h => by simp [regionsIn] at h
-  | (_, k) :: args, x :: regs, b, l, h => by
-    have rest : (b, l) ∈ regionsIn c args regs → b ∈ x :: regs ∧ ∀ lr, l = .reg lr → ∃ len, c.regOf len = some lr := fun h =>
-      ⟨List.mem_cons_of_mem _ (regionsIn_mem c args regs b l h).1, (regionsIn_mem c args regs b l h).2⟩
-    cases k with
-    | number | out _ | inout _ => simp only [regionsIn] at h; exact rest h
-    | bytesConst _ =>
-      simp only [regionsIn] at h
-      cases h with
-      | head => exact ⟨List.mem_cons_self .., fun _ hlr => nomatch hlr⟩
-      | tail _ h => exact rest h
-    | bytes len =>
-      simp only [regionsIn] at h
-      split at h
-      next l' hl =>
-        cases h with
-        | head => exact ⟨List.mem_cons_self .., fun lr hlr => by injection hlr with hlr; subst hlr; exact ⟨len, hl⟩⟩
-        | tail _ h => exact rest h
-      next => exact rest h
-
 /-- A register an argument is in is a register of the function's machine. -/
 theorem argRegs_lt {c : Contract} {r : Nat} (h : r ∈ c.argRegs) : r < c.regs := (argRegs_spec h).1
 
+/-- The register that says how long an array is, is an argument's. -/
+theorem lenOf_mem {c : Contract} {e : Extent} {lr w : Nat} (h : c.lenOf e = some (.reg lr w)) : lr ∈ c.argRegs := by
+  cases e with
+  | const _ => cases h
+  | given len _ =>
+    obtain ⟨_, hr, e⟩ := Option.map_eq_some_iff.mp h
+    cases e
+    exact regOfIn_mem len c.args c.argRegs lr hr
+
+theorem runs_reg_mem {c : Contract} {a : Run} {lr w : Nat} (h : a ∈ c.runs) (hr : a.len = .reg lr w) : lr ∈ c.argRegs := by
+  obtain ⟨_, _, hl⟩ := mem_runsIn h; exact lenOf_mem (hr ▸ hl)
+
+theorem runs_reg_lt {c : Contract} {a : Run} {lr w : Nat} (h : a ∈ c.runs) (hr : a.len = .reg lr w) : lr < c.regs := argRegs_lt (runs_reg_mem h hr)
+
 theorem regions_lt {c : Contract} {b : Nat} {l : RegionLen} (h : (b, l) ∈ c.regions) :
-    b < c.regs ∧ ∀ lr, l = .reg lr → lr < c.regs := by
-  obtain ⟨hb, hl⟩ := regionsIn_mem c c.args c.argRegs b l h
-  refine ⟨argRegs_lt hb, fun lr hlr => ?_⟩
-  obtain ⟨len, hlen⟩ := hl lr hlr
-  exact argRegs_lt (regOfIn_mem len c.args c.argRegs lr hlen)
+    b < c.regs ∧ ∀ lr w, l = .reg lr w → lr < c.regs := by
+  obtain ⟨_, m⟩ := mem_regionsOf.mp h
+  exact ⟨argRegs_lt (runsIn_base m), fun lr _ hlr => runs_reg_lt m hlr⟩
 
 theorem signed_ev (ρ : Nat → Int) (r : Row) : ev ρ (signed r) = ev ρ r ∨ ev ρ (signed r) = ev ρ r - 2 ^ 64 := by
   unfold signed
@@ -902,6 +900,11 @@ theorem readBaseSpan_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {src : SVal} {l
         exact ⟨ρ3, (c1.then c2).then c3, bounded_var (Nat.lt_of_lt_of_le hv0 c3.mono), by rw [eo3]; exact g1, by rw [eo3]; omega, hw,
           by rw [ev_var, ← c3.agree v0 hv0, eo3]; exact e⟩
 
+theorem RegionLen.row_bounded {ctx : Ctx} {n : Nat} (regs : ctx.nreg ≤ n) (l : RegionLen) (h : ∀ r w, l = .reg r w → r < ctx.nreg) : bounded n l.row := by
+  cases l with
+  | reg r w => exact bounded_scale _ (bounded_var (Nat.lt_of_lt_of_le (h r w rfl) regs))
+  | const n => exact bounded_const _ _
+
 /-- Soundness of `readSpan`: reading `w` bytes (`w ∈ {1, 2, 4, 8}`) from read-only run `r`. -/
 theorem readSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) {s s' : Sym} {r w : Nat} {o v : Row}
     {assumed : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -917,11 +920,7 @@ theorem readSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx 
     simp only [readSpan, hreg] at h
     have hlt := regions_lt (List.mem_of_getElem? hreg)
     have hlen := RegionLen.ev_row H.entry len hlt.2
-    have hblen : bounded s.nvars len.row := by
-      cases len with
-      | reg lr => exact bounded_var (Nat.lt_of_lt_of_le (hlt.2 lr rfl) wf.regs)
-      | const _ => exact bounded_const _ _
-    obtain ⟨ρ', c, bv, g1, g2, _, hev⟩ := readBaseSpan_sound h H wf trivial hb hblen
+    obtain ⟨ρ', c, bv, g1, g2, _, hev⟩ := readBaseSpan_sound h H wf trivial hb (RegionLen.row_bounded wf.regs len hlt.2)
       (n := len.val s0) (f := fun k => (s0.mem (s0.reg base + k)).val) ⟨base, len, hreg, rfl, rfl⟩ hlen (fun ha => hass ha base len hreg)
     refine ⟨ρ', c, bv, base, len, rfl, g1, g2, ?_⟩
     rw [hev, loadN_shift]
@@ -967,7 +966,7 @@ theorem findRegion_spec {addr : Row} : ∀ {l : List (Nat × RegionLen)} {k : Na
       have : r - k = (r - (k + 1)) + 1 := by omega
       rw [this, List.getElem?_cons_succ]; exact hr
 
-theorem findOut_spec {addr : Row} : ∀ {l : List (String × Nat × Nat)} {k : Nat} {w : Where}, findOut addr l k = some w →
+theorem findOut_spec {addr : Row} : ∀ {l : List (String × Nat × RegionLen)} {k : Nat} {w : Where}, findOut addr l k = some w →
     ∃ r o name base n, w = .out r o ∧ k ≤ r ∧ l[r - k]? = some (name, base, n) ∧ o = Lin.sub addr (Lin.var base)
   | [], _, _, h => by simp [findOut] at h
   | (name, base, n) :: more, k, w, h => by
@@ -982,32 +981,27 @@ theorem findOut_spec {addr : Row} : ∀ {l : List (String × Nat × Nat)} {k : N
       have : r - k = (r - (k + 1)) + 1 := by omega
       rw [this, List.getElem?_cons_succ]; exact hr
 
-theorem outsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
-    (x, r, n) ∈ outsIn args regs → r ∈ regs
-  | [], _, _, _, _, h => by simp [outsIn] at h
-  | _ :: _, [], _, _, _, h => by simp [outsIn] at h
-  | (name, .out k) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn, List.mem_cons] at h
-    rcases h with e | h
-    · injection e with _ e; injection e with e _; rw [e]; exact List.mem_cons_self ..
-    · exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
-  | (name, .number) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn] at h
-    exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
-  | (name, .bytes _) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn] at h
-    exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
-  | (name, .bytesConst _) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn] at h
-    exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
-  | (name, .inout k) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn, List.mem_cons] at h
-    rcases h with e | h
-    · injection e with _ e; injection e with e _; rw [e]; exact List.mem_cons_self ..
-    · exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
+theorem outs_arg {c : Contract} {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ c.outs) : r ∈ c.argRegs := by
+  obtain ⟨_, _, m⟩ := mem_outsOf.mp h; exact runsIn_base m
 
-theorem outs_lt {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.outs) : r < c.regs :=
-  argRegs_lt (outsIn_mem c.args c.argRegs x r n h)
+theorem outs_lt {c : Contract} {x : String} {r : Nat} {n : RegionLen} (h : (x, r, n) ∈ c.outs) : r < c.regs := argRegs_lt (outs_arg h)
+
+/-- The register that says how long such an array is. -/
+theorem outs_reg_lt {c : Contract} {x : String} {r lr w : Nat} {n : RegionLen} (h : (x, r, n) ∈ c.outs) (hr : n = .reg lr w) : lr < c.regs := by
+  obtain ⟨_, _, m⟩ := mem_outsOf.mp h; exact runs_reg_lt m hr
+
+/-- Where its length is a number that is written out. -/
+theorem Ctx.outWhole_some {ctx : Ctx} {w i m : Nat} (h : ctx.outWhole w = some (i, m)) : ∃ x, ctx.contract.outs[w]? = some (x, i, .const m) := by
+  obtain ⟨⟨x, r, l⟩, ho, hl⟩ := Option.bind_eq_some_iff.mp h
+  cases l with
+  | reg _ _ => cases hl
+  | const n => cases hl; exact ⟨x, ho⟩
+
+theorem Ctx.outSize_some {ctx : Ctx} {w m : Nat} (h : ctx.outSize w = some m) : ∃ x r, ctx.contract.outs[w]? = some (x, r, .const m) := by
+  obtain ⟨⟨x, r, l⟩, ho, hl⟩ := Option.bind_eq_some_iff.mp h
+  cases l with
+  | reg _ _ => cases hl
+  | const n => cases hl; exact ⟨x, r, ho⟩
 
 theorem locate_region {ctx : Ctx} {addr : Row} {r : Nat} {o : Row} (h : locate ctx addr = some (.region r o)) :
     ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ o = Lin.sub addr (Lin.var base) := by
@@ -1093,10 +1087,10 @@ theorem readInRunSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting
     {s s' : Sym} {k w : Nat} {o b : Row} {assumed : Bool} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : readInRunSpan ctx s k o w assumed items = .ok ((b, s'), rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hbo : bounded s.nvars o)
-    (hass : assumed = true → ∀ nm base n, ctx.contract.outs[k]? = some (nm, base, n) → 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n : Int)) :
+    (hass : assumed = true → ∀ nm base n, ctx.contract.outs[k]? = some (nm, base, n) → 0 ≤ ev ρ o ∧ ev ρ o + (w : Int) ≤ (n.val s0 : Int)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars b ∧
       ∃ nm base n, ctx.contract.outs[k]? = some (nm, base, n) ∧
-        0 ≤ ev ρ' o ∧ ev ρ' o + (w : Int) ≤ (n : Int) ∧
+        0 ≤ ev ρ' o ∧ ev ρ' o + (w : Int) ≤ (n.val s0 : Int) ∧
         ev ρ' b = (load s0.mem (s0.reg base + (ev ρ' o).toNat) w : Int) := by
   unfold readInRunSpan at h
   cases ho : ctx.contract.outs[k]? with
@@ -1104,17 +1098,12 @@ theorem readInRunSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting
   | some rn =>
     rcases rn with ⟨nm, base, n⟩
     simp only [ho] at h
-    let bs := (List.range n).map fun j => (s0.mem (s0.reg base + j)).val
-    have hbslt : ∀ c ∈ bs, c < 256 := fun c hc => by
-      obtain ⟨j, _, rfl⟩ := List.mem_map.mp hc; exact (s0.mem _).isLt
-    have hs : SpanSource ctx s0 ρ (.inRun k) n (fun j => bs.getD j 0) :=
-      ⟨bs, by simp [mutValLen, ho], by simp [SVal.valid, ho], by simp [semv, ho, bs], by simp [bs], hbslt, rfl⟩
-    obtain ⟨ρ', c, hbb, ho0, holt, _, hev⟩ := readBaseSpan_sound h H wf trivial hbo (bounded_const _ _) hs (ev_const _ _) (fun ha => hass ha nm base n ho)
+    have hs : SpanSource ctx s0 ρ (.inRun k) (n.val s0) (fun j => (s0.mem (s0.reg base + j)).val) := ⟨nm, base, n, ho, rfl, rfl⟩
+    have hlen : ev ρ n.row = (n.val s0 : Int) := RegionLen.ev_row H.entry n fun r _ hr => outs_reg_lt (List.mem_of_getElem? ho) hr
+    obtain ⟨ρ', c, hbb, ho0, holt, _, hev⟩ := readBaseSpan_sound h H wf trivial hbo (RegionLen.row_bounded wf.regs n fun r _ hr => outs_reg_lt (List.mem_of_getElem? ho) hr) hs hlen
+      (fun ha => hass ha nm base n ho)
     refine ⟨ρ', c, hbb, nm, base, n, rfl, ho0, holt, ?_⟩
-    rw [hev, load_eq_loadN_bytes (bs := bs) (o := (ev ρ' o).toNat) w (by simp only [bs, List.length_map, List.length_range]; omega) fun j hj c' hc => by
-      rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
-      injection hc with hc
-      rw [Nat.add_assoc]; exact hc]
+    rw [hev, loadN_shift]
 
 /-- `Sym.whole` gives the same number. -/
 theorem Sym.whole_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} (b : bounded s.nvars r) :

@@ -90,12 +90,13 @@ theorem to_params {α : Type} {f : Nat → Bool} (g : Nat → α) {k : Nat} (h :
 theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).inouts = [] := by
   have few := T.few
   have a : words.at t 6 = 0 ∨ words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
-  have ar : (asContract arm t e).args = (List.range (words.at t 6)).map fun k => (called k, .number) := rfl
+  have none : (asContract arm t e).runs = [] := by
+    show Ode.runsIn _ ((List.range (words.at t 6)).map fun k => (called k, .number)) (if arm then Ode.argRegsArm else Ode.argRegsX86) = []
+    generalize asContract arm t e = c
+    cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> rfl
   unfold Contract.regions Contract.outs Contract.inouts
-  rw [ar]
-  have rg : (asContract arm t e).argRegs = if arm then Ode.argRegsArm else Ode.argRegsX86 := rfl
-  rw [rg]
-  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl⟩
+  rw [none]
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- The value of a parameter's name. -/
 theorem env_called (T : Plain t) {k : Nat} (h : k < words.at t 6) (s : State) :

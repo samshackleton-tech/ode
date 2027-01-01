@@ -11,23 +11,16 @@ use num_traits::{ToPrimitive, Zero};
 use crate::arith::Int;
 use crate::accord_read::{
     atom, closed_sexpr, const_of, count_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
-    slist, tokenize, Ast, Parser, Scope, Tok, Ty,
+    s_times, slist, tokenize, Ast, Parser, Scope, Tok, Ty,
 };
 use crate::expr::view_width;
 use crate::state::fn_trace_clean;
-use crate::parser::{check_post_facts, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
+use crate::parser::{check_post_facts, ArgKind, DefDecl, Extent, FnArg, FnDecl, Mode, ResultRange, SExpr, StackScale};
 
 type Res<T> = Result<T, String>;
 
 fn no<T>(why: impl std::fmt::Display) -> Res<T> {
     Err(format!("contract: {why}"))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
-    Read,
-    Out,
-    Mut,
 }
 
 /// A parameter, or the result: its type, with what the type says beside the kind of value.
@@ -79,8 +72,8 @@ fn read_type(p: &mut Parser) -> Res<Param> {
             None => None,
             Some(n) => Some(count_of(const_of(&n).and_then(|n| n.to_u64()))?),
         };
-        if n.is_none() && e.ty != Ty::Int(8) {
-            return no("an array of a length given with it has elements of one byte");
+        if n.is_none() && !matches!(e.ty, Ty::Int(_)) {
+            return no("an array of a length given with it has elements that are numbers");
         }
         Param { ty: Ty::arr(e.ty.clone(), n), ..e }
     } else if p.eat_sym("{") {
@@ -120,12 +113,12 @@ fn read_params(p: &mut Parser) -> Res<Vec<Param>> {
         let first = p.expect_ident()?;
         let (mode, name) = match (first.as_str(), p.peek()) {
             ("out", Tok::Ident(_)) => (Mode::Out, p.expect_ident()?),
-            ("mut", Tok::Ident(_)) => (Mode::Mut, p.expect_ident()?),
+            ("mut", Tok::Ident(_)) => (Mode::Inout, p.expect_ident()?),
             _ => (Mode::Read, first),
         };
         p.expect_sym(":")?;
         let t = read_type(p)?;
-        if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) || matches!(t.ty, Ty::Arr(_, Some(0))) {
+        if mode != Mode::Read && !t.ty.is_arr() || matches!(t.ty, Ty::Arr(_, Some(0))) {
             return no(format!("a parameter of a type that is not read: `{name}`"));
         }
         // A caller in C or Rust declares a `u64`, and his compiler then gives the whole register. (Of a
@@ -274,49 +267,47 @@ fn all_conj(es: &[Ast]) -> Vec<Ast> {
     out
 }
 
-/// `a == E` or `a[LO..HI] == E` of an array that is written: which one, the part if it is not all of it, and `E`.
+/// `a == E` or `a[LO..HI] == E` of an array that is written: which one, the part if one is named, and `E`.
 struct Promise {
     of: usize,
-    part: Option<(u64, u64)>,
+    part: Option<(Ast, Ast)>,
     value: Ast,
 }
 
-fn promise(ps: &[Param], e: &Ast) -> Res<Option<Promise>> {
-    let Ast::Bin(op, lhs, value) = e else { return Ok(None) };
-    let written = |a: &str| ps.iter().position(|p| p.name == a && p.mode != Mode::Read);
-    let value = (**value).clone();
-    match (&**lhs, op.as_str()) {
-        (Ast::Var(a), "==") => Ok(written(a).map(|of| Promise { of, part: None, value })),
-        (Ast::Slice(a, lo, hi), "==") => {
-            let Ast::Var(a) = &**a else { return Ok(None) };
-            let Some(of) = written(a) else { return Ok(None) };
-            let Ty::Arr(_, Some(n)) = &ps[of].ty else {
-                return no(format!("`{a}` is promised in parts, and only an array of numbers can be"));
-            };
-            match (const_of(lo).and_then(|k| k.to_u64()), const_of(hi).and_then(|k| k.to_u64())) {
-                (Some(l), Some(h)) if l < h && h <= *n => {
-                    Ok(Some(Promise { of, part: if (l, h) == (0, *n) { None } else { Some((l, h)) }, value }))
-                }
-                _ => no(format!("no such part of `{a}`")),
-            }
-        }
-        _ => Ok(None),
+fn promise(ps: &[Param], e: &Ast) -> Option<Promise> {
+    let Ast::Bin(op, lhs, value) = e else { return None };
+    let (a, part) = match &**lhs {
+        Ast::Slice(a, lo, hi) => (&**a, Some(((**lo).clone(), (**hi).clone()))),
+        a => (a, None),
+    };
+    let Ast::Var(a) = a else { return None };
+    let of = ps.iter().position(|p| op == "==" && p.name == *a && p.mode != Mode::Read)?;
+    Some(Promise { of, part, value: (**value).clone() })
+}
+
+/// How many bytes each element of an array has.
+fn each(p: &Param) -> usize {
+    width(p.ty.elem()) as usize / 8
+}
+
+/// The number of bytes of an array.
+fn all_of(p: &Param) -> SExpr {
+    match p.ty {
+        Ty::Arr(_, None) => s_times(each(p), s_name(&len_of(p))),
+        _ => s_num(byte_size(&p.ty)),
     }
 }
 
-/// The promises about one array: one of all of it, or parts that make it up, in its order.
-fn whole(p: &Param, parts: &[Option<(u64, u64)>]) -> bool {
-    if parts == [None] {
-        return true;
-    }
-    let mut at = 0;
-    for part in parts {
-        match part {
-            Some((l, h)) if *l == at => at = *h,
-            _ => return false,
+/// What is promised of an array makes up all of it, in its order.
+fn whole(p: &Param, ensures: &[(String, SExpr, SExpr, SExpr)]) -> bool {
+    let mut at = &s_num(0);
+    for (_, lo, hi, _) in ensures.iter().filter(|e| e.0 == p.name) {
+        if lo != at {
+            return false;
         }
+        at = hi;
     }
-    matches!(p.ty, Ty::Arr(_, Some(n)) if n == at)
+    *at == all_of(p)
 }
 
 /// What a clause says of numbers alone, or (`not`) that it is not so: comparisons, with `&&` and `||` between them.
@@ -364,12 +355,17 @@ fn place_in<'a>(arrays: &[&'a Param], e: &'a Ast) -> Option<(&'a Param, &'a Ast,
     };
     let Ast::Var(a) = a else { return None };
     let p = arrays.iter().find(|p| p.name == *a)?;
-    let elem = width(p.ty.elem()) as u64 / 8;
+    let elem = each(p) as u64;
     if view.is_some() && elem != 1 {
         return None;
     }
     let (unit, size) = view.map_or((elem, elem), |n| (1, n as u64));
     Some((p, i, unit, size))
+}
+
+/// The argument that says how long an array is whose length is given with it.
+fn len_of(p: &Param) -> String {
+    format!("{}_len", p.name)
 }
 
 type Places = Vec<(String, String, usize, usize)>;
@@ -433,7 +429,7 @@ fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
     }
     for p in ps {
         let n = uses(&p.name, &all);
-        if p.mode == Mode::Out && n > 0 || p.mode == Mode::Mut && promised && n != uses(&p.name, &old) {
+        if p.mode == Mode::Out && n > 0 || p.mode == Mode::Inout && promised && n != uses(&p.name, &old) {
             return no(format!("in a promise, `{0}`, which is written, is named by its elements at numbers (`{0}[3]`), and what it held is `old({0})`; of an `out` array that is not known", p.name));
         }
     }
@@ -470,14 +466,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     }
 
     let says = all_conj(&c.ensures);
-    let promised = says.iter().map(|e| promise(&ps, e)).collect::<Res<Vec<_>>>()?;
-    for (k, p) in ps.iter().enumerate().filter(|(_, p)| p.mode != Mode::Read) {
-        let its: Vec<_> = promised.iter().flatten().filter(|q| q.of == k).map(|q| q.part).collect();
-        if !whole(p, &its) {
-            return no(format!("`{}` is not promised once and whole", p.name));
-        }
-    }
-
     let ds = def_types(&raw);
     let mut scope = Scope::new();
     for p in &ps {
@@ -493,16 +481,13 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
 
     let mut f = FnDecl { machine: if arm64 { "arm64" } else { "x86-64" }.into(), needs: c.needs, ..Default::default() };
     for p in &ps {
-        let size = byte_size(&p.ty);
         let mut arg = |name: String, kind: ArgKind| f.args.push(FnArg { name, kind });
-        match (&p.ty, p.mode) {
-            (Ty::Arr(_, None), _) => {
-                arg(p.name.clone(), ArgKind::Bytes(format!("{}_len", p.name)));
-                arg(format!("{}_len", p.name), ArgKind::Number);
+        match p.ty {
+            Ty::Arr(_, None) => {
+                arg(p.name.clone(), ArgKind::Array(p.mode, Extent::Given(len_of(p), each(p))));
+                arg(len_of(p), ArgKind::Number);
             }
-            (Ty::Arr(_, _), Mode::Out) => arg(p.name.clone(), ArgKind::Out(size as usize)),
-            (Ty::Arr(_, _), Mode::Mut) => arg(p.name.clone(), ArgKind::Inout(size as usize)),
-            (Ty::Arr(_, _), Mode::Read) => arg(p.name.clone(), ArgKind::BytesConst(size as usize)),
+            Ty::Arr(..) => arg(p.name.clone(), ArgKind::Array(p.mode, Extent::Const(byte_size(&p.ty) as usize))),
             _ => arg(p.name.clone(), ArgKind::Number),
         }
     }
@@ -588,7 +573,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
     }
     for p in &ps {
-        if matches!(&p.ty, Ty::Arr(e, Some(_)) if **e == Ty::Int(32)) {
+        if matches!(&p.ty, Ty::Arr(e, _) if **e == Ty::Int(32)) {
             f.aligns.push((p.name.clone(), Int::from(4u64)));
         }
     }
@@ -626,17 +611,22 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         with_result.insert("result".into(), r.ty.clone());
     }
     let mut value = None;
-    for (e, promised) in says.iter().zip(&promised) {
-        if let Some(q) = promised {
+    for e in &says {
+        if let Some(q) = promise(&ps, e) {
             let p = &ps[q.of];
             entry_only(&ps, true, &q.value)?;
-            let (Ty::Arr(t, Some(n)), a) = (&p.ty, p.name.clone()) else { return no("a promise about what is no array") };
-            let (size, all) = (byte_size(&p.ty), *n);
-            let n = q.part.map_or(all, |(l, h)| h - l);
-            let want = Ty::arr((**t).clone(), Some(n));
-            let x = ds.lower(&scope, Some(&want), &q.value)?;
-            let (l, h) = q.part.map_or((0, size), |(l, h)| (size / all * l, size / all * h));
-            f.ensures.push((a, s_num(l), s_num(h), x));
+            let Ty::Arr(t, n) = &p.ty else { return no("a promise about what is no array") };
+            // from which byte to before which, and how many elements that is, where it is a number
+            let (lo, hi, count) = match (*n, &q.part) {
+                (n, None) => (s_num(0), all_of(p), n),
+                (None, Some((lo, hi))) => (s_times(each(p), number(&scope, true, lo)?), s_times(each(p), number(&scope, true, hi)?), None),
+                (Some(n), Some((lo, hi))) => match [lo, hi].map(|e| const_of(e).and_then(|k| k.to_u64())) {
+                    [Some(l), Some(h)] if l < h && h <= n => (s_num(byte_size(&p.ty) / n * l), s_num(byte_size(&p.ty) / n * h), Some(h - l)),
+                    _ => return no(format!("no such part of `{}`", p.name)),
+                },
+            };
+            let x = ds.lower(&scope, Some(&Ty::arr((**t).clone(), count)), &q.value)?;
+            f.ensures.push((p.name.clone(), lo, hi, x));
             continue;
         }
         let e = &named(&all_but(Mode::Read), e, &mut f.places)?;
@@ -652,6 +642,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                 f.post_facts.push(fact_of(&|e| number(&names, true, e), &bools, false, e)?);
             }
         }
+    }
+    if let Some(p) = ps.iter().find(|p| p.mode != Mode::Read && !whole(p, &f.ensures)) {
+        return no(format!("`{}` is not promised once and whole", p.name));
     }
     if let (Some(r), None) = (&ret, &f.returns) {
         if !says.iter().any(|e| nodes(e).iter().any(|n| matches!(n, Ast::Var(x) if x == "result"))) {
@@ -710,10 +703,11 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
     for a in &f.args {
         let kind = match &a.kind {
             ArgKind::Number => "number".to_string(),
-            ArgKind::Bytes(len) => format!("bytes {len}"),
-            ArgKind::BytesConst(n) => format!("bytes {n}"),
-            ArgKind::Out(n) => format!("out {n}"),
-            ArgKind::Inout(n) => format!("inout {n}"),
+            ArgKind::Array(mode, bytes) => {
+                let does = match mode { Mode::Read => "bytes", Mode::Out => "out", Mode::Inout => "inout" };
+                let size = match bytes { Extent::Const(n) => n.to_string(), Extent::Given(len, 1) => len.clone(), Extent::Given(len, each) => format!("{len} {each}") };
+                format!("{does} {size}")
+            }
         };
         out.push(format!("arg {} {kind}", a.name));
     }

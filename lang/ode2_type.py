@@ -12,7 +12,7 @@ from ode2_parse import (
     IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt,
     MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr,
     BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr,
-    RefExpr, OldExpr, rebuilt, renamed, names_in,
+    RefExpr, OldExpr, rebuilt, renamed, contents_in, names_in,
 )
 from ode2_proto import eval_const_int
 
@@ -362,10 +362,11 @@ def split_conj_clauses(exprs):
 
 
 def promised_part(e):
-    """`(NAME, LO, HI)` for a settled clause `NAME[LO..HI] == E` about a part of an array, else None."""
-    if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, SliceExpr) and isinstance(e.lhs.base, IdentExpr):
-        if isinstance(e.lhs.lo, IntLit) and isinstance(e.lhs.hi, IntLit):
-            return e.lhs.base.name, e.lhs.lo.value, e.lhs.hi.value
+    """`(NAME, LO, HI)` for a settled clause `NAME[LO..HI] == E` about a part of an array, else None. Each end is a number, or where
+    the length of the array is given with it, a number or an expression."""
+    if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, SliceExpr) and isinstance(e.lhs.base, IdentExpr) and e.lhs.lo is not None and e.lhs.hi is not None:
+        lo, hi = (x.value if isinstance(x, IntLit) else x for x in (e.lhs.lo, e.lhs.hi))
+        return e.lhs.base.name, lo, hi
     return None
 
 
@@ -386,6 +387,22 @@ def settle_array_parts(contracts, params, consts, src):
             return e
         nm, arr = lhs.base.name, written[lhs.base.name]
         at_line = f"{src}: line {e.line}"
+        if isinstance(arr, SliceType):                     # (its length is given: where two parts meet, the same is written)
+            from ode2_acc import format_expr
+            ends = (lhs.lo or IntLit(0, e.line), lhs.hi or FieldExpr(lhs.base, "len", e.line))
+            lo, hi = (x if (v := eval_const_int(x, consts, src)) is None else IntLit(v, e.line) for x in ends)
+            n, first, end, rhs = f"{nm}.len", format_expr(lo), format_expr(hi), e.rhs
+            if first == "0" and end == n:
+                whole.setdefault(nm, e.line)
+                return BinExpr(op="==", lhs=lhs.base, rhs=rhs, line=e.line)
+            _, at, _ = parts.get(nm, (n, "0", None))
+            if first != at:
+                raise Ode2TypeErr(f"{at_line}: `{nm}[{first}..{end}]` does not begin where the clause before it ends, at `{at}`; "
+                                  "the clauses about an array make up all of it, in its order")
+            parts[nm] = (n, end, e.line)
+            if isinstance(rhs, SliceExpr) and rhs.lo is not None and rhs.hi is not None and (format_expr(rhs.lo), format_expr(rhs.hi)) == (first, end):
+                rhs = CompExpr(IndexExpr(rhs.base, IdentExpr("k", e.line), e.line), "k", lo, hi, e.line)      # (the same elements, by their numbers)
+            return BinExpr(op="==", lhs=SliceExpr(base=lhs.base, lo=lo, hi=hi, line=lhs.line), rhs=rhs, line=e.line)
         if not (isinstance(arr, ArrayType) and isinstance(arr.elem.base, IntType) and arr.elem.base.name in INT_BYTES):
             raise Ode2TypeErr(f"{at_line}: `{nm}` is promised in parts, and only an array of numbers can be; "
                               f"promise it whole (`ensures {nm} == ...`)")
@@ -431,6 +448,8 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
     if not (isinstance(e, BinExpr) and e.op == "==" and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)):
         return
     spec, part = spec_fns.get(e.rhs.callee.name), promised_part(e)
+    if part and not all(isinstance(x, int) for x in part[1:]):
+        return
     nm = part[0] if part else getattr(e.lhs, "name", None)
     if spec is None or nm not in params or not isinstance(params[nm].base, RefType):
         return
@@ -443,6 +462,11 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
         k, unit = (4, "words") if unit == 4 and have % 4 == 0 else (1, "bytes")
         what = f"{nm}[{part[1]}..{part[2]}]" if part else nm
         raise Ode2TypeErr(f"{src}: line {e.line}: `{what}` has {have // k} {unit}, and `{spec.name}` gives {gives // k}")
+
+
+def _given_lengths(env_types):
+    """The arrays whose length is given with them."""
+    return {nm for nm, ty in env_types.items() if isinstance(ty.base, RefType) and isinstance(ty.base.inner.base, SliceType)}
 
 
 def _types_of(spec_fns, consts):
@@ -1691,13 +1715,8 @@ def check_module(file_ast):
                     p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, line=p.line), line=p.line)
                 if isinstance(p.ty.base, RefType):
                     check_element_type(p.ty.base, f'{src}: line {p.line}: parameter `{p.name}`')
-                    if isinstance(p.ty.base.inner.base, SliceType):
-                        esize, _, _ = type_byte_size(p.ty.base.inner.base.elem, structs, consts, src)
-                        if esize != 1:
-                            raise Ode2TypeErr(
-                                f"{src}: line {p.line}: parameter `{p.name}`: dynamic slice `[]T` supports only 1-byte `u8` elements "
-                                f"(use fixed-size `[N]T` for multi-byte elements)"
-                            )
+                    if isinstance(p.ty.base.inner.base, SliceType) and not isinstance(p.ty.base.inner.base.elem.base, IntType):
+                        raise Ode2TypeErr(f"{src}: line {p.line}: parameter `{p.name}`: an array of any length is one of numbers: `[]u8`, `[]u16`, `[]u32` or `[]u64`")
             if it.ret is not None:
                 it.ret = resolve_type_alias(it.ret, type_aliases, consts, src)
                 if isinstance(it.ret.base, NamedType) and it.ret.base.name == 'void':
@@ -1780,7 +1799,7 @@ def check_module(file_ast):
                             if g is None or g < 1 or (g & (g - 1)) != 0:
                                 raise Ode2TypeErr(f"{src}: line {e.line}: `requires disjoint(..., G)` requires a power-of-two granule `G >= 1`")
                             continue
-                        if bad := sorted(names_in(e) & out_caps):
+                        if bad := sorted(contents_in(e, _given_lengths(env_types)) & out_caps):
                             raise Ode2TypeErr(f"{src}: line {e.line}: `requires` cannot refer to `out` parameter `{bad[0]}` (it holds nothing at entry)")
                         _check_given_arrays(e, {nm: (value_type(ty, consts), None) for nm, ty in env_types.items()}, _types_of(spec_fns, consts), src)
                 elif cl.kind == "ensures":

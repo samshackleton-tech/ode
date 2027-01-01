@@ -7,7 +7,7 @@ use std::rc::Rc;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, r_var_idx, rem_floor_pos,
+    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_scale, r_scale_i64, r_sub, r_var, r_var_idx, rem_floor_pos,
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
@@ -17,7 +17,7 @@ use crate::expr::{
 use crate::lists::{indexed, lists_by, promised, Each};
 use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::at_places;
-use crate::parser::{ArgKind, FnArg, FnDecl, ProofStream, ResultRange, SExpr};
+use crate::parser::{ArgKind, Extent, FnArg, FnDecl, Mode, ProofStream, ResultRange, SExpr};
 use crate::state::{
     fn_trace_clean, sexpr_all_clean, sexpr_is_num, sexpr_names_ok, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
@@ -174,29 +174,15 @@ fn arg_reg_map<'a>(contract: &'a FnDecl, c_regs: &'a [String]) -> HashMap<&'a st
         .collect()
 }
 
-fn span_row(
-    contract: &FnDecl,
-    c_regs: &[String],
-    reg_map: &HashMap<String, Row>,
-    nm: &str,
-) -> Option<(Row, Row)> {
-    let reg_by_name = arg_reg_map(contract, c_regs);
-    for (i, a) in contract.args.iter().enumerate() {
-        if a.name == nm {
-            let r = &c_regs[i];
-            return match &a.kind {
-                ArgKind::Bytes(alen) => {
-                    let &rl = reg_by_name.get(alen.as_str())?;
-                    Some((reg_map[r].clone(), reg_map[rl].clone()))
-                }
-                ArgKind::BytesConst(cnt) | ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
-                    Some((reg_map[r].clone(), r_const(Int::from(*cnt))))
-                }
-                ArgKind::Number => None,
-            };
-        }
-    }
-    None
+/// Where the array of that name begins, and how many bytes it has, by what the registers hold. (`Core.spanRow`)
+fn span_row(contract: &FnDecl, c_regs: &[String], reg_map: &HashMap<String, Row>, nm: &str) -> Option<(Row, Row)> {
+    let (a, r) = contract.args.iter().zip(c_regs).find(|(a, _)| a.name == nm)?;
+    let len = match &a.kind {
+        ArgKind::Number => return None,
+        ArgKind::Array(_, Extent::Const(n)) => r_const(Int::from(*n)),
+        ArgKind::Array(_, Extent::Given(len, each)) => r_scale(&Int::from(*each), &reg_map[*arg_reg_map(contract, c_regs).get(len.as_str())?]),
+    };
+    Some((reg_map[r].clone(), len))
 }
 
 fn in_frame_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
@@ -217,16 +203,7 @@ fn sub_span_of(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row, nm: &str) -> bo
 }
 
 fn any_buf_sub_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
-    for a in &ctx.fn_decl.args {
-        if matches!(
-            a.kind,
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Out(_) | ArgKind::Inout(_)
-        ) && sub_span_of(ctx, st, b, l, &a.name)
-        {
-            return true;
-        }
-    }
-    false
+    ctx.fn_decl.args.iter().any(|a| sub_span_of(ctx, st, b, l, &a.name))
 }
 
 fn disjoint_pair_ok(ctx: &FnCtx<'_>, st: &SymState, bx: &Row, lx: &Row, by: &Row, ly: &Row, lg: &Int) -> bool {
@@ -287,10 +264,12 @@ fn check_call_disjoint(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &
 // Call operand helpers
 // ---------------------------------------------------------------------------
 
+/// The register of each argument of a called function; and the arrays that it may write, and those that it may read too: the name, the register with the address, and
+/// how many bytes, where that is a number that is written out.
 struct CalleeRuns {
     rmap: HashMap<String, String>,
-    outs: Vec<(String, String, usize)>,
-    inouts: Vec<(String, String, usize)>,
+    outs: Vec<(String, String, Option<usize>)>,
+    inouts: Vec<(String, String, Option<usize>)>,
 }
 
 fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
@@ -305,20 +284,17 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
         .collect();
     let mut outs = Vec::new();
     let mut inouts = Vec::new();
-    for (i, a) in c.args.iter().enumerate() {
-        let rn = c_arg_regs[i].clone();
-        match &a.kind {
-            ArgKind::Out(cnt) => outs.push((a.name.clone(), rn, *cnt)),
-            ArgKind::Inout(cnt) => {
-                outs.push((a.name.clone(), rn.clone(), *cnt));
-                inouts.push((a.name.clone(), rn, *cnt));
-            }
-            ArgKind::Bytes(alen) => {
-                if !rmap.contains_key(alen) {
-                    return Err(format!("callee `{}` bytes arg `{}` names unknown length arg `{alen}`", c.name, a.name));
-                }
-            }
-            ArgKind::BytesConst(_) | ArgKind::Number => {}
+    for (a, r) in c.args.iter().zip(c_arg_regs) {
+        let ArgKind::Array(mode, bytes) = &a.kind else { continue };
+        if matches!(bytes, Extent::Given(len, _) if !rmap.contains_key(len)) {
+            return Err(format!("callee `{}`: the length of `{}` is no argument", c.name, a.name));
+        }
+        let run = (a.name.clone(), r.clone(), bytes.fixed());
+        if *mode == Mode::Inout {
+            inouts.push(run.clone());
+        }
+        if *mode != Mode::Read {
+            outs.push(run);
         }
     }
     Ok(CalleeRuns { rmap, outs, inouts })
@@ -373,15 +349,15 @@ fn frame_fill(st: &mut SymState, at: i64, count: usize) -> Vec<usize> {
 /// The words of the runs given to write that the called function is given too, and of the parts of the frame that it is given to read, are put into the table.
 /// (`Core.callTouch`, `Core.callFrameTouch`)
 fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, sp: i64) {
-    let given: HashSet<usize> = regs.iter().filter_map(|r| find_in_runs(&st.regs[r], &ctx.outs_list)).map(|(w, _, _)| w).collect();
+    let given: HashSet<usize> = regs.iter().filter_map(|r| find_in_runs(ctx, &st.regs[r])).map(|(w, _)| w).collect();
     for w in (0..ctx.outs_list.len()).filter(|w| given.contains(w)) {
         st.touch(ctx, w);
     }
     let bytes = c.args.iter().zip(regs).filter_map(|(a, r)| match a.kind {
-        ArgKind::BytesConst(n) => Some((r, n)),
+        ArgKind::Array(Mode::Read, Extent::Const(n)) => Some((r, n)),
         _ => None,
     });
-    for (r, n) in bytes.chain(runs.inouts.iter().map(|(_, r, n)| (r, *n))) {
+    for (r, n) in bytes.chain(runs.inouts.iter().filter_map(|(_, r, n)| Some((r, (*n)?)))) {
         if let Some(at) = frame_at_reg(ctx, st, r) {
             let (lo, hi) = (Int::from(at), Int::from(at) + n);
             if sp <= at && !hi.is_positive() && n % 4 == 0 {
@@ -393,8 +369,8 @@ fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], r
 
 /// A part of a run that this function may write, in whole words: the run, and the place in it.
 fn out_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, i64)> {
-    let (w, off, size) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
-    let at = number(&off)?.to_usize()?;
+    let (w, off) = find_in_runs(ctx, &st.regs[rname])?;
+    let (at, size) = (number(&off)?.to_usize()?, ctx.out_size(w)?);
     let fits = at % 4 == 0 && n % 4 == 0 && 0 < n && at.checked_add(n)? <= size;
     fits.then_some((w, i64::try_from(at).ok()?))
 }
@@ -421,15 +397,11 @@ fn word_run(ctx: &FnCtx<'_>, st: &SymState, t: &Target, rname: &str, n: usize) -
     t.apart(area, at, n).then_some(ids)
 }
 
-fn bytes_len_row(
-    kind: &ArgKind,
-    rmap: &HashMap<String, String>,
-    regs: &HashMap<String, Row>,
-) -> Option<(Row, Option<String>)> {
-    match kind {
-        ArgKind::Bytes(alen) => rmap.get(alen).map(|lrn| (regs[lrn].clone(), Some(lrn.clone()))),
-        ArgKind::BytesConst(cnt) => Some((r_const(Int::from(*cnt)), None)),
-        _ => None,
+/// So many bytes, by what the registers hold, and the register that says so, where one does.
+fn bytes_len_row<'a>(bytes: &Extent, rmap: &'a HashMap<String, String>, regs: &HashMap<String, Row>) -> Option<(Row, Option<&'a String>)> {
+    match bytes {
+        Extent::Const(n) => Some((r_const(Int::from(*n)), None)),
+        Extent::Given(len, each) => rmap.get(len).map(|r| (r_scale(&Int::from(*each), &regs[r]), Some(r))),
     }
 }
 
@@ -474,15 +446,14 @@ fn callee_words(
     let mut env = HashMap::new();
     for (a, rn) in c.args.iter().zip(regs) {
         let v = match &a.kind {
-            ArgKind::Out(_) => continue,
             ArgKind::Number => WVal::Num(st.regs[rn].clone()),
-            ArgKind::Inout(_) => WVal::of_ids(ids),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                let (len, _) = bytes_len_row(&a.kind, &runs.rmap, &st.regs)?;
-                match (region_part(ctx, st, rn, &len), &a.kind) {
-                    (Some((base, off, n)), _) => WVal::Span(base, off, n),
-                    (None, ArgKind::BytesConst(n)) => WVal::of_ids(&word_run(ctx, st, t, rn, *n)?),
-                    _ => return None,
+            ArgKind::Array(Mode::Out, _) => continue,
+            ArgKind::Array(Mode::Inout, _) => WVal::of_ids(ids),
+            ArgKind::Array(Mode::Read, bytes) => {
+                let (len, _) = bytes_len_row(bytes, &runs.rmap, &st.regs)?;
+                match region_part(ctx, st, rn, &len) {
+                    Some((base, off, n)) => WVal::Span(base, off, n),
+                    None => WVal::of_ids(&word_run(ctx, st, t, rn, bytes.fixed()?)?),
                 }
             }
         };
@@ -723,7 +694,7 @@ pub(crate) fn name_words(ctx: &FnCtx<'_>, st: &mut SymState, (area, at, n): (Are
     let first = st.nvars;
     let ids = new_words(st, n / 4, promises);
     let value = p.says.iter().find_map(|x| match x {
-        Says::Value(v, start) if here(start) && ctx.mut_val_len(v) == Some(n) => Some(v.clone()),
+        Says::Value(v, start) if here(start) && ctx.has_len(v, n) => Some(v.clone()),
         _ => None,
     });
     if let Some(v) = value {
@@ -743,7 +714,7 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, t: &Target, promises: &[CallPromise
     let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else { return Vec::new() };
     let mut says: Vec<Says> = lists_by(ctx, p.g, &vs, t.n, t.at).into_iter().collect();
     if t.area == Area::Frame {
-        says.push(Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.into()), r_const_i64(t.at)));
+        says.push(Says::Value(SpecVal::MutCall(t.n as u128, p.g.to_string(), vs.into()), r_const_i64(t.at)));
     }
     says
 }
@@ -800,34 +771,18 @@ fn array_quiet(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> bool {
     frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, n)) || caller_mut_at(ctx, st, rn, n).is_some_and(|m| m.3)
 }
 
-fn run_clean_bytes(
-    ctx: &FnCtx<'_>,
-    st: &SymState,
-    rn: &str,
-    kind: &ArgKind,
-    rmap: &HashMap<String, String>,
-) -> bool {
-    if st.marks[rn] {
+/// Is what stands in the array that a called function is given to read known not to depend on what is kept out of the trace, and neither its address nor its
+/// length? (`Core.runClean`)
+fn run_clean_bytes(ctx: &FnCtx<'_>, st: &SymState, rn: &str, bytes: &Extent, rmap: &HashMap<String, String>) -> bool {
+    let Some((len, said_by)) = bytes_len_row(bytes, rmap, &st.regs) else { return false };
+    if st.marks[rn] || said_by.is_some_and(|r| st.marks[r]) {
         return false;
     }
-    let Some((lrow, lrn_opt)) = bytes_len_row(kind, rmap, &st.regs) else {
-        return false;
-    };
-    if let Some(ref lrn) = lrn_opt {
-        if st.marks[lrn] {
-            return false;
-        }
+    match find_run_slice(ctx, st, rn, &len) {
+        Some(SpecVal::Buf(b) | SpecVal::Slice(b, _, _)) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
+        Some(_) => false,
+        None => bytes.fixed().is_some_and(|n| array_quiet(ctx, st, rn, n)),
     }
-    if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
-        return match match_b {
-            SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
-            _ => false,
-        };
-    }
-    if let ArgKind::BytesConst(cnt) = kind {
-        return array_quiet(ctx, st, rn, *cnt);
-    }
-    false
 }
 
 /// One part of the array that a called function writes for its caller, and what the contract says that it holds: the first byte, how many, and the promise.
@@ -836,7 +791,7 @@ type Part<'a> = (usize, usize, &'a SExpr);
 /// What a called function writes for its caller, where that is one array: the register with its address, how many bytes it has, and each part of which the
 /// contract says what it holds. (`Contract.writes`)
 fn writes<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, Vec<Part<'a>>)> {
-    let [(run, r, n)] = runs.outs.as_slice() else { return None };
+    let [(run, r, Some(n))] = runs.outs.as_slice() else { return None };
     let part = |(x, lo, hi, value): &'a (String, SExpr, SExpr, SExpr)| {
         let (a, b) = (sexpr_num(lo)?, sexpr_num(hi)?);
         (x == run && a < b && b <= *n).then_some((a, b - a, value))
@@ -856,7 +811,7 @@ fn of_all<'a>(n: usize, parts: &[Part<'a>]) -> Option<&'a SExpr> {
 /// A called function writes one run, and what its contract says of all of it is `clean`. (`Contract.writesOnly`)
 fn writes_only(c: &FnDecl, runs: &CalleeRuns, clean: impl Fn(&SExpr) -> bool) -> bool {
     match (runs.outs.as_slice(), c.ensures.as_slice()) {
-        ([(_, _, n)], [(_, lo, hi, value)]) => c.result.is_none() && sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n) && clean(value),
+        ([(_, _, Some(n))], [(_, lo, hi, value)]) => c.result.is_none() && sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n) && clean(value),
         _ => false,
     }
 }
@@ -864,8 +819,8 @@ fn writes_only(c: &FnDecl, runs: &CalleeRuns, clean: impl Fn(&SExpr) -> bool) ->
 /// The array that a called function may change: all of a run that this function may read and write, or `n` bytes of the frame. Where it is, what it holds as one
 /// value, and whether that is known not to depend on values kept out of the trace. (`Core.callerMutAt`)
 fn caller_mut_at(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> Option<(Area, i64, SpecVal, bool)> {
-    let (area, at) = match find_in_runs(&st.regs[rn], &ctx.outs_list) {
-        Some((w, off, size)) if readable(ctx, Area::Out(w)) && number(&off)?.is_zero() && size == n => (Area::Out(w), 0),
+    let (area, at) = match find_in_runs(ctx, &st.regs[rn]) {
+        Some((w, off)) if readable(ctx, Area::Out(w)) && number(&off)?.is_zero() && ctx.out_size(w) == Some(n) => (Area::Out(w), 0),
         Some(_) => return None,
         None => (Area::Frame, frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n))?),
     };
@@ -875,9 +830,10 @@ fn caller_mut_at(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> Option<(
 
 /// Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. (`Core.arrayPlace`)
 fn array_place(ctx: &FnCtx<'_>, st: &SymState, r: &str, n: usize) -> Option<(Area, i64)> {
-    let Some((w, off, size)) = find_in_runs(&st.regs[r], &ctx.outs_list) else {
+    let Some((w, off)) = find_in_runs(ctx, &st.regs[r]) else {
         return Some((Area::Frame, frame_at_reg(ctx, st, r).filter(|&at| in_frame(ctx, st, at, n))?));
     };
+    let size = ctx.out_size(w)?;
     let at = number(&off)?.to_usize().filter(|at| at.checked_add(n).is_some_and(|end| end <= size))?;
     Some((Area::Out(w), at as i64))
 }
@@ -895,14 +851,16 @@ fn frame_read_disjoint(
     let rmap: HashMap<&str, &str> = c.args.iter().zip(c_arg_regs).map(|(a, r)| (a.name.as_str(), r.as_str())).collect();
     c.args.iter().zip(c_arg_regs).all(|(a, ri)| {
         let ni = match &a.kind {
-            ArgKind::BytesConst(ni) => Some(*ni),
-            ArgKind::Bytes(alen) => rmap.get(alen.as_str()).and_then(|lr| number(&st.regs[*lr])).and_then(|v| v.to_usize()),
+            ArgKind::Array(Mode::Read, Extent::Const(ni)) => Some(*ni as i128),
+            ArgKind::Array(Mode::Read, Extent::Given(alen, each)) => {
+                rmap.get(alen.as_str()).and_then(|lr| number(&st.regs[*lr])).and_then(|v| v.to_u64()).map(|v| i128::from(v) * *each as i128)
+            }
             _ => None,
         };
         match (ni, frame_at_reg(ctx, st, ri)) {
             (Some(ni), Some(cf)) => {
                 let cf128 = cf as i128;
-                cf128 + (ni as i128) <= cw128 || hi128 <= cf128
+                cf128 + ni <= cw128 || hi128 <= cf128
             }
             _ => true,
         }
@@ -924,9 +882,9 @@ fn call_arg_clean(
         let rn = &c_arg_regs[i];
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
-            ArgKind::Inout(cnt) => !st.marks[rn] && array_quiet(ctx, st, rn, *cnt),
-            ArgKind::Out(_) => false,
+            ArgKind::Array(Mode::Out, _) => false,
+            ArgKind::Array(Mode::Read, bytes) => run_clean_bytes(ctx, st, rn, bytes, rmap),
+            ArgKind::Array(Mode::Inout, bytes) => !st.marks[rn] && bytes.fixed().is_some_and(|n| array_quiet(ctx, st, rn, n)),
         };
     }
     false
@@ -984,8 +942,8 @@ fn call_arg_expr(
                 }
                 None
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                let (lrow, _) = bytes_len_row(&a.kind, rmap, &st.regs)?;
+            ArgKind::Array(Mode::Read, bytes) => {
+                let (lrow, _) = bytes_len_row(bytes, rmap, &st.regs)?;
                 match find_run_slice(ctx, st, rn, &lrow)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
                         SExpr::Atom("name".to_string()),
@@ -1087,17 +1045,17 @@ fn check_call_quiet_with_hidden(
                     return Err(reason("trace arg"));
                 }
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
+            ArgKind::Array(Mode::Out, _) => {}
+            ArgKind::Array(Mode::Read, bytes) => {
+                if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, bytes, &cruns.rmap) {
                     return Err(reason("buffer"));
                 }
             }
-            ArgKind::Inout(cnt) => {
-                if !hidden.contains(&a.name) && !array_quiet(ctx, st, rn, *cnt) {
+            ArgKind::Array(Mode::Inout, bytes) => {
+                if !hidden.contains(&a.name) && !bytes.fixed().is_some_and(|n| array_quiet(ctx, st, rn, n)) {
                     return Err(reason("mutable buffer"));
                 }
             }
-            _ => {}
         }
     }
     for te in &c.trace_exprs {
@@ -1133,14 +1091,14 @@ fn call_returns_clean(
 }
 
 fn out_mut_read_safe(ctx: &FnCtx<'_>, st: &SymState, runs: &CalleeRuns, w: usize) -> bool {
-    runs.outs.iter().all(|(_, ro, _)| match find_in_runs(&st.regs[ro], &ctx.outs_list) {
-        Some((w2, _, _)) => w2 != w,
+    runs.outs.iter().all(|(_, ro, _)| match find_in_runs(ctx, &st.regs[ro]) {
+        Some((w2, _)) => w2 != w,
         None => frame_at_reg(ctx, st, ro).is_some(),
     })
 }
 
 fn made_items(vs: Vec<SpecVal>, eb: usize) -> SpecVal {
-    let count = vs.len();
+    let count = vs.len() as u128;
     if let Some(SpecVal::Row(first)) = vs.first() {
         if vs[1..].iter().all(|v| matches!(v, SpecVal::Row(r) if r == first)) {
             let body = SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("v".to_string())]);
@@ -1271,16 +1229,12 @@ fn frame_arg(st: &mut SymState, cw: i64, n: usize, alloc: bool) -> Option<SpecVa
 /// What a called function is given to read: one of the runs this function was itself given, whole or a part that is seen to lie
 /// in it; and, of a fixed count, the value that stands there in the frame (as a whole or assembled from stores), or an array
 /// that this function may change and the called one does not.
-fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, kind: &ArgKind, rn: &str, runs: &CalleeRuns, alloc: bool) -> Option<SpecVal> {
-    let (len, _) = bytes_len_row(kind, &runs.rmap, &st.regs)?;
+fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &Extent, rn: &str, runs: &CalleeRuns, alloc: bool) -> Option<SpecVal> {
+    let (len, _) = bytes_len_row(bytes, &runs.rmap, &st.regs)?;
     if let Some(v) = find_run_slice(ctx, st, rn, &len) {
         return Some(v);
     }
-    let n = match *kind {
-        ArgKind::BytesConst(n) => n,
-        ArgKind::Bytes(_) => number(&len)?.to_usize()?,
-        _ => return None,
-    };
+    let n = number(&len)?.to_usize()?;
     if let Some(at) = frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n)) {
         if let Some((v, _)) = value_at(ctx, &st.facts, Area::Frame, &r_const_i64(at), n, true, &st.mem) {
             return Some(v);
@@ -1324,10 +1278,10 @@ fn scalar_env_for<'a>(
     let mut env = HashMap::new();
     for (a, rn) in args_regs {
         let val = match &a.kind {
-            ArgKind::Out(_) => continue,
             ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => read_arg(ctx, st, &a.kind, rn, runs, alloc),
-            ArgKind::Inout(cnt) => changed_arg(ctx, st, rn, *cnt, alloc),
+            ArgKind::Array(Mode::Out, _) => continue,
+            ArgKind::Array(Mode::Read, bytes) => read_arg(ctx, st, bytes, rn, runs, alloc),
+            ArgKind::Array(Mode::Inout, bytes) => bytes.fixed().and_then(|n| changed_arg(ctx, st, rn, n, alloc)),
         };
         env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
     }
@@ -1615,7 +1569,7 @@ pub fn do_sym_call(
     // what it was given, by its names, where what it promises beside equations speaks of it (`Core.givenAtCall`)
     let given = if c.post_facts.is_empty() { HashMap::new() } else { call.env(&mut st, true)? };
     // where each array lies that it is given to write (`Core.runLies`)
-    let size = |a: &FnArg| match a.kind { ArgKind::Out(n) | ArgKind::Inout(n) => Some(n), _ => None };
+    let size = |a: &FnArg| match a.kind { ArgKind::Array(Mode::Out | Mode::Inout, Extent::Const(n)) => Some(n), _ => None };
     let runs: HashMap<String, (Area, i64)> = c.args.iter().zip(&c_arg_regs).filter_map(|(a, r)| Some((a.name.clone(), array_place(ctx, &st, r, size(a)?)?))).collect();
     call.run(&mut st, stream)?;
     apart?;

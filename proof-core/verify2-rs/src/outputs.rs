@@ -11,10 +11,10 @@ use crate::expr::{
     eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, pop_words, read_array, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
     NO_NUMBER,
 };
-use crate::lists::{each_of, in_order, is_each, Each, BYTES};
-use crate::memory::{load_at, not_known, number, stretches, Area, Stretch};
+use crate::lists::{each_of, each_parts, in_order, is_each, Each, ANY, BYTES};
+use crate::memory::{load_at, not_known, number, read_piece, stretches, Area, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
-use crate::state::{sexpr_is_num, FnCtx, SpecVal, SymState};
+use crate::state::{sexpr_is_num, FnCtx, RegionLen, SpecVal, SymState};
 
 pub const NO_LIST: &str = "an `ensures`: no list made thing by thing";
 
@@ -42,18 +42,17 @@ pub enum Owed {
     Fact(Box<SymState>, SpecVal, Row),
 }
 
-/// Element `j` of one list is compared with element `j` of the other, in a state of its own. (`Core.sameElement`)
-fn same_element(ctx: &FnCtx<'_>, theirs: &Each, ours: &Each, j: &Row, mut st: SymState, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
-    let a = eval_sexpr_assume(ctx, &theirs.body, &theirs.env_at(j), &mut st, Some(stream))?;
-    let b = eval_sexpr(ctx, &ours.body, &ours.env_at(j), &mut st, Some(stream))?;
-    match (a, b) {
+/// Element `j` of the list is compared with what stands at its place, in a state of its own. (`Core.sameElement`)
+fn same_element(ctx: &FnCtx<'_>, list: &Each, j: &Row, stands: SpecVal, mut st: SymState, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
+    let b = eval_sexpr(ctx, &list.body, &list.env_at(j), &mut st, Some(stream))?;
+    match (stands, b) {
         (SpecVal::Row(a), SpecVal::Row(b)) => {
             entail_eq(&st.facts, &a, &b, stream)?;
             Ok(Vec::new())
         }
         (call @ SpecVal::Call(..), SpecVal::Row(a)) | (SpecVal::Row(a), call @ SpecVal::Call(..)) => Ok(vec![Owed::Fact(Box::new(st), call, a)]),
         (a @ SpecVal::Call(..), b @ SpecVal::Call(..)) => {
-            let bound = pow2(8 * ours.elem as u32);
+            let bound = pow2(8 * list.elem as u32);
             let v = r_var(st.nvars);
             st.nvars += 1;
             st.facts.push(r_sub(&r_const(&bound - 1), &v));
@@ -83,9 +82,9 @@ impl Listed {
 
     /// What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or
     /// it was written as numbers or words, and its elements are shown one by one, but those of an array that were written as one number
-    /// together, as one read of the array; or it says another list, which is compared at one
-    /// element that stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). An
-    /// element that reaches beyond is shown by itself.
+    /// together, as one read of the array; or one element stands for all of those that lie in the stretch as a whole, and is compared with that of the
+    /// list which the stretch says (or, where the proof says `each`, every one is), or with the number that is read there. An element that reaches
+    /// beyond is shown by itself.
     fn stretch(&self, ctx: &FnCtx<'_>, st: &SymState, t: &Stretch<'_>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         let unknown = || not_known(self.area);
         let one = r_const_i64(1);
@@ -108,31 +107,16 @@ impl Listed {
         if lists.iter().any(|(l, at)| *l == self.each && **at == start) {
             return Ok(last.into_iter().collect());
         }
-        let alike = |(l, at): &(Rc<Each>, &Row)| {
+        let alike = lists.into_iter().find(|(l, at)| {
             l.elem == self.each.elem && self.each.count <= l.count && **at == start && !l.written_out() && !self.each.written_out()
-        };
-        let Some((theirs, _)) = lists.into_iter().find(alike) else {
-            // they are not such that element `j` is compared with element `j`, for any `j`
-            let n = inside.ok_or_else(unknown)?.to_i64().ok_or_else(unknown)?;
+        });
+        let places = |n: i64| (0..n).map(|k| r_add(&first, &r_const_i64(k)));
+        if let (None, Some(n)) = (&alike, &inside) {
+            let n = n.to_i64().ok_or_else(unknown)?;
             if let (Some(v), Some(_), 2 | 4 | 8) = (self.each.array(), p.num(), n) {
                 return Ok(std::iter::once(Owed::Run(v.clone(), first, n as usize)).chain(last).collect());
             }
-            return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
-        };
-        theirs.env.iter().try_for_each(|(_, v)| match v {
-            SpecVal::Row(r) => nonneg(st, r, stream), // (`Core.valuesNonneg`)
-            _ => Ok(()),
-        })?;
-        if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
-            stream.pos += 1;
-            let (Some(i), Some(j)) = (number(&first), number(&z)) else {
-                return Err("each is only for elements at places that are numbers".to_string());
-            };
-            if j - i > Int::from(32) {
-                return Err("each is only for ranges of at most 32 elements".to_string());
-            }
-            let n = (j - i).to_i64().unwrap_or(0);
-            return Ok((0..n).map(|k| Owed::Alike(theirs.clone(), r_const(i + k))).chain(last).collect());
+            return Ok(places(n).map(Owed::Element).chain(last).collect());
         }
         let mut own = st.clone();
         let j = r_var(own.nvars);
@@ -141,7 +125,22 @@ impl Listed {
         own.facts.push(r_sub(&j, &first));
         own.facts.push(r_sub(&r_const(Int::from(self.each.count) - 1), &j));
         own.facts.push(j.clone());
-        let mut owed = same_element(ctx, &theirs, &self.each, &j, own, stream)?;
+        let stands = match alike {
+            Some((theirs, _)) => {
+                theirs.env.iter().try_for_each(|(_, v)| match v {
+                    SpecVal::Row(r) => nonneg(st, r, stream), // (`Core.valuesNonneg`)
+                    _ => Ok(()),
+                })?;
+                if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
+                    stream.pos += 1;
+                    let few = inside.filter(|n| *n <= Int::from(32)).ok_or("each is only for ranges of at most 32 elements")?;
+                    return Ok(places(few.to_i64().unwrap_or(0)).map(|k| Owed::Alike(theirs.clone(), k)).chain(last).collect());
+                }
+                eval_sexpr_assume(ctx, &theirs.body, &theirs.env_at(&j), &mut own, Some(stream))?
+            }
+            None => SpecVal::Row(read_piece(ctx, &mut own, p, &r_add(&start, &r_scale(&Int::from(self.each.elem), &j)), self.each.elem, stream)?),
+        };
+        let mut owed = same_element(ctx, &self.each, &j, stands, own, stream)?;
         owed.extend(last);
         Ok(owed)
     }
@@ -169,7 +168,11 @@ impl Listed {
                 entail_eq(&st.facts, &x, &n, stream)?;
                 Ok(Vec::new())
             }
-            Owed::Alike(theirs, j) => same_element(ctx, &theirs, &self.each, &j, st.clone(), stream),
+            Owed::Alike(theirs, j) => {
+                let mut own = st.clone();
+                let stands = eval_sexpr_assume(ctx, &theirs.body, &theirs.env_at(&j), &mut own, Some(stream))?;
+                same_element(ctx, &self.each, &j, stands, own, stream)
+            }
             Owed::Fact(mut own, call, n) => {
                 expand_eq(ctx, &call, &SpecVal::Row(n), &mut own, stream)?;
                 Ok(Vec::new())
@@ -213,12 +216,34 @@ impl Listed {
 }
 
 /// Where the range of an `ensures` begins: at a number, and its end is shown to lie `len` bytes on. (`Core.evalEnsureBounds`)
-fn range_start(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, lo: &SExpr, hi: &SExpr, len: usize, stream: &mut ProofStream<'_>) -> Result<usize, String> {
+fn range_start(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, lo: &SExpr, hi: &SExpr, len: u128, stream: &mut ProofStream<'_>) -> Result<usize, String> {
     let lo = eval_sexpr_num(ctx, lo, env, st, Some(stream))?;
     let hi = eval_sexpr_num(ctx, hi, env, st, Some(stream))?;
     let start = number(&lo).and_then(|o| o.to_usize()).ok_or("an `ensures`: its range does not begin at a number")?;
     entail_eq(&st.facts, &hi, &r_const(Int::from(start) + len), stream)?;
     Ok(start)
+}
+
+/// `ensures a[lo..hi] == [e for x in lo..hi]`, where the length of the array is given with it: element `x` stands at place `x`. All is counted in bytes.
+/// (`Core.ensureGiven`)
+fn ensure_given(
+    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, (w, len): (usize, Row), (_, lo, hi, value): &(String, SExpr, SExpr, SExpr), stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let Some((of, [body, x, first, last])) = each_parts(value) else {
+        return Err("an `ensures`: of an array whose length is given with it, each element has to be said by its number, `[E for i in lo..hi]`".to_string());
+    };
+    let mut end = |e: &SExpr| eval_sexpr_num(ctx, e, env, st, Some(stream));
+    let (lo, hi, first, last) = (end(lo)?, end(hi)?, end(first)?, end(last)?);
+    let (first, last) = (r_scale(&Int::from(of), &first), r_scale(&Int::from(of), &last));
+    let same = [r_sub(&first, &lo), r_sub(&lo, &first), r_sub(&last, &hi), r_sub(&hi, &last)];
+    let inside = [lo.clone(), r_sub(&hi, &lo), r_sub(&len, &hi)];
+    let same = same.iter().filter(|r| number(r).is_none_or(|n| !n.is_zero()));
+    for row in same.chain(inside.iter().filter(|r| number(r).is_none_or(|n| n.is_negative()))) {
+        entail(&st.facts, row, stream)?;
+    }
+    let each = Rc::new(Each { env: in_order(env), x: x.as_atom().ok_or(NO_LIST)?.to_string(), body: body.clone(), count: ANY / of as u128, elem: of });
+    let list = Listed { area: Area::Out(w), start: Int::zero(), each, use_spec: has_seq_held(st) };
+    list.show(ctx, st, vec![Owed::Part(lo, hi)], stream)
 }
 
 /// One `ensures` of what a run given to write holds: by the words of the table, where the proof says so, and it may first give rows that decide what a condition
@@ -238,7 +263,8 @@ pub fn check_ensures(
         let shown = check_ensure_bytes_w(ctx, st, ensures);
         return shown.then_some(()).ok_or_else(|| "an `ensures`: the words that the array holds are not seen to be the ones that it says".to_string());
     }
-    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
+    let (w, len) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
+    let RegionLen::Const(n) = len else { return ensure_given(ctx, env, st, (w, len.row()), ensures, stream) };
     let mut list = (in_order(env), value);
     if (stands_as(ctx, st, w, n, value) || !is_each(ctx, value)) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
         match same_at(ctx, env, st, Area::Out(w), &Int::zero(), n, value, stream)? {
@@ -250,11 +276,11 @@ pub fn check_ensures(
     let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &list.0, st, list.1, stream)?;
     let bytes = each.bytes();
     let start = range_start(ctx, env, st, lo, hi, bytes, stream)?;
-    if n < start.saturating_add(bytes) {
+    if Int::from(n) < Int::from(start) + bytes {
         return Err("an `ensures`: list longer than the run".to_string());
     }
     let list = Listed { area: Area::Out(w), start: Int::from(start), each, use_spec: has_seq_held(st) };
-    list.show(ctx, st, vec![Owed::Part(r_const_u64(start as u64), r_const_u64((start + bytes) as u64))], stream)
+    list.show(ctx, st, vec![Owed::Part(r_const_u64(start as u64), r_const(Int::from(start) + bytes))], stream)
 }
 
 /// The numbers that stand at the places of which a contract's promises speak, by their names: they are loaded, as an instruction would. `lies`: where in

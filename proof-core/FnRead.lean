@@ -154,17 +154,23 @@ def Param.isArray (p : Param) : Bool :=
   | .slice _ | .array _ _ => true
   | _ => false
 
+/-- How many bytes each element of an array has. -/
+def Param.each (p : Param) : Nat :=
+  match p.ty with
+  | .slice (.prim e) | .array (.prim e) _ => (bitsOf e).getD 0 / 8
+  | _ => 1
+
 /-- How many bytes an array of fixed length has. -/
 def Param.size (p : Param) : Nat :=
   match p.ty with
-  | .array (.prim e) n => (bitsOf e).getD 0 / 8 * n
+  | .array _ n => p.each * n
   | _ => 0
 
 /-- Which parameters this account has. A number is a `u64`: a caller in C or Rust declares that type, and his compiler then gives
 the whole register. (Of a narrower type it may leave anything in the upper bits.) -/
 def Param.ok (p : Param) : Bool :=
   match p.ty with
-  | .slice (.prim "u8") => p.mode == ""
+  | .slice (.prim e) => (bitsOf e).isSome
   | .array (.prim e) n => (bitsOf e).isSome && n > 0
   | .prim t => p.mode == "" && t == "u64"
   | _ => false
@@ -177,10 +183,10 @@ def resultBits : OType → Option Nat
 
 /-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`. -/
 def Param.args (p : Param) : List (String × Kind) :=
+  let mode := if p.mode == "out" then Ode.Mode.out else if p.mode == "mut" then .inout else .read
   match p.ty with
-  | .slice _ => [(p.name, .bytes (p.name ++ "_len")), (p.name ++ "_len", .number)]
-  | .array _ _ => [(p.name, if p.mode == "out" then .out p.size else if p.mode == "mut" then .inout p.size
-      else .bytesConst p.size)]
+  | .slice _ => [(p.name, .array mode (.given (p.name ++ "_len") p.each)), (p.name ++ "_len", .number)]
+  | .array _ _ => [(p.name, .array mode (.const p.size))]
   | _ => [(p.name, .number)]
 
 /-! ## Conditions on numbers -/
@@ -236,31 +242,26 @@ def conj : OExpr → List OExpr
   | .bin "&&" a b => conj a ++ conj b
   | e => [e]
 
-/-- `a == E` or `a[LO..HI] == E`, where `a` is written: the array, the part if it is not all of it, and `E`. -/
-def promise (written : List Param) (e : OExpr) : Except String (Option (String × Option (Nat × Nat) × OExpr)) := do
+/-- `a == E` or `a[LO..HI] == E`, where `a` is written: the array, the part if it is not all of it, and `E`. (Of an array of a fixed length, the ends of
+a part are numbers.) -/
+def promise (written : List Param) (e : OExpr) : Except String (Option (String × Option (OExpr × OExpr) × OExpr)) := do
   match e with
   | .bin "==" (.ident a) v => return if written.any (·.name == a) then some (a, none, v) else none
   | .bin "==" (.slice (.ident a) lo hi) v =>
     match written.find? (·.name == a) with
     | none => return none
     | some p =>
+      if p.ty matches .slice _ then return some (a, some (lo, hi), v)
       let .array (.prim _) n := p.ty | throw s!"contract: `{a}` is promised in parts, and only an array of numbers can be"
       let (some l, some h) := (constOf lo, constOf hi) | throw s!"contract: a part of `{a}` between what is no number"
       if l ≥ h || h > n then throw s!"contract: no such part of `{a}`"
-      return some (a, if l == 0 && h == n then none else some (l, h), v)
+      return some (a, if l == 0 && h == n then none else some (.num l, .num h), v)
   | _ => return none
 
 /-- The promises about one array: one of all of it, or parts that make it up, in its order. -/
-def whole (p : Param) (parts : List (Option (Nat × Nat))) : Bool :=
-  match parts with
-  | [none] => true
-  | _ =>
-    let done := parts.foldl (fun at_ part => match at_, part with
-      | some k, some (l, h) => if l == k then some h else none
-      | _, _ => none) (some 0)
-    match p.ty with
-    | .array _ n => done == some n
-    | _ => false
+def whole (p : Param) (promises : List Ensure) : Bool :=
+  let all := match p.ty with | .slice _ => .times p.each (.name (p.name ++ "_len")) | _ => .num p.size
+  (promises.filter (·.run == p.name)).foldl (fun at_ e => at_.bind fun k => if e.lo == k then some e.hi else none) (some (.num 0)) == some all
 
 /-- What a clause says of numbers alone, or (`neg`) that it is not so: comparisons, with `&&` and `||` between them. -/
 def factOf (number : OExpr → Except String SExpr) (bools : List String) : Bool → OExpr → Except String SExpr
@@ -378,9 +379,6 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   if c.params.any (·.name == "result") then throw "contract: a parameter may not be named `result`"
   let written := c.params.filter (·.mode != "")
   let says := c.ensures.flatMap conj
-  let promises := (← says.mapM (promise written)).filterMap id
-  for p in written do
-    if !whole p ((promises.filter (·.1 == p.name)).map (·.2.1)) then throw s!"contract: `{p.name}` is not promised once and whole"
   let ds : Defs := defTypes fns
   let scope : Scope := c.params.flatMap fun p =>
     (match p.ty with | .slice _ => [(p.name ++ ".len", Ty.nat)] | _ => []) ++ [(p.name, p.ty.value)]
@@ -426,7 +424,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       let fact ← factOf (number scope false) [] false e
       k := { k with asks := k.asks ++ [fact] }
   for p in arrays do
-    if p.ty matches .array (.prim "u32") _ then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
+    if p.ty matches .array (.prim "u32") _ | .slice (.prim "u32") then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }
   if k.aligns.any (fun a => a.2 == 0 || a.2.land (a.2 - 1) != 0) || k.disjoint.any (fun d => d.2.2 == 0 || d.2.2.land (d.2.2 - 1) != 0) then
     throw "contract: a boundary that is no power of two"
@@ -460,8 +458,16 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     | some (a, part, v) =>
       let some p := c.params.find? (·.name == a) | throw "contract: a promise about what is no parameter"
       if !entryOnly c true v then throw ENTRY
+      if let .slice t := p.ty then
+        let x ← lower ds scope (some (Ty.arr t.value none)) v
+        let (l, h) ← match part with
+          | none => pure (SExpr.num 0, SExpr.name (a ++ "_len"))
+          | some (l, h) => do pure (← number scope true l, ← number scope true h)
+        k := { k with ensures := k.ensures ++ [⟨a, .times p.each l, .times p.each h, x⟩] }
+        continue
       let .array t n := p.ty | throw "contract: a promise about what is no array"
       let each := p.size / max n 1
+      let part := part.bind fun (l, h) => match constOf l, constOf h with | some l, some h => some (l, h) | _, _ => none
       let n := match part with | some (l, h) => h - l | none => n
       let want := Ty.arr t.value (some n)
       let x ← lower ds scope (some want) v
@@ -480,6 +486,8 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       | none =>
         let fact ← factOf (number (places.map (fun (x, _, _, n) => (x, Ty.int (8 * n))) ++ withResult) true) bools false e
         k := { k with places := places, postFacts := k.postFacts ++ [fact] }
+  for p in written do
+    if !whole p k.ensures then throw s!"contract: `{p.name}` is not promised once and whole"
   if let some r := c.ret then
     if k.returns.isNone then
       if !says.any (fun e => (nodes e).any fun | .ident "result" => true | _ => false) then throw "contract: nothing is said of the result"

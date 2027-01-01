@@ -1,0 +1,8 @@
+accord 1
+
+// Its timing shows only how long the arrays are.
+procedure spec
+    takes a: []u8, key: []u8
+    may change a
+    requires len(key) = len(a)
+    ensures every i in 0..<len(a) has a[i] = old a[i] xor key[i]

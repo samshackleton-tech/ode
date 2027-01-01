@@ -75,24 +75,27 @@ theorem evalEach_of {defs : List Def} {env : List (String × Val)} {x : String} 
     rw [h2']
     rfl
 
-/-- The list `[b for x in 0..hi]` has a value where each of its things has: the list of those. -/
+/-- The list `[b for x in first..last]` has a value where its ends are numbers and each of its things has one: the list of those. -/
+theorem Value.each_from {defs : List Def} {env : List (String × Val)} {x : String} {b first last : SExpr} (g : Nat → Val) {lo n : Nat}
+    (h1 : Value defs env first (.int (lo : Int))) (h2 : Value defs env last (.int ((lo + n : Nat) : Int)))
+    (h : ∀ j, lo ≤ j → j < lo + n → Value defs ((x, .int (j : Int)) :: env) b (g j)) :
+    Value defs env (.each b x first last) (.list ((List.range' lo n).map g)) := by
+  obtain ⟨f, hf⟩ := evalEach_of g n lo h
+  obtain ⟨f1, h1⟩ := h1
+  obtain ⟨f2, h2⟩ := h2
+  refine ⟨max f (max f1 f2) + 1, ?_⟩
+  have e1 := evalSpec_mono defs f1 h1 (max f (max f1 f2)) (by omega)
+  have e2 := evalSpec_mono defs f2 h2 (max f (max f1 f2)) (by omega)
+  have hf := evalEach_mono (ev' := fun i => evalSpec defs (max f (max f1 f2)) ((x, .int i) :: env) b) (fun i v hv => evalSpec_mono defs f hv _ (by omega)) n _ hf
+  simp only [evalSpec, e1, e2]
+  rw [show (((lo + n : Nat) : Int) - (lo : Int)).toNat = n by omega, hf]; rfl
+
 theorem Value.each_of {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} (g : Nat → Val) (hi : Nat)
     (h : ∀ j, j < hi → Value defs ((x, .int (j : Int)) :: env) b (g j)) :
     Value defs env (.each b x (.num 0) (.num (hi : Int))) (.list ((List.range hi).map g)) := by
-  obtain ⟨f, hf⟩ := evalEach_of (defs := defs) (env := env) (x := x) (b := b) g hi 0 (fun j _ hj => h j (by omega))
-  have key : ∀ g, 1 ≤ g → evalSpec defs (g + 1) env (.each b x (.num 0) (.num (hi : Int))) =
-      (evalEach (fun i => evalSpec defs g ((x, .int i) :: env) b) hi 0).map .list := by
-    intro g hg
-    have n0 : evalSpec defs g env (.num 0) = some (.int 0) := evalSpec_mono defs 1 (by simp [evalSpec]) g hg
-    have nh : evalSpec defs g env (.num (hi : Int)) = some (.int (hi : Int)) := evalSpec_mono defs 1 (by simp [evalSpec]) g hg
-    simp only [evalSpec, n0, nh, Int.sub_zero, Int.toNat_natCast]
-  refine ⟨f + 1 + 1, ?_⟩
-  have hf' := evalEach_mono (ev' := fun i => evalSpec defs (f + 1) ((x, .int i) :: env) b)
-    (fun i v hv => evalSpec_mono defs f hv _ (Nat.le_succ _)) hi _ hf
-  rw [key (f + 1) (by omega)]
-  have z : ((0 : Nat) : Int) = 0 := rfl
-  rw [z] at hf'
-  rw [hf', List.range_eq_range']; rfl
+  have num : ∀ n : Nat, Value defs env (.num (n : Int)) (.int n) := fun n => ⟨1, by simp [evalSpec]⟩
+  rw [List.range_eq_range']
+  exact Value.each_from g (num 0) (by rw [Nat.zero_add]; exact num hi) fun j _ hj => h j (by omega)
 
 /-- A name of the language's own, used with these. -/
 theorem Value.own_iff {defs : List Def} {env : List (String × Val)} {f : String} {args : SExpr} {r : Val} (ho : own.contains f = true) (hl : (f == "len") = false) :

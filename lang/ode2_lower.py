@@ -12,13 +12,16 @@ from ode2_parse import (
     PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt, BreakStmt,
     ContinueStmt, ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr,
     IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, rebuilt,
-    names_in, renamed,
+    contents_in, names_in, renamed,
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
-    INT_BITS, INT_BYTES, VIEWS, Types, _types_of, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
+    INT_BITS, INT_BYTES, VIEWS, Types, _given_lengths, _types_of, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
 from ode2_acc import AccErr, Terms, named, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
+
+
+ANY = 2**64      # (so many bytes has a list that is long enough for an array whose length is given with it: as many as memory has)
 
 
 class Ode2LowerErr(Exception):
@@ -600,6 +603,7 @@ class DirectLowerer:
         if arr is None:
             no(f"an array invariant describes an output or a local array of numbers; `{name}` is not an output of `{fn_name}`, and no local array")
         n_el, eb = self._array_const_len(arr), self._array_elem_bytes(arr)
+        if isinstance(arr.base.inner.base if isinstance(arr.base, RefType) else arr.base, SliceType): n_el = ANY // eb
         lo, hi = lhs.lo or IntLit(0), lhs.hi or (IntLit(n_el) if lhs is not inv.lhs else None)
         if hi is None:
             no(f"array invariant `{format_expr(inv)}` needs an end index")
@@ -745,6 +749,11 @@ class DirectLowerer:
                                 rhs = renamed(rhs, {k: repl}, {})
                         inv = BinExpr(inv.op, inv.lhs, rhs, inv.line, inv.bits)
                     writes.append(self._array_clause(inv, invs, ctx))
+                    # It speaks of places that the array has. The verifier sees to that each time, and so the loop may know it.
+                    within = BinExpr("-", FieldExpr(at, "len"), inv.lhs.hi) if at.name in sl_map and at is not inv.lhs else IntLit(0)
+                    if any(n < 0 for n in self._sum(within).values()):
+                        maintains.append(format_expr(self._rw_spec_expr(BinExpr("<=", within.rhs, within.lhs), env_types, sl_map, fold_consts=True,
+                                                                        flat_structs=ctx["flat_structs"], strip_old=True)))
                     continue
             if buf_defs:
                 for k, repl in buf_defs.items():
@@ -1072,7 +1081,7 @@ class DirectLowerer:
                     if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in ("aligned", "disjoint"):
                         acc_clauses.append(f"requires {format_expr(self._rw_spec_expr(e, env_types, fold_consts=True))}")
                         continue
-                    if bad := sorted(names_in(e) & out_caps):
+                    if bad := sorted(contents_in(e, _given_lengths(env_types)) & out_caps):
                         raise Ode2LowerErr(
                             f"{self.src}: line {e.line}: in `fn {fn.name}`, `requires {format_expr(e)}`: "
                             f"`{bad[0]}` is an `out` parameter and holds nothing at entry"
@@ -1209,7 +1218,7 @@ class DirectLowerer:
                             continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr):
                         snm = e.lhs.base.name
-                        if snm in out_caps or snm in mut_caps:
+                        if (snm in out_caps or snm in mut_caps) and not (e.lhs.field == "len" and snm in _given_lengths(env_types)):
                             grp = sf_groups.setdefault(snm, {})
                             if e.lhs.field in grp:
                                 first_ln = sf_lines[(snm, e.lhs.field)]

@@ -57,7 +57,10 @@ theorem placeAt_inside {ctx : Ctx} {arr : String ⊕ Int} {off sz : Nat} {a : Ar
   · next hc =>
     injection h with h; obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
     obtain ⟨hvw, hle⟩ := Bool.and_eq_true .. ▸ hc
-    have hle : off + sz ≤ n := of_decide_eq_true hle
+    obtain ⟨m, rfl, hle⟩ : ∃ m, n = .const m ∧ off + sz ≤ m := by
+      cases n with
+      | reg _ => cases hle
+      | const m => exact ⟨m, rfl, of_decide_eq_true hle⟩
     have hsz : sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8 := by simp only [validWidth, Bool.or_eq_true, beq_iff_eq] at hvw; omega
     have hpos : 0 < sz := by rcases hsz with rfl | rfl | rfl | rfl <;> decide
     have hle8 : sz ≤ 8 := by rcases hsz with rfl | rfl | rfl | rfl <;> decide
@@ -65,17 +68,16 @@ theorem placeAt_inside {ctx : Ctx} {arr : String ⊕ Int} {off sz : Nat} {a : Ar
     refine ⟨hvw, hpos, hle8, hpow, fun k hk => ?_⟩
     cases arr with
     | inl run =>
-      obtain ⟨wn, hf, heq⟩ := Option.map_eq_some_iff.mp ha
-      obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.injEq .. ▸ (Prod.mk.injEq .. ▸ heq.symm)
+      obtain ⟨⟨w, len⟩, hf, heq⟩ := Option.map_eq_some_iff.mp ha
+      cases heq
       obtain ⟨r, _, hw⟩ := findOutNamed_spec hf
       simp only [Nat.sub_zero] at hw
-      exact ⟨run, r, wn.2, hw, by omega, by omega⟩
+      exact ⟨run, r, .const m, hw, by omega, by show _ < (m : Int); omega⟩
     | inr o =>
       dsimp only at ha
       split at ha
       · next ho =>
-        injection ha with ha
-        obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.injEq .. ▸ (Prod.mk.injEq .. ▸ ha.symm)
+        cases ha
         have := Contract.stack_le_stackAt ctx.contract s0
         exact ⟨by omega, by omega⟩
       · cases ha
@@ -179,14 +181,14 @@ theorem placeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (pl : Place) 
 /-- What a place says of an array, of a state of the machine there: from byte `lo` to before byte `hi` the array holds the bytes with the same numbers of what
 stands there. It is one given to write, or lies in the frame, and has room for them. Where the place says that this is all of it, that has `hi` bytes. -/
 def ArraySays (ctx : Ctx) (pl : Place) (s0 st : State) (c : PlaceArray) : Prop :=
-  ∃ (a : Area) (o : Int) (n : Nat) (lo hi : Int),
-    c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi) ∧ 0 ≤ lo ∧ hi ≤ n ∧
+  ∃ (a : Area) (o : Int) (n : RegionLen) (lo hi : Int),
+    c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi) ∧ 0 ≤ lo ∧ hi ≤ n.val s0 ∧
     (∀ j : Nat, lo ≤ j → (j : Int) < hi → ByteOf ctx (placeVals ctx pl s0 st) c.what j (st.mem (a.addr ctx s0 (o + j))).val) ∧
     (c.all = true → ∃ mem : Nat → Byte, Value ctx.defs (placeVals ctx pl s0 st) c.what (.bytes ((List.range hi.toNat).map fun k => (mem k).val)))
 
 /-- `y` is the address of a byte that the place speaks of. -/
 def PlaceArray.byte (ctx : Ctx) (pl : Place) (s0 st : State) (c : PlaceArray) (y : Nat) : Prop :=
-  ∃ (a : Area) (o : Int) (n : Nat) (k z : Int) (i : Nat), c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int k) ∧
+  ∃ (a : Area) (o : Int) (n : RegionLen) (k z : Int) (i : Nat), c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int k) ∧
     Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int z) ∧ k ≤ i ∧ (i : Int) < z ∧ y = a.addr ctx s0 (o + i)
 
 /-- Where the place says that these bytes may show in the trace, none of them has a mark. -/
@@ -203,7 +205,7 @@ def PlaceMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρ : Nat �
   PlaceClean ctx pl s0 st ∧ MemMarksOk ctx s0 ρ first.mem st.marks.mem
 
 /-- From where such an array begins, as many bytes as there may be lie in its area. -/
-theorem PlaceArray.place_inside {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int} {n : Nat} (h : c.place ctx = some (a, o, n)) (s0 : State) {x : Int} (h1 : o ≤ x) (h2 : x < o + n) :
+theorem PlaceArray.place_inside {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int} {n : RegionLen} (h : c.place ctx = some (a, o, n)) (s0 : State) {x : Int} (h1 : o ≤ x) (h2 : x < o + n.val s0) :
     a.inside ctx s0 x := by
   unfold PlaceArray.place arrayAt at h
   split at h
@@ -222,12 +224,27 @@ theorem PlaceArray.place_inside {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
       have := Contract.stack_le_stackAt ctx.contract s0
+      simp only [RegionLen.val] at h2
       exact ⟨by omega, by omega⟩
+    · cases h
+
+/-- How long such an array is, as a row. -/
+theorem PlaceArray.place_row {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int} {n : RegionLen} (h : c.place ctx = some (a, o, n)) {ρ : Nat → Int} {s0 : State}
+    (entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) : ev ρ n.row = n.val s0 := by
+  refine RegionLen.ev_row entry n fun r w e => ?_
+  unfold PlaceArray.place arrayAt at h
+  split at h
+  · obtain ⟨⟨w, k⟩, hf, h⟩ := Option.map_eq_some_iff.mp h
+    cases h
+    obtain ⟨_, _, hw⟩ := findOutNamed_spec hf
+    exact outs_reg_lt (List.mem_of_getElem? hw) e
+  · split at h
+    · cases h; cases e
     · cases h
 
 /-- Where all is said, it is said from the first byte on. -/
 theorem PlaceArray.whole_spec {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int} {n : Nat} (h : c.whole ctx = some (a, o, n)) :
-    c.all = true ∧ c.lo = .num 0 ∧ c.hi = .num n ∧ ∃ room, c.place ctx = some (a, o, room) ∧ n ≤ room := by
+    c.all = true ∧ c.lo = .num 0 ∧ c.hi = .num n ∧ ∃ room : Nat, c.place ctx = some (a, o, .const room) ∧ n ≤ room := by
   unfold PlaceArray.whole at h
   split at h
   next a' o' room z hall hp hlo hhi =>
@@ -237,33 +254,26 @@ theorem PlaceArray.whole_spec {ctx : Ctx} {c : PlaceArray} {a : Area} {o : Int} 
   next => cases h
 
 theorem PlaceArray.said_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env names : List (String × SVal)} {vals : List (String × Val)} {x : SExpr}
-    {c : PlaceArray} {at_ : Area × Int × Nat} {L M : Row} {l : Each} {by_ : Option (String × List SVal)} {s3 : Sym} {items rest : Items}
+    {c : PlaceArray} {at_ : Area × Int × RegionLen} {L M : Row} {l : Each} {by_ : Option (String × List SVal)} {s3 : Sym} {items rest : Items}
     (h : c.said ctx env names x s items = .ok ((at_, L, M, l, by_, s3), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (envb : EnvB s.nvars env) (envv : EnvV ctx s0 ρ env) (env0 : semEnv ctx s0 ρ env = placeVals ctx pl s0 st)
     (namesb : EnvB s.nvars names) (namesv : EnvV ctx s0 ρ names) (names0 : semEnv ctx s0 ρ names = vals) :
     ∃ ρ3, Carried ctx s0 ρ s ρ3 s3 st ∧ c.place ctx = some at_ ∧ bounded s3.nvars L ∧ bounded s3.nvars M ∧
       Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int (ev ρ3 L)) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int (ev ρ3 M)) ∧
-      IsList ctx 1 vals x (semEnv ctx s0 ρ3 l.env) (l.x, l.b, l.n, l.eb) ∧
-      l.Ok ctx s0 ρ3 s3.nvars by_ := by
+      l.Is ctx s0 ρ3 1 vals x ∧ l.Ok ctx s0 ρ3 s3.nvars by_ := by
   unfold PlaceArray.said at h
   cases hfo : c.place ctx with
   | none => simp only [hfo] at h; exact (refuse_ok h).elim
   | some at0 =>
     simp only [hfo] at h
-    -- a number of the clause, worked out in a later state
-    have number : ∀ {e : SExpr} {t t1 t2 : Sym} {r : SRes} {N : Row} {i1 i2 i3 i4 : Items} {ρt : Nat → Int}, Carried ctx s0 ρ s ρt t st →
-        seval ctx env t e i1 = .ok ((r, t1), i2) → numberV ctx (opener ctx DEEP) t1 r i3 = .ok ((N, t2), i4) →
-        ∃ ρ', Carried ctx s0 ρ s ρ' t2 st ∧ Agree t.nvars ρt ρ' ∧ t.nvars ≤ t2.nvars ∧ bounded t2.nvars N ∧ Value ctx.defs (placeVals ctx pl s0 st) e (.int (ev ρ' N)) := fun {e t t1 t2 r N i1 i2 i3 i4 ρt} ct e1 e2 => by
-      obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ e e1 ct.holds ct.wf (envb.mono ct.mono) (envv.agree envb ct.agree)
-      obtain ⟨ρ2, c2, v, b⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
-      exact ⟨ρ2, ct.then (c1.then c2), (c1.then c2).agree, (c1.then c2).mono, b, by rw [← env0, semEnv_agree envb (ct.then c1).agree]; exact v⟩
     obtain ⟨⟨rlo, s1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨L0, s2⟩, _, e2, h⟩ := V.bind_ok h
     obtain ⟨⟨rhi, s4⟩, _, e3, h⟩ := V.bind_ok h
     obtain ⟨⟨M0, s5⟩, _, e4, h⟩ := V.bind_ok h
     obtain ⟨⟨l0, by0, s6⟩, _, e5, h⟩ := V.bind_ok h
-    obtain ⟨ρ2, c2, _, _, bL, vlo⟩ := number (Carried.here H wf) e1 e2
-    obtain ⟨ρ5, c5, a5, le5, bM, vhi⟩ := number c2 e3 e4
+    obtain ⟨ρ2, c2, _, _, bL, vlo⟩ := number_sound E envb envv (Carried.here H wf) e1 e2
+    obtain ⟨ρ5, c5, a5, le5, bM, vhi⟩ := number_sound E envb envv c2 e3 e4
+    rw [env0] at vlo vhi
     obtain ⟨ρ3, c3, is, more⟩ := eachOf_sound E LIST e5 (.inl rfl) c5.holds c5.wf (namesb.mono c5.mono) (namesv.agree namesb c5.agree)
     have c13 := c5.then c3
     have hp := V.pure_ok h
@@ -285,7 +295,7 @@ theorem fold_shape {α : Type} {f : Sym → α → V Sym} (each : ∀ {s s' : Sy
     obtain ⟨_, _, e1, h⟩ := V.bind_ok h
     exact (fold_shape each more h).trans (each e1)
 
-private theorem PlaceArray.said_shape {ctx : Ctx} {env names : List (String × SVal)} {x : SExpr} {s s3 : Sym} {c : PlaceArray} {at_ : Area × Int × Nat} {L M : Row} {l : Each} {by_ : Option (String × List SVal)} {items rest : Items}
+private theorem PlaceArray.said_shape {ctx : Ctx} {env names : List (String × SVal)} {x : SExpr} {s s3 : Sym} {c : PlaceArray} {at_ : Area × Int × RegionLen} {L M : Row} {l : Each} {by_ : Option (String × List SVal)} {items rest : Items}
     (h : c.said ctx env names x s items = .ok ((at_, L, M, l, by_, s3), rest)) : s3.shape = s.shape := by
   unfold PlaceArray.said at h
   cases hfo : c.place ctx with
@@ -330,7 +340,7 @@ theorem Listed.show1_shape {ctx : Ctx} {m : Listed} {s s' : Sym} {o : Owed} {owe
     obtain ⟨⟨x, s2⟩, _, h2, h⟩ := V.bind_ok h
     obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
     exact here h ((readArray_shape (opener_shape DEEP) h2).trans (loadIn_shape _ h1))
-  | alike l j => simp only [Listed.show1] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
+  | alike l j => simp only [Listed.show1] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
   | fact within goal =>
     cases within with
     | some within => simp only [Listed.show1] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h rfl
@@ -357,10 +367,10 @@ theorem showsIn_shape {ctx : Ctx} {m : Listed} : ∀ (fuel : Nat) {owed : List O
 /-- What is to be shown of an array of which a place says a part of a list, taken apart. -/
 theorem listStart_spec {ctx : Ctx} {pl : Place} {env names : List (String × SVal)} {x : SExpr} {s s1 : Sym} {c : PlaceArray} {m : Listed} {owed : List Owed} {items rest : Items}
     (h : listStart ctx pl env names x s c items = .ok (((m, owed), s1), rest)) :
-    ∃ n L M by_ r1 r2 r3, owed = [.part (Lin.add (Lin.const m.o) L) (Lin.add (Lin.const m.o) M)] ∧
+    ∃ n L M by_ r1, owed = [.part (Lin.add (Lin.const m.o) L) (Lin.add (Lin.const m.o) M)] ∧
       (c.quiet = true → quietAt s1.facts m.a (Lin.add (Lin.const m.o) L) (Lin.add (Lin.const m.o) M) s1.mem = true) ∧
       c.said ctx env names x s items = .ok (((m.a, m.o, n), L, M, m.list, by_, s1), r1) ∧
-      entail s1.facts L r1 = .ok ((), r2) ∧ entail s1.facts (Lin.sub (Lin.const (min n (m.list.n * m.list.eb) : Nat)) M) r2 = .ok ((), r3) ∧
+      (∀ ρ : Nat → Int, (∀ f ∈ s1.facts, f.holds ρ) → 0 ≤ ev ρ L ∧ ev ρ M ≤ (m.list.n * m.list.eb : Nat) ∧ ev ρ M ≤ ev ρ n.row) ∧
       (∃ q, m.before s1 (Lin.add (Lin.const m.o) L) = some (q, 0)) ∧ ∃ q, m.before s1 (Lin.add (Lin.const m.o) M) = some (q, 0) := by
   unfold listStart at h
   obtain ⟨⟨⟨a, o, n⟩, L, M, l, by_, s2⟩, r1, eh, h⟩ := V.bind_ok h
@@ -369,7 +379,22 @@ theorem listStart_spec {ctx : Ctx} {pl : Place} {env names : List (String × SVa
   next => exact (refuse_ok h).elim
   next hw =>
   obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
-  obtain ⟨_, r3, g2, h⟩ := V.bind_ok h
+  obtain ⟨g2, _, h⟩ : (∀ ρ : Nat → Int, (∀ f ∈ s2.facts, f.holds ρ) → ev ρ M ≤ (l.n * l.eb : Nat) ∧ ev ρ M ≤ ev ρ n.row) ∧ ∃ r3, (if c.quiet && !quietAt s2.facts a (Lin.add (Lin.const o) L) (Lin.add (Lin.const o) M) s2.mem
+      then refuse (c.mayShow pl) else pure ((⟨a, o, l, false⟩, [.part (Lin.add (Lin.const o) L) (Lin.add (Lin.const o) M)]), s2) : V ((Listed × List Owed) × Sym)) r3 = .ok (((m, owed), s1), rest) := by
+    cases n with
+    | const k =>
+      obtain ⟨_, r3, g2, h⟩ := V.bind_ok h
+      refine ⟨fun ρ hf => ?_, r3, h⟩
+      have g := entail_sound g2 ρ hf
+      rw [ev_sub, ev_const] at g
+      show _ ∧ ev ρ M ≤ ev ρ (Lin.const k); rw [ev_const]; omega
+    | reg r w =>
+      obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+      obtain ⟨_, r3, g3, h⟩ := V.bind_ok h
+      refine ⟨fun ρ hf => ?_, r3, h⟩
+      have g := entail_sound g2 ρ hf; have g' := entail_sound g3 ρ hf
+      rw [ev_sub] at g; rw [ev_sub, ev_const] at g'
+      exact ⟨by omega, by omega⟩
   split at h
   next => exact (refuse_ok h).elim
   next hq =>
@@ -383,7 +408,7 @@ theorem listStart_spec {ctx : Ctx} {pl : Place} {env names : List (String × SVa
       rw [hb] at no
       have : k = 0 := by simpa using no
       exact ⟨q, by rw [this]⟩
-  exact ⟨n, L, M, by_, r1, r2, r3, rfl, fun q => by simpa [q] using hq, eh, g1, g2, at_ _ hw.1, at_ _ hw.2⟩
+  exact ⟨n, L, M, by_, r1, rfl, fun q => by simpa [q] using hq, eh, fun ρ hf => ⟨entail_sound g1 ρ hf, g2 ρ hf⟩, at_ _ hw.1, at_ _ hw.2⟩
 
 theorem arrayStart_shape {ctx : Ctx} {pl : Place} {env : List (String × SVal)} {s s' : Sym} {c : PlaceArray} {res : Option (Listed × List Owed)} {items rest : Items}
     (h : arrayStart ctx pl env s c items = .ok ((res, s'), rest)) : s'.shape = s.shape := by
@@ -395,7 +420,7 @@ theorem arrayStart_shape {ctx : Ctx} {pl : Place} {env : List (String × SVal)} 
     dsimp only at h
     split at h
     · exact (refuse_ok h).elim
-    · cases V.pure_ok h; obtain ⟨_, _, _, _, _, _, _, _, _, eh, _⟩ := listStart_spec h1; exact PlaceArray.said_shape eh
+    · cases V.pure_ok h; obtain ⟨_, _, _, _, _, _, _, eh, _⟩ := listStart_spec h1; exact PlaceArray.said_shape eh
   unfold arrayStart at h
   dsimp only at h
   split at h
@@ -446,18 +471,18 @@ theorem listShown_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env n
     (envb : EnvB s.nvars env) (envv : EnvV ctx s0 ρ env) (env0 : semEnv ctx s0 ρ env = placeVals ctx pl s0 st)
     (namesb : EnvB s.nvars names) (namesv : EnvV ctx s0 ρ names) (names0 : semEnv ctx s0 ρ names = vals) :
     ∃ ρ' n lo hi, Carried ctx s0 ρ s ρ' s' st ∧ c.place ctx = some (m.a, m.o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi) ∧
-      0 ≤ lo ∧ hi ≤ n ∧ (∀ j : Nat, lo ≤ j → (j : Int) < hi → ByteOf ctx vals x j (st.mem (m.a.addr ctx s0 (m.o + j))).val) ∧
+      0 ≤ lo ∧ hi ≤ n.val s0 ∧ (∀ j : Nat, lo ≤ j → (j : Int) < hi → ByteOf ctx vals x j (st.mem (m.a.addr ctx s0 (m.o + j))).val) ∧
       (lo = 0 → hi = (m.list.n * m.list.eb : Nat) → Value ctx.defs vals x (.bytes ((List.range (m.list.n * m.list.eb)).map fun k : Nat => (st.mem (m.a.addr ctx s0 (m.o + k))).val))) ∧
       (MemMarksOk ctx s0 ρ s.mem st.marks.mem → ArrayQuiet ctx pl s0 st c) := by
   obtain ⟨a, o, l, uses⟩ := m
-  obtain ⟨n, L, M, by_, r1, r2, r3, rfl, hq, eh, g1, g2, ⟨first, whole⟩, last, whole'⟩ := listStart_spec h1
-  dsimp only at h hq eh g1 g2 whole whole'
+  obtain ⟨n, L, M, by_, r1, rfl, hq, eh, within, ⟨first, whole⟩, last, whole'⟩ := listStart_spec h1
+  dsimp only at h hq eh within whole whole'
   obtain ⟨ρ3, c13, hpl, bL, bM, vlo3, vhi3, is, said⟩ := PlaceArray.said_sound E eh H wf envb envv env0 namesb namesv names0
   have be := said.bounded
   have pos : 0 < l.eb := by have := said.width; omega
-  have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c13.holds.facts
-  have g2 := entail_sound g2 ρ3 c13.holds.facts
-  rw [ev_sub, ev_const] at g2
+  obtain ⟨g1, g2, g3⟩ := within ρ3 c13.holds.facts
+  rw [PlaceArray.place_row hpl c13.holds.entry] at g3
+  obtain ⟨count, isL, _, own⟩ := id is
   have ba : bounded s1.nvars (Lin.add (Lin.const o) L) := bounded_add (bounded_const _ _) bL
   have bz : bounded s1.nvars (Lin.add (Lin.const o) M) := bounded_add (bounded_const _ _) bM
   have ea : ev ρ3 (Lin.add (Lin.const o) L) = o + ev ρ3 L := by rw [ev_add, ev_const]
@@ -489,11 +514,16 @@ theorem listShown_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env n
     have small := Nat.mod_lt j pos
     have le : l.eb * k ≤ l.eb * (j / l.eb) := Nat.mul_le_mul_left _ ((Nat.le_div_iff_mul_le pos).mpr (by rw [Nat.mul_comm]; have := Int.natCast_mul l.eb k; omega))
     have most : l.eb * (j / l.eb) < l.eb * l.n := by have := Nat.mul_comm l.n l.eb; omega
-    have b := ByteOf.thing is (Nat.lt_of_mul_lt_mul_left most) (load_lt_pow256 _ _ _) (thing (j / l.eb) (by have := Int.natCast_mul l.eb k; omega) (by omega))
+    have el := thing (j / l.eb) (by have := Int.natCast_mul l.eb k; omega) (by omega)
+    have b := ByteOf.thing isL (own _ _ el (Nat.lt_of_mul_lt_mul_left most)) (load_lt_pow256 _ _ _) el
     rw [load_byteAt_gen l.eb _ _ st.mem small, ← E.addr_add (PlaceArray.place_inside hpl s0 (by omega) (by omega))] at b
     rwa [show o + (l.eb * (j / l.eb) : Nat) + ((j % l.eb : Nat) : Int) = o + j by omega] at b
   · -- all of the list is in the part
-    obtain ⟨things, hv, hl⟩ := is.value_of st.mem (a.addr ctx s0 o) fun j hj => by
+    have each : ∀ j, j < l.n → ev ρ3 L ≤ (l.eb * j : Nat) ∧ ((l.eb * j : Nat) : Int) + l.eb ≤ ev ρ3 M := fun j hj => by
+      have lt : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
+      rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at lt
+      dsimp only at z2; omega
+    obtain ⟨things, hv, hl⟩ := (is.all fun j hj => ⟨_, thing j (each j hj).1 (by have := (each j hj).2; omega)⟩).value_of st.mem (a.addr ctx s0 o) fun j hj => by
       dsimp only at hj ⊢
       have lt : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
       rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at lt
@@ -526,8 +556,8 @@ theorem arrayShown_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env 
       let (m, s) ← listStart ctx pl env names x t c
       if c.all && c.whole ctx != some (m.1.a, m.1.o, m.1.list.n * m.1.list.eb) then refuse NOT_THE_END else pure (some m, s) : V (Option (Listed × List Owed) × Sym)) items0 = .ok ((res, s1), items1) →
       (∀ m owed, res = some (m, owed) → shows ctx m owed s1 items1 = .ok (s', rest)) → Carried ctx s0 ρ s ρt t st → t.shape = s.shape → EnvB t.nvars names → EnvV ctx s0 ρt names →
-      ∃ (ρ' : Nat → Int) (a : Area) (o : Int) (n : Nat) (lo hi : Int), Carried ctx s0 ρ s ρ' s' st ∧ c.place ctx = some (a, o, n) ∧
-        Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi) ∧ 0 ≤ lo ∧ hi ≤ n ∧
+      ∃ (ρ' : Nat → Int) (a : Area) (o : Int) (n : RegionLen) (lo hi : Int), Carried ctx s0 ρ s ρ' s' st ∧ c.place ctx = some (a, o, n) ∧
+        Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi) ∧ 0 ≤ lo ∧ hi ≤ n.val s0 ∧
         (∀ j : Nat, lo ≤ j → (j : Int) < hi → ByteOf ctx (semEnv ctx s0 ρt names) x j (st.mem (a.addr ctx s0 (o + j))).val) ∧
         (c.all = true → lo = 0 ∧ Value ctx.defs (semEnv ctx s0 ρt names) x (.bytes ((List.range hi.toNat).map fun k : Nat => (st.mem (a.addr ctx s0 (o + k))).val))) ∧
         (MemMarksOk ctx s0 ρ s.mem st.marks.mem → ArrayQuiet ctx pl s0 st c) := fun {names x t ρt items0 items1} h1 h ct shape namesb namesv => by
@@ -574,7 +604,7 @@ theorem arrayShown_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env 
       obtain ⟨_, lo0, hin, room, hpl, le⟩ := PlaceArray.whole_spec hwh
       have vlo : Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int 0) := by rw [lo0]; exact Value.num (by omega)
       have vhi : Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int n) := by rw [hin]; exact Value.num (Int.natCast_nonneg n)
-      refine ⟨_, c1, ⟨a, o, room, 0, n, hpl, vlo, vhi, by omega, by omega, fun j _ hj => .value (mem := fun k : Nat => st.mem (a.addr ctx s0 (o + k))) hval (by omega), fun _ => ⟨_, hval⟩⟩, fun Mm q y hy => ?_⟩
+      refine ⟨_, c1, ⟨a, o, .const room, 0, n, hpl, vlo, vhi, by omega, Int.ofNat_le.mpr le, fun j _ hj => .value (mem := fun k : Nat => st.mem (a.addr ctx s0 (o + k))) hval (by omega), fun _ => ⟨_, hval⟩⟩, fun Mm q y hy => ?_⟩
       obtain ⟨a', o', n', k', z', i, hpl', _, hz', _, on2, rfl⟩ := hy
       rw [hpl] at hpl'; cases hpl'
       have ez : z' = n := by have := Value.unique hz' vhi; injection this
@@ -667,12 +697,12 @@ private theorem supposeListed_sound {p : Program} (E : Setting ctx p s0) {pl : P
       let ((a, o, _), lo, hi, l, by_, g) ← c.said ctx env names x g
       pure (g.write ⟨a, Lin.add (Lin.const o) lo, Lin.sub hi lo, [l.says ctx by_ (Lin.const o)], c.quiet⟩) : V Sym) items = .ok (g', rest))
     (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (envb : EnvB g.nvars env) (envv : EnvV ctx s0 ρ env) (env0 : semEnv ctx s0 ρ env = placeVals ctx pl s0 st)
-    (namesb : EnvB g.nvars names) (namesv : EnvV ctx s0 ρ names) (names0 : semEnv ctx s0 ρ names = vals) {ar : Area} {o : Int} {n : Nat} {lo hi : Int} (hpl : c.place ctx = some (ar, o, n))
-    (va : Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo)) (vz : Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi)) (lo1 : 0 ≤ lo) (hi1 : hi ≤ n)
+    (namesb : EnvB g.nvars names) (namesv : EnvV ctx s0 ρ names) (names0 : semEnv ctx s0 ρ names = vals) {ar : Area} {o : Int} {n : RegionLen} {lo hi : Int} (hpl : c.place ctx = some (ar, o, n))
+    (va : Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int lo)) (vz : Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int hi)) (lo1 : 0 ≤ lo) (hi1 : hi ≤ n.val s0)
     (all : ∀ j : Nat, lo ≤ j → (j : Int) < hi → ByteOf ctx vals x j (st.mem (ar.addr ctx s0 (o + j))).val) :
     ∃ ρ', Carried ctx s0 ρ g ρ' g' st ∧ (ArrayQuiet ctx pl s0 st c → MemMarksOk ctx s0 ρ g.mem st.marks.mem → MemMarksOk ctx s0 ρ' g'.mem st.marks.mem) := by
   obtain ⟨⟨⟨ar', o', n'⟩, L, M, l, by_, g3⟩, _, eh, h⟩ := V.bind_ok h
-  obtain ⟨ρ3, c13, hpl', bL, bM, vlo', vhi', is', said⟩ := PlaceArray.said_sound E eh H wf envb envv env0 namesb namesv names0
+  obtain ⟨ρ3, c13, hpl', bL, bM, vlo', vhi', ⟨_, is', _⟩, said⟩ := PlaceArray.said_sound E eh H wf envb envv env0 namesb namesv names0
   have shape := PlaceArray.said_shape eh
   dsimp only at h
   rw [hpl] at hpl'; cases hpl'
@@ -740,7 +770,7 @@ theorem supposeArray_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {en
       rw [ehi, Int.toNat_natCast] at hv
       rw [List.map_congr_left fun k hk => (all k (by omega) (by have := List.mem_range.mp hk; omega)).unique (.value hv (List.mem_range.mp hk))]; exact hv
     have quiet : ArrayQuiet ctx pl s0 st c → c.quiet = true → ∀ k : Nat, k < n → st.marks.mem (a.addr ctx s0 (o + k)) = false := fun Q q k hk =>
-      Q q _ ⟨a, o, room, 0, n, k, hpl, by rw [lo0]; exact Value.num (by omega), by rw [hin]; exact Value.num (Int.natCast_nonneg n), by omega, by omega, rfl⟩
+      Q q _ ⟨a, o, .const room, 0, n, k, hpl, by rw [lo0]; exact Value.num (by omega), by rw [hin]; exact Value.num (Int.natCast_nonneg n), by omega, by omega, rfl⟩
     obtain ⟨⟨r, g1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, is⟩ := evalMut_sound E (.place true) MUT_FUEL e1 H wf envb envv
       (fun _ => ⟨_, by rw [List.length_map, List.length_range], fun b mb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp mb; exact (st.mem (a.addr ctx s0 (o + k))).isLt, by rw [env0]; exact hval⟩)
@@ -751,13 +781,13 @@ theorem supposeArray_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {en
       obtain ⟨names, x⟩ := l
       obtain ⟨namesb, namesv, same⟩ := is
       obtain ⟨ρ2, c2, m2⟩ := supposeListed_sound E h c1.holds c1.wf (envb.mono c1.mono) (envv.agree envb c1.agree) (by rw [← semEnv_agree envb c1.agree]; exact env0) namesb namesv rfl hpl
-        (lo := 0) (hi := n) (by rw [lo0]; exact Value.num (by omega)) (by rw [hin]; exact Value.num (Int.natCast_nonneg n)) (by omega) (by omega)
+        (lo := 0) (hi := n) (by rw [lo0]; exact Value.num (by omega)) (by rw [hin]; exact Value.num (Int.natCast_nonneg n)) (by omega) (Int.ofNat_le.mpr le)
         fun j _ hj => .value (mem := fun k : Nat => st.mem (a.addr ctx s0 (o + k))) ((same _).mp hval) (by omega)
       exact ⟨ρ2, c1.then c2, fun Q Mm => m2 Q (marks Mm)⟩
     | inl v =>
     obtain ⟨hbv, hvv, hmlv, hvalv⟩ := is
     have hsem := Value.unique hvalv hval
-    have inside : ∀ k : Nat, k < n → a.inside ctx s0 (o + k) := fun k hk => PlaceArray.place_inside hpl s0 (by omega) (by omega)
+    have inside : ∀ k : Nat, k < n → a.inside ctx s0 (o + k) := fun k hk => PlaceArray.place_inside hpl s0 (by omega) (by show _ < o + (room : Int); omega)
     have ins : ∀ k : Nat, k < n → a.inside ctx s0 (ev ρ1 (Lin.const o) + k) := fun k hk => by rw [ev_const]; exact inside k hk
     obtain ⟨wf1, nv1⟩ := WF.lay c1.wf (a := a) (lo := Lin.const o) (n := n) (quiet := c.quiet) (bounded_const _ _) v hbv
     -- the array as this value
@@ -1844,7 +1874,7 @@ theorem svalListScoped_bounded {n : Nat} : ∀ (args : List SVal), svalListScope
 end
 
 /-- What is left of a piece in a scope speaks only of what is there. -/
-theorem Piece.scoped_wf (n t : Nat) (p : Piece) : (p.scoped ctx n t).wf n t := by
+theorem Piece.scoped_wf {n : Nat} (regs : ctx.nreg ≤ n) (t : Nat) (p : Piece) : (p.scoped ctx n t).wf n t := by
   unfold Piece.scoped
   split
   · next h =>
@@ -1861,7 +1891,15 @@ theorem Piece.scoped_wf (n t : Nat) (p : Piece) : (p.scoped ctx n t).wf n t := b
       refine ⟨fun nv m => svalScoped_bounded nv.2 (List.all_eq_true.mp h0 nv m), fun f args e => ?_, (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
       subst e
       exact SVal.boundedList_iff.mp (svalListScoped_bounded args h1)
-  · split <;> exact ⟨bounded_const _ _, bounded_const _ _, nofun⟩
+  · split
+    · exact ⟨bounded_const _ _, bounded_const _ _, nofun⟩
+    · next w _ =>
+      refine ⟨bounded_const _ _, ?_, nofun⟩
+      cases ho : ctx.contract.outs[w]? with
+      | none => exact bounded_const _ _
+      | some o =>
+        obtain ⟨_, _, l⟩ := o
+        exact RegionLen.row_bounded regs l fun _ _ e => outs_reg_lt (List.mem_of_getElem? ho) e
 
 theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     (hj : joinFirst ctx base s pl = some first) (wfb : WF ctx base) :
@@ -1945,7 +1983,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       exact ⟨hlen, fun i hi => by simpa [Tab.list] using hlt i hi⟩
     · obtain ⟨⟨q', _⟩, mf, rfl⟩ := List.mem_map.mp (show q ∈ mem from m)
       obtain ⟨q0, _, rfl⟩ := List.mem_map.mp (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp (List.mem_filter.mp mf).1))
-      have := Piece.scoped_wf (ctx := ctx) base.nvars firstTab.arr.size
+      have := Piece.scoped_wf (ctx := ctx) wfb.regs firstTab.arr.size
         { q0 with lo := normRow q0.lo, says := q0.says.map fun x => match x with | .num r => if q0.area == .frame then x else .num (normRow r) | x => x }
       exact ⟨this.lo, this.len, fun y hy => Says.wf_mono (Nat.le_refl _) (by simp [Sym.terms, Tab.list]) (this.says y hy)⟩
 

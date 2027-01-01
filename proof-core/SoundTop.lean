@@ -154,7 +154,7 @@ private theorem runLies_at {ctx : Ctx} {s0 st entry : State} {ρ : Nat → Int} 
   · next sp x r n _ hf =>
     have m := List.mem_of_find?_eq_some hf
     refine ⟨entry.reg r, by rw [hf]; rfl, ?_⟩
-    rw [same r (outsIn_mem c.args c.argRegs x r n m), H.reg r (hregs ▸ outs_lt m)]
+    rw [same r (outs_arg m), H.reg r (hregs ▸ outs_lt m)]
     exact (arrayPlace_spec h).1 H.entry
   · cases h
 
@@ -1995,13 +1995,14 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     · rw [holds_iff, ev_sub, ev_const, ev_var]; omega
   · obtain ⟨⟨b, l⟩, hm, rfl⟩ := List.mem_map.mp m
     have := (E.region hm).1
-    have hlv : ev (fun k => (s0.reg k : Int)) l.row = l.val s0 := by cases l <;> simp [RegionLen.row, RegionLen.val, ev_var, ev_const]
+    have hlv : ev (fun k => (s0.reg k : Int)) l.row = l.val s0 := RegionLen.ev_row (ctx := ctx) (fun _ _ => rfl) l (regions_lt hm).2
     unfold M64 at this
     rw [holds_iff]; simp only [ev_sub, ev_const, ev_var, hlv]; omega
   · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
     have := (E.out hm).1
+    have hlv : ev (fun k => (s0.reg k : Int)) n.row = n.val s0 := RegionLen.ev_row (ctx := ctx) (fun _ _ => rfl) n fun _ _ e => outs_reg_lt hm e
     unfold M64 at this
-    rw [holds_iff]; simp only [ev_sub, ev_const, ev_var]; omega
+    rw [holds_iff]; simp only [ev_sub, ev_const, ev_var, hlv]; omega
 
 /-- Each fact the verifier starts from speaks of the registers at entry alone. -/
 theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.nreg f := by
@@ -2021,13 +2022,9 @@ theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.n
     · exact bounded_sub (bounded_const _ _) (bounded_var ctx.rsp_lt)
   · obtain ⟨⟨b, l⟩, hm, rfl⟩ := List.mem_map.mp m
     have := regions_lt hm
-    have hbl : bounded ctx.nreg l.row := by
-      cases l with
-      | reg lr => exact bounded_var (this.2 lr rfl)
-      | const n => exact bounded_const _ _
-    exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_var this.1)) hbl
+    exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_var this.1)) (RegionLen.row_bounded (Nat.le_refl _) l this.2)
   · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
-    exact bounded_sub (bounded_const _ _) (bounded_var (outs_lt hm))
+    exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_var (outs_lt hm))) (RegionLen.row_bounded (Nat.le_refl _) n fun _ _ e => outs_reg_lt hm e)
 
 private theorem entrySym_q (ctx : Ctx) :
     (entrySym ctx).q = { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } := rfl
@@ -2039,12 +2036,34 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
   have terms : (entrySym ctx).terms = [] := rfl
   have noTerm : ∀ {j : Nat} {n : Node}, (entrySym ctx).terms[j]? ≠ some n := fun h => by rw [terms] at h; cases h
   -- an array that may be read and written holds what the caller put there
-  have arrays : ∀ {p : Piece}, p ∈ (entrySym ctx).mem → ∃ (nm : String) (r n w : Nat), ctx.contract.outs[w]? = some (nm, r, n) ∧
-      (nm, r, n) ∈ ctx.contract.inouts ∧ p = ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)], !ctx.contract.hidden.contains nm⟩ := fun m => by
+  have arrays : ∀ {p : Piece}, p ∈ (entrySym ctx).mem → ∃ (nm : String) (r : Nat) (n : RegionLen) (w : Nat), ctx.contract.outs[w]? = some (nm, r, n) ∧
+      (nm, r, n) ∈ ctx.contract.inouts ∧ p = ⟨.out w, Lin.const 0, n.row, .value (.inRun w) (Lin.const 0) :: ((ofGiven ctx (.inRun w)).map fun l => .made l none (Lin.const 0)).toList,
+        !ctx.contract.hidden.contains nm⟩ := fun m => by
     obtain ⟨⟨⟨nm, r, n⟩, w⟩, mz, rfl⟩ := List.mem_map.mp m
     obtain ⟨mz, mi⟩ := List.mem_filter.mp mz
     have ho : ctx.contract.outs[w]? = some (nm, r, n) := List.mem_zipIdx_iff_getElem?.mp mz
     exact ⟨nm, r, n, w, ho, List.contains_iff_mem.mp mi, rfl⟩
+  have len : ∀ {w : Nat} {nm : String} {r : Nat} {n : RegionLen}, ctx.contract.outs[w]? = some (nm, r, n) → ev (fun k => (s0.reg k : Int)) n.row = n.val s0 := fun {_ _ _ n} ho =>
+    RegionLen.ev_row (ctx := ctx) (fun _ _ => rfl) n fun _ _ e => outs_reg_lt (List.mem_of_getElem? ho) e
+  -- it is such a value, and where its length is given with it, element by element too
+  have says : ∀ {w : Nat} {y : Says}, y ∈ Says.value (.inRun w) (Lin.const 0) :: ((ofGiven ctx (.inRun w)).map fun l => Says.made l none (Lin.const 0)).toList →
+      y = .value (.inRun w) (Lin.const 0) ∨ y = .made ⟨[("a", .inRun w)], "x", .index (.name "a") (.name "x"), ANY, 1⟩ none (Lin.const 0) := fun {w y} m => by
+    rcases List.mem_cons.mp m with e | m
+    · exact .inl e
+    · obtain ⟨l, hl, e⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp m)
+      obtain ⟨_, _, _, rfl⟩ := ofGiven_sound (ρ := fun _ => 0) E hl
+      exact .inr e.symm
+  have elem : ∀ {w : Nat} {nm : String} {r : Nat} {n : RegionLen} {ρ : Nat → Int} {j v : Nat}, ctx.contract.outs[w]? = some (nm, r, n) →
+      (Each.elem ctx s0 ρ ⟨[("a", .inRun w)], "x", .index (.name "a") (.name "x"), ANY, 1⟩ j v ↔ j < n.val s0 ∧ v = (s0.mem (s0.reg r + j)).val) := fun {w nm r n ρ j v} ho => by
+    unfold Each.elem
+    simp only [semEnv, List.map_cons, List.map_nil, semv, ho, Val.bytes, List.map_map]
+    rw [thing_value, List.getElem?_map]
+    by_cases hj : j < n.val s0
+    · rw [List.getElem?_range hj]
+      constructor
+      · intro h; injection h with h; injection h with h; exact ⟨hj, (Int.ofNat.inj h).symm⟩
+      · rintro ⟨_, rfl⟩; rfl
+    · rw [List.getElem?_eq_none (by simpa using hj)]; simp [hj]
   refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f ((Facts.mem_append.mp m).resolve_right Facts.not_mem_empty), (fun _ _ _ _ m => nomatch m),
       (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_⟩, fun _ _ => rfl, (fun _ m => nomatch m)⟩,
     ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f ((Facts.mem_append.mp m).resolve_right Facts.not_mem_empty), (fun _ _ _ _ m => nomatch m), (fun _ m => nomatch m),
@@ -2052,9 +2071,21 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
   · obtain ⟨mq, area, h1, h2⟩ := newest_mem hq
     obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays mq
     rw [Piece.ev_hi] at h2; dsimp only at area h1 h2; subst area
-    rw [ev_const] at h1 h2; rw [ev_const] at h2
+    rw [ev_const] at h1 h2; rw [len ho] at h2
     refine ⟨fun _ => ⟨nm, r, n, ho, h1, by omega⟩, fun y hy => ?_⟩
-    rw [List.mem_singleton] at hy; subst hy
+    have ad : (Area.out w).addr ctx s0 x = s0.reg r + x.toNat := by simp only [Area.addr, Area.base, ho]; omega
+    rcases says hy with rfl | rfl
+    rotate_left
+    · intro j r' v _ hr hx hv
+      obtain ⟨_, rfl⟩ := (elem ho).mp hv
+      dsimp only at hr hx
+      rw [ev_const] at hx
+      have er : r' = 0 := by omega
+      have ej : j = x.toNat := by omega
+      subst er ej
+      have := (s0.mem (s0.reg r + x.toNat)).isLt
+      show (s0.mem ((Area.out w).addr ctx s0 x)).val = _
+      rw [ad]; simp only [Nat.pow_zero, Nat.div_one]; omega
     intro bs hbs k hk c' hc'
     simp only [semv, ho] at hbs
     have hbs := Val.bytes_inj hbs
@@ -2070,12 +2101,16 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     congr 2; omega
   · obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays hq
     intro y hy
-    rw [List.mem_singleton] at hy; subst hy
-    simp only [Says.good, SVal.valid, ho, Option.isSome_some]
-  · obtain ⟨_, _, _, _, _, _, rfl⟩ := arrays hq
-    refine ⟨bounded_const _ _, bounded_const _ _, fun y hy => ?_⟩
-    rw [List.mem_singleton] at hy; subst hy
-    exact ⟨trivial, bounded_const _ _⟩
+    have valid : (SVal.inRun w).valid ctx s0 fun k => (s0.reg k : Int) := by simp only [SVal.valid, ho, Option.isSome_some]
+    rcases says hy with rfl | rfl
+    · exact valid
+    · refine ⟨fun _ m => by rw [List.mem_singleton.mp m]; exact valid, .inl rfl, nofun, fun j _ ⟨r', _, _, hj⟩ => ⟨_, (s0.mem (s0.reg r + j)).isLt, (elem ho).mpr ⟨?_, rfl⟩⟩⟩
+      rw [Piece.ev_hi] at hj; dsimp only at hj; rw [ev_const, len ho] at hj; omega
+  · obtain ⟨_, _, n, _, ho, _, rfl⟩ := arrays hq
+    refine ⟨bounded_const _ _, RegionLen.row_bounded (Nat.le_refl _) n fun _ _ e => outs_reg_lt (List.mem_of_getElem? ho) e, fun y hy => ?_⟩
+    rcases says hy with rfl | rfl
+    · exact ⟨trivial, bounded_const _ _⟩
+    · exact ⟨fun _ m => by rw [List.mem_singleton.mp m]; trivial, nofun, bounded_const _ _⟩
 
 theorem entry_supposed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     (haok : ctx.contract.asksOk ctx.defs = true) {sym0 : Sym} {items rest : Items}
@@ -2091,7 +2126,7 @@ theorem entry_supposed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     rw [env0, ← asksOk_asserts_iff haok ma]
     exact E.ask ma
   have sh := suppose_all_shape ctx.contract.asks h
-  exact ⟨sh, c1.wf, ρ1, c1.holds, (MemMarksOk.entry E).carry sh wf0 c1.agree⟩
+  exact ⟨sh, c1.wf, ρ1, c1.holds, (MemMarksOk.entry E H0.entry).carry sh wf0 c1.agree⟩
 
 theorem perm_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     c.perm { s0 with marks := mk } = c.perm s0 := by
@@ -2101,12 +2136,12 @@ theorem perm_with_marks (c : Contract) (s0 : State) (mk : Marks) :
 theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     ∀ args regs, envIn c { s0 with marks := mk } args regs = envIn c s0 args regs
   | [], _ => rfl
-  | (_, k) :: _, [] => by cases k <;> rfl
+  | (_, .number) :: _, [] => rfl
+  | (_, .array m _) :: _, [] => by cases m <;> rfl
   | (x, .number) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .bytes len) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .bytesConst cnt) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .out n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .inout n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
+  | (x, .array m e) :: args, r :: regs => by
+    have val : ∀ l : RegionLen, l.val { s0 with marks := mk } = l.val s0 := fun l => by cases l <;> rfl
+    cases m <;> simp only [envIn, envIn_with_marks c s0 mk args regs, val]
 
 theorem stackAt_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     c.stackAt { s0 with marks := mk } = c.stackAt s0 := by
@@ -2129,8 +2164,9 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
     unfold Contract.envAfter; cases c.result <;> simp [henv]
   have hpostEnv : c.postEnv { s0 with marks := mk } st = c.postEnv s0 st := by
     unfold Contract.postEnv; rw [henv]; rfl
+  have hrl : ∀ l : RegionLen, l.val { s0 with marks := mk } = l.val s0 := fun l => by cases l <;> rfl
   unfold Contract.post Ensure.holds
-  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, hpostEnv]
+  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, hpostEnv, hrl]
 
 theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof = none) :
     ctx.contract.stackBitsOk = true ∧ ctx.contract.decreasesOk = true ∧
@@ -3420,19 +3456,26 @@ theorem forResult_regOf (c : Contract) (rh : List String) (x : String) :
     (c.forResult rh).regOf x = c.regOf x := by
   unfold Contract.regOf; rw [forResult_argRegs]; rfl
 
-theorem forResult_regions (c : Contract) (rh : List String) :
-    (c.forResult rh).regions = c.regions := by
-  unfold Contract.regions
+theorem forResult_lenOf (c : Contract) (rh : List String) (e : Extent) : (c.forResult rh).lenOf e = c.lenOf e := by
+  cases e with
+  | const _ => rfl
+  | given len => simp only [Contract.lenOf, forResult_regOf]
+
+theorem forResult_runs (c : Contract) (rh : List String) : (c.forResult rh).runs = c.runs := by
+  unfold Contract.runs
   rw [forResult_argRegs]
-  have go : ∀ args regs, regionsIn (c.forResult rh) args regs = regionsIn c args regs := by
+  have go : ∀ args regs, runsIn (c.forResult rh) args regs = runsIn c args regs := by
     intro args; induction args with
-    | nil => intro _; rfl
+    | nil => intro _; simp
     | cons ak more ih =>
       obtain ⟨nm, k⟩ := ak
       intro regs; cases regs with
-      | nil => cases k <;> rfl
-      | cons r rs => cases k <;> simp only [regionsIn, forResult_regOf, ih]
+      | nil => simp
+      | cons r rs => cases k <;> simp only [runsIn, forResult_lenOf, ih]
   exact go c.args _
+
+theorem forResult_regions (c : Contract) (rh : List String) : (c.forResult rh).regions = c.regions := by unfold Contract.regions; rw [forResult_runs]
+theorem forResult_outs (c : Contract) (rh : List String) : (c.forResult rh).outs = c.outs := by unfold Contract.outs; rw [forResult_runs]
 
 theorem forResult_stackAt (c : Contract) (rh : List String) (s : State) :
     (c.forResult rh).stackAt s = c.stackAt s := by
@@ -3456,33 +3499,18 @@ theorem forResult_env (c : Contract) (rh : List String) (s : State) :
     | cons ak more ih =>
       obtain ⟨nm, k⟩ := ak
       intro regs; cases regs with
-      | nil => cases k <;> rfl
-      | cons r rs => cases k <;> simp only [envIn, forResult_regOf, ih]
+      | nil => cases k with | number => rfl | array m _ => cases m <;> rfl
+      | cons r rs => cases k with | number => simp only [envIn, ih] | array m _ => cases m <;> simp only [envIn, forResult_lenOf, ih]
   exact go c.args _
 
 theorem forResult_bufSpan (c : Contract) (rh : List String) (s : State) (name : String) :
     (c.forResult rh).bufSpan s name = c.bufSpan s name := by
-  unfold Contract.bufSpan
-  rw [forResult_argRegs]
-  have go : ∀ args regs, bufSpanIn (c.forResult rh) s.reg name args regs = bufSpanIn c s.reg name args regs := by
-    intro args regs
-    induction args generalizing regs with
-    | nil => rfl
-    | cons a more ih =>
-      obtain ⟨n, k⟩ := a
-      cases regs with
-      | nil => rfl
-      | cons r rs =>
-        simp only [bufSpanIn]
-        split
-        · cases k <;> simp only [forResult_regOf]
-        · exact ih rs
-  exact go c.args _
+  unfold Contract.bufSpan; rw [forResult_runs]
 
 theorem forResult_pre (c : Contract) (rh : List String) (p : Program) (s : State) :
     (c.forResult rh).pre p s ↔ c.pre p s := by
   unfold Contract.pre
-  have h1 : (c.forResult rh).outs = c.outs := rfl
+  have h1 := forResult_outs c rh
   have h3 : (c.forResult rh).slot = c.slot := rfl
   have h4 : (c.forResult rh).asks = c.asks := rfl
   have h5 : (c.forResult rh).aligns = c.aligns := rfl
@@ -3493,11 +3521,9 @@ theorem forResult_pre (c : Contract) (rh : List String) (p : Program) (s : State
 
 theorem forResult_clear (c : Contract) (rh : List String) (world : List Program) (s : State) :
     (c.forResult rh).clear world s ↔ c.clear world s := by
-  unfold Contract.clear Contract.inFrame Contract.inOut Contract.outs Contract.slot
-  rw [forResult_argRegs]
-  have h1 : (c.forResult rh).args = c.args := rfl
+  unfold Contract.clear Contract.inFrame Contract.inOut Contract.slot
   have h2 : (c.forResult rh).arm64 = c.arm64 := rfl
-  simp only [forResult_stackAt, h1, h2]
+  simp only [forResult_stackAt, forResult_outs, h2]
 
 /-- Reusable post-call `Alike` lemma: if `sta`/`stb` are `Alike` with no mark on `RSP`, and the callee's
 postconditions hold on `s2a`/`s2b` with matching traces (and matching `c.retReg` when `cr = true`), then
@@ -3519,12 +3545,14 @@ theorem backFrom_postCallMarks_alike {p q : Program} {i : Instr} {c : Contract} 
     intro addr
     unfold Contract.inOut
     have hall : ∀ x ∈ c.outs,
-        (decide ((afterCall p q i sta).reg x.2.1 ≤ addr) && decide (addr < (afterCall p q i sta).reg x.2.1 + x.2.2)) =
-        (decide ((afterCall p q i stb).reg x.2.1 ≤ addr) && decide (addr < (afterCall p q i stb).reg x.2.1 + x.2.2)) := by
+        (decide ((afterCall p q i sta).reg x.2.1 ≤ addr) && decide (addr < (afterCall p q i sta).reg x.2.1 + x.2.2.val (afterCall p q i sta))) =
+        (decide ((afterCall p q i stb).reg x.2.1 ≤ addr) && decide (addr < (afterCall p q i stb).reg x.2.1 + x.2.2.val (afterCall p q i stb))) := by
       intro ⟨nm, r, n⟩ hm
       have heq := hta.2.2.2.2.1 r (cleanAtEntry_of_out hm)
-      simp [heq]
-    have any_congr : ∀ (l : List (String × Nat × Nat)) (f g : String × Nat × Nat → Bool),
+      obtain ⟨_, _, hm⟩ := mem_outsOf.mp hm
+      have hlen : n.val (afterCall p q i sta) = n.val (afterCall p q i stb) := run_len_same hta.2.2.2.2.1 hm
+      simp [heq, hlen]
+    have any_congr : ∀ (l : List (String × Nat × RegionLen)) (f g : String × Nat × RegionLen → Bool),
         (∀ x ∈ l, f x = g x) → l.any f = l.any g := by
       intro l f g hfg; induction l with
       | nil => rfl
@@ -4555,7 +4583,8 @@ theorem runsT_traceOk {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 st
             obtain ⟨⟨nm, r, n⟩, hm, hbnd⟩ := houa
             refine ⟨(nm, r, n), hm, ?_⟩
             dsimp only at hbnd ⊢
-            rw [← hta_call.2.2.2.2.1 r (cleanAtEntry_of_out hm)]; exact hbnd
+            obtain ⟨_, _, hrun⟩ := mem_outsOf.mp hm
+            rw [← hta_call.2.2.2.2.1 r (cleanAtEntry_of_out hm), ← show n.val _ = n.val _ from run_len_same hta_call.2.2.2.2.1 hrun]; exact hbnd
           exact (houtb hcb1 sa s2b s2a (alike_symm A) hpost2b hpost2a addr houb).symm
       have Aback := backFrom_postCallMarks_alike hsbok hlink A hrspa hta_call hpost2a hpost2b htr2' hret_cr hout_co
       have hpla : (backFrom c.keeps sa { s2a with marks := postCallMarks c cr co (afterCall p q i sa) }).plain = s1a := hs1a.symm

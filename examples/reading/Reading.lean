@@ -483,7 +483,7 @@ theorem answer (xs : List Nat) : octets xs = value xs := by
 end Hexadecimal
 
 namespace Reading
-open InLean (Is cons_ nil_ name_ num_)
+open InLean (Is cons_ nil_ bytes_ num_)
 
 /-! ## A receipt for each of the five orders -/
 
@@ -495,15 +495,15 @@ def input (arm : Bool) (s : State) : List Nat :=
 def Returns (answer : List Nat → Nat) (arm : Bool) (s s' : State) : Prop := s'.reg 0 = answer (input arm s)
 
 def line_end := Receipt.function Line.order Line.text (Returns (·.idxOf 10)) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Line.f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (num_ rfl) nil_)))).trans (Line.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Line.f0.said _ _ (by cases arm <;> exact cons_ (bytes_ rfl) (cons_ (num_ rfl) nil_)))).trans (Line.answer _)
 def decimal_word := Receipt.function Decimal.order Decimal.text (Returns Decimal.value) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Decimal.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Decimal.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Decimal.f1.said _ (by cases arm <;> exact cons_ (bytes_ rfl) nil_))).trans (Decimal.answer _)
 def hex_chunk := Receipt.function Hexadecimal.order Hexadecimal.text (Returns Hexadecimal.value) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Hexadecimal.f2.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Hexadecimal.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Hexadecimal.f2.said _ (by cases arm <;> exact cons_ (bytes_ rfl) nil_))).trans (Hexadecimal.answer _)
 def contract_spelling := Receipt.function Spelling.order Spelling.text (Returns Spelling.valid) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Spelling.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Spelling.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Spelling.f1.said _ (by cases arm <;> exact cons_ (bytes_ rfl) nil_))).trans (Spelling.answer _)
 def cancel_pair := Receipt.function Cancellation.order Cancellation.text (Returns fun xs => bit (Cancellation.accept xs)) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Cancellation.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Cancellation.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Cancellation.f1.said _ (by cases arm <;> exact cons_ (bytes_ rfl) nil_))).trans (Cancellation.answer _)
 
 end Reading
 

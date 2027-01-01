@@ -27,6 +27,7 @@ import ode_canon
 OTHER = "refused: the proof is about another contract than the one that was chosen"
 NUMBERS, WORDS = ("u8", "u16", "u32", "u64"), ("+", "*", "+", "-")
 SIGNED = ("i8", "i16", "i32", "i64")
+LONG = tuple("[]" + k for k in NUMBERS)                 # arrays of any length
 COMPARED = ("<", "<=", "=", "!=", ">", ">=")
 ROTL = "definition rotl(x: u32, n: int) = (x * 2**n) mod 2**32 + x div 2**(32 - n)\n    requires 0 <= n < 32\n\n"
 
@@ -37,10 +38,10 @@ class Random:
     def __init__(self, seed):
         self.r = random.Random(seed)
         self.size, self.definitions, self.used = self.one(1, 2, 4, 5, 8), {}, set()
-        arrays = ["[]u8"] + ["[%d]%s" % (self.size, k) for k in NUMBERS]
+        arrays = [self.one("[]u8", *LONG) for _ in range(self.one(1, 1, 2))] + ["[%d]%s" % (self.size, k) for k in NUMBERS]
         signs = self.one((), (), SIGNED, ("i64", "i32"))                # (half of them have numbers with a sign)
         self.params = {n: self.one(*arrays, *NUMBERS, "u64", "bool", *signs * 2) for n in self.r.sample("abcd", self.r.randint(1, 4))}
-        self.changed = [n for n, k in self.params.items() if k[0] == "[" and k[1] != "]" and self.chance(0.4)]
+        self.changed = [n for n, k in self.params.items() if k[0] == "[" and self.chance(0.4)]
         self.result = self.one(None, "u64", "u64", "bool", "bool", "u8", "u16", "u32", *signs * 2)
         self.where = {}
         for k in range(self.one(0, 0, 1, 2)):
@@ -55,14 +56,15 @@ class Random:
     def read(self): return [n for n, k in self.params.items() if k[0] == "[" and n not in self.changed]
 
     def written(self):
-        promises = ["%s = %s" % (a, self.array(a)) for a in self.changed] + [self.truth((), 0, True) for _ in range(self.one(1, 2, 3))]
+        requires = []
+        promises = [p for a in self.changed for p in self.promised(a, requires)] + [self.truth((), 0, True) for _ in range(self.one(1, 2, 3))]
         if self.result: promises.append("res = " + (self.truth((), 1) if self.result == "bool" else self.number((), 1)))
         self.r.shuffle(promises)
         shown = [n for n in self.params if self.chance(0.5)] + ["%s mod %d" % (n, self.one(2, 8, 100)) for n in self.of_kind("u64") if self.chance(0.1)]
         lines = ["takes " + ", ".join("%s: %s" % p for p in self.params.items())] + (["returns res: " + self.result] if self.result else [])
         lines += ["may change " + ", ".join(self.changed)] * bool(self.changed) + ["may reveal " + n for n in shown]
         lines += ["may use %s bytes of stack" % self.one("16", "8 * 4", "2**5", "100 - 4")] * self.chance(0.3)
-        lines += ["requires %s %s %s" % (self.passed(), self.one(*COMPARED), self.passed()) for _ in range(self.one(0, 0, 0, 1, 2))]
+        lines += ["requires " + r for r in requires] + ["requires %s %s %s" % (self.passed(), self.one(*COMPARED), self.passed()) for _ in range(self.one(0, 0, 0, 1, 2))]
         lines += ["ensures " + p for p in promises]
         names = lambda text: {n for n in self.where if re.search(r"\b%s\b" % n, text)}
         used = names(" ".join(lines))
@@ -73,12 +75,12 @@ class Random:
 
     def passed(self):
         """A number that is known when the procedure is called."""
-        x = self.one(*self.of_kind(*NUMBERS, *SIGNED) * 3, *("len(%s)" % a for a in self.of_kind("[]u8")), str(self.r.randrange(40)), "2**32 - 1", *["-1"] * bool(self.of_kind(*SIGNED)))
+        x = self.one(*self.of_kind(*NUMBERS, *SIGNED) * 3, *("len(%s)" % a for a in self.of_kind(*LONG)), str(self.r.randrange(40)), "2**32 - 1", *["-1"] * bool(self.of_kind(*SIGNED)))
         return x if self.chance(0.8) else "(%s %s %d)" % (x, self.one("+", "-"), self.r.randrange(9))
 
     def leaf(self, near, result):
         """A number: what is passed or returned, an element, or one of the words around it that go through a list (`near`: name -> is it a place?)."""
-        some = self.of_kind(*NUMBERS, *SIGNED) * 2 + ["(-1)"] * bool(self.of_kind(*SIGNED)) + ["len(%s)" % a for a in self.of_kind("[]u8")] + [str(self.r.randrange(40))] + [n for n, (k, _) in self.where.items() if k == "number"]
+        some = self.of_kind(*NUMBERS, *SIGNED) * 2 + ["(-1)"] * bool(self.of_kind(*SIGNED)) + ["len(%s)" % a for a in self.of_kind(*LONG)] + [str(self.r.randrange(40))] + [n for n, (k, _) in self.where.items() if k == "number"]
         places = [str(self.r.randrange(self.size))] + [v + end for v, place in near if place for end in ("", " - 1")] + self.of_kind("u64")[:1]
         if self.read(): some += ["%s[%s]" % (self.one(*self.read()), self.one(*places))] * 3
         return self.one(*some, *[v for v, _ in near] * 2, *["res"] * (result and self.result in NUMBERS + SIGNED))
@@ -95,7 +97,7 @@ class Random:
         if x < 0.48 and len(near) < 2:
             v = "ij"[len(near)]
             if self.read() and self.chance(0.4): return "(sum %s in %s of %s)" % (v, self.one(*self.read()), self.number((*near, (v, False)), depth + 1, result))
-            ends = [str(self.size), *("len(%s)" % a for a in self.of_kind("[]u8")), *("%s%s" % (w, self.one("", " + 1")) for w, _ in near), number()]
+            ends = [str(self.size), *("len(%s)" % a for a in self.of_kind(*LONG)), *("%s%s" % (w, self.one("", " + 1")) for w, _ in near), number()]
             return "(sum %s in %s..<%s of %s)" % (v, self.one("0", "0", "0", "1", *self.of_kind("u64")), self.one(*ends), self.number((*near, (v, True)), depth + 1, result))
         return self.leaf(near, result)
 
@@ -108,7 +110,7 @@ class Random:
         if x < 0.48 and len(near) < 2:
             v, word = "ij"[len(near)], self.one("every", "some")
             if self.read() and self.chance(0.35): return "(%s %s in %s has %s)" % (word, v, self.one(*self.read()), self.truth((*near, (v, False)), depth + 1, result))
-            ends = [number(), str(self.size), *("len(%s)%s" % (a, self.one("", "", " - 1", " - 2")) for a in self.of_kind("[]u8")), *(v for v, _ in near), *["res"] * (result and self.result in NUMBERS + SIGNED)]
+            ends = [number(), str(self.size), *("len(%s)%s" % (a, self.one("", "", " - 1", " - 2")) for a in self.of_kind(*LONG)), *(v for v, _ in near), *["res"] * (result and self.result in NUMBERS + SIGNED)]
             return "(%s %s in %s..<%s has %s)" % (word, v, self.one("0", "0", "1", number()), self.one(*ends), self.truth((*near, (v, True)), depth + 1, result))
         if x < 0.52: return self.defined("truth", number(), number())
         alike = [(a, b) for a in self.read() for b in self.read() if a < b and self.params[a][-2:] == self.params[b][-2:]]
@@ -130,8 +132,21 @@ class Random:
             mine.append(name)
         return "%s(%s)" % (self.one(*mine), ", ".join(of))
 
+    def promised(self, a, requires):
+        """What is promised of an array that may change. Of one of any length, each element is said, in one piece or in two."""
+        if self.params[a] not in LONG: return ["%s = %s" % (a, self.array(a))]
+        bits = lambda b: int(self.params[b][3:])
+        narrow, n, x = [b for b in self.of_kind(*LONG) if bits(b) <= bits(a)], "len(%s)" % a, self.r.random()
+        requires += ["%s = len(%s)" % (self.one(n, n, "1 + " + n), b) for b in narrow if b != a and self.chance(0.9)]
+        word = lambda: self.word(self.one("i", "i", "i", "%s - 1 - i" % n), bits(a), [self.old(b) for b in narrow], 0)
+        if x < 0.2: return ["%s = %s" % (a, self.old(self.one(*(b for b in narrow if bits(b) == bits(a) or self.chance(0.2)))))]
+        if x < 0.4: return ["%s = (list i in 0..<%s of %s)" % (a, n, word())]
+        if x < 0.7: return ["every i in 0..<%s has %s[i] = %s" % (n, a, word())]
+        k = self.one(*self.of_kind("u64"), "1", n + " div 2"); requires.append("%s <= %s" % (k, n))
+        return ["every i in %s..<%s has %s[i] = %s" % (*ends, a, word()) for ends in ((0, k), (k, n))]
+
     def array(self, a):
-        """What an array is that may change."""
+        """What an array of a fixed length is that may change."""
         kind, width = self.params[a], int(self.params[a].split("u")[1])
         alike, x = [self.old(b) for b in self.of_kind(kind)], self.r.random()
         if x < 0.1: return self.one(*alike)
@@ -153,7 +168,7 @@ class Random:
 
     def word(self, i, width, alike, depth):
         x = self.r.random() + (depth > 2)
-        if x < 0.3: return "(%s %s %s) mod 2**%d" % (self.word(i, width, alike, depth + 1), self.one("+", "*"), self.word(i, width, alike, depth + 1), width)
+        if x < 0.3: return "((%s %s %s) mod 2**%d)" % (self.word(i, width, alike, depth + 1), self.one("+", "*"), self.word(i, width, alike, depth + 1), width)
         if x < 0.5: return "(%s %s %s)" % (self.word(i, width, alike, depth + 1), self.one("xor", "bitand", "bitor"), self.word(i, width, alike, depth + 1))
         return "%s[%s]" % (self.one(*alike), self.one(i, i, i, str(self.r.randrange(self.size))))
 

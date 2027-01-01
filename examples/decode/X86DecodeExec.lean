@@ -12,7 +12,7 @@ out of the code (`X86TextModel.x86DecodeVerdict_sound_of_tab`).
 
 namespace X86DecodeExec
 open Ode X86Tab X86TextModel
-open InLean (Is cons_ nil_ name_)
+open InLean (Is cons_ nil_ name_ bytes_)
 
 /-- The table that the decoder was made from. -/
 def tab : String := include_str "x86.tab"
@@ -60,7 +60,7 @@ theorem one_observed {tabText : String} {arm : Bool} {initial final : State} (ht
     (post : (X86Tab.order arm).post X86Tab.text initial final) : OneSoundOut tabText arm initial final := by
   have hb := oneInBuf_lt256 arm initial
   exact ⟨tabMatchesX86Tab_sound htab,
-    Receipt.returns post rfl (Is.of_value fun _ => X86Tab.f23.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_))),
+    Receipt.returns post rfl (Is.of_value fun _ => X86Tab.f23.said _ _ (by cases arm <;> exact cons_ (bytes_ rfl) (cons_ (name_ rfl) nil_))),
     (x86_decode_zero_iff_of_tab tabText htab (at_ := oneInAt initial) hb).2, fun h => (x86_decode_sound_of_tab tabText htab hb h).2⟩
 
 /-- The receipt for `x86_decode_one`. -/

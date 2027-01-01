@@ -1,0 +1,7 @@
+extern "C" fn fill(a, b) = "f73z3humazilfwnsfxfxjfwscwpwwte6qaludt773kjz7jfgy3eq" {
+    for i in 0..a.len
+        invariant every j in 0..<i has a[j] = b
+    {
+        a[i] := b
+    }
+}

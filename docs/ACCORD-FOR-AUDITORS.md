@@ -117,11 +117,11 @@ For every valid input, the object may read the slice and must leave caller memor
 
 | Clause or type | What it means | What you need to check |
 |---|---|---|
-| `a0: []T` / `[N]T` / `out a0: [N]T` / `mut a0: [N]T` | Buffer passed by pointer (`[]T` adds a trailing `uint64_t` length register). With no mode marker it is read-only; `out` is write-only and disjoint; `mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
+| `a0: []T` / `[N]T`, and the same after `out` or `mut` | Buffer passed by pointer (`[]T` adds a trailing `uint64_t` length register). With no mode marker it is read-only; `out` is write-only and disjoint; `mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
 | `a1: u64` / `a1: u64 in lo..hi` | 64-bit nonnegative integer argument, declared `uint64_t` in C and `u64` in Rust. | Bounds and sentinel values match what callers expect. |
 | `requires COND` | The proof assumes this at entry; meeting it is the caller's job (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers satisfy alignment, granule disjointness, and bounds. (`accord id` has checked that some call can.) |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
-| `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into elements 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each element once. | Each part matches the intended behavior. |
+| `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into elements 0 to 7 of `a0`. Both ends can be given numbers, as in `a0[a1..a0.len]`. In the order written, the clauses about `a0` cover each element once. | Each part matches the intended behavior. |
 | `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `out`/`mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
 | `stack(N)` (or formula) | Binary uses at most `N` bytes of stack, including callees. | It fits the caller's stack budget. |
 | `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Nothing further. (`accord id` has checked that each recursive `spec fn` ends.) |

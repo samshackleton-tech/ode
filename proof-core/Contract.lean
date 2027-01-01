@@ -32,6 +32,10 @@ inductive SExpr where
   | withx (a puts : SExpr)                -- `a with [i: x, j: y]`: `puts` is `cons i (cons x (cons j (cons y nil)))`
   deriving Repr, Inhabited, DecidableEq
 
+/-- `w * i`, as it is written of a number that is written out, and of any other: where element `i` of an array begins that has `w` bytes for each. -/
+def SExpr.times (w : Nat) (i : SExpr) : SExpr :=
+  if w == 1 then i else match i with | .num k => .num (w * k) | i => .bin "*" (.num w) i
+
 inductive Val where
   | int (n : Int)
   | bool (b : Bool)
@@ -225,22 +229,37 @@ def evalSpec (defs : List Def) : Nat → List (String × Val) → SExpr → Opti
 def Value (defs : List Def) (env : List (String × Val)) (e : SExpr) (v : Val) : Prop :=
   ∃ fuel, evalSpec defs fuel env e = some v
 
-/-- Length of a read-only byte run: held in a register (`reg r`) or a fixed byte count (`const n`). -/
+/-- How many bytes an array has: so many for each of its elements, whose number a register held at entry, or a number that is written out. -/
 inductive RegionLen where
-  | reg (r : Nat)
+  | reg (r : Nat) (each : Nat)
   | const (n : Nat)
-  deriving BEq, DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited
 
 def RegionLen.val (s : State) : RegionLen → Nat
-  | .reg r => s.reg r
+  | .reg r w => s.reg r * w
   | .const n => n
 
+/-- The length, where it is a number that is written out. -/
+def RegionLen.const? : RegionLen → Option Nat
+  | .reg _ _ => none
+  | .const n => some n
+
+/-- The same, as the contract says it: a number that is written out, or so many for each of as many elements as the number argument of this name says. -/
+inductive Extent where
+  | const (n : Nat)
+  | given (len : String) (each : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a function does with an array that it is given. -/
+inductive Mode where
+  | read                        -- it only reads it
+  | out                         -- it writes it, and does not read what was there
+  | inout                       -- it reads and writes it
+  deriving DecidableEq, Repr, Inhabited
+
 inductive Kind where
-  | number                      -- a whole number, in the argument's register
-  | bytes (len : String)        -- the address, in the argument's register, of as many bytes as the number argument `len` says
-  | bytesConst (count : Nat)    -- the address, in the argument's register, of a fixed count of read-only bytes
-  | out (count : Nat)           -- the address of so many bytes that the function may write, and does not read
-  | inout (count : Nat)         -- the address of so many bytes that the function may read and write
+  | number                                   -- a whole number, in the argument's register
+  | array (mode : Mode) (bytes : Extent)     -- the address, in the argument's register, of so many bytes
   deriving Repr, Inhabited
 
 /-- `ensures RUN[lo .. hi] = value`: when the function has returned, those bytes of the run are that list. -/
@@ -399,65 +418,57 @@ def regOfIn (name : String) : List (String × Kind) → List Nat → Option Nat
 /-- The register of the argument of that name. -/
 def Contract.regOf (c : Contract) (name : String) : Option Nat := regOfIn name c.args c.argRegs
 
-def regionsIn (c : Contract) : List (String × Kind) → List Nat → List (Nat × RegionLen)
-  | (_, .bytes len) :: args, r :: regs =>
-    match c.regOf len with
-    | some l => (r, .reg l) :: regionsIn c args regs
-    | none => regionsIn c args regs
-  | (_, .bytesConst n) :: args, r :: regs => (r, .const n) :: regionsIn c args regs
-  | (_, .number) :: args, _ :: regs | (_, .out _) :: args, _ :: regs | (_, .inout _) :: args, _ :: regs => regionsIn c args regs
+/-- How many bytes that is, where the name is that of an argument. -/
+def Contract.lenOf (c : Contract) : Extent → Option RegionLen
+  | .const n => some (.const n)
+  | .given len w => (c.regOf len).map (.reg · w)
+
+/-- An array that the function is given: its name, the register with its address, what the function does with it, and how many bytes it has. -/
+structure Run where
+  name : String
+  base : Nat
+  mode : Mode
+  len : RegionLen
+  deriving Repr, Inhabited
+
+def runsIn (c : Contract) : List (String × Kind) → List Nat → List Run
+  | (_, .number) :: args, _ :: regs => runsIn c args regs
+  | (x, .array m e) :: args, r :: regs => match c.lenOf e with
+    | some l => ⟨x, r, m, l⟩ :: runsIn c args regs
+    | none => runsIn c args regs
   | _, _ => []
 
-/-- The `(base, byte_length)` extent of a named buffer argument given register map `reg`. -/
-def bufSpanIn (c : Contract) (reg : Nat → Nat) (name : String) : List (String × Kind) → List Nat → Option (Nat × Nat)
-  | (n, k) :: args, r :: regs =>
-    if n == name then
-      match k with
-      | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
-      | .bytesConst cnt | .out cnt | .inout cnt => some (reg r, cnt)
-      | .number => none
-    else bufSpanIn c reg name args regs
-  | _, _ => none
+/-- The arrays that the function is given, in the order of its arguments. -/
+def Contract.runs (c : Contract) : List Run := runsIn c c.args c.argRegs
 
-def Contract.bufSpan (c : Contract) (s : State) (name : String) : Option (Nat × Nat) :=
-  bufSpanIn c s.reg name c.args c.argRegs
+def regionsOf (runs : List Run) : List (Nat × RegionLen) := runs.filterMap fun a => if a.mode = .read then some (a.base, a.len) else none
+def outsOf (runs : List Run) : List (String × Nat × RegionLen) := runs.filterMap fun a => if a.mode = .read then none else some (a.name, a.base, a.len)
+def inoutsOf (runs : List Run) : List (String × Nat × RegionLen) := runs.filterMap fun a => if a.mode = .inout then some (a.name, a.base, a.len) else none
 
-/-- The runs the function is given only to read: (the register with the address, how many bytes). -/
-def Contract.regions (c : Contract) : List (Nat × RegionLen) := regionsIn c c.args c.argRegs
+/-- Those that it is given only to read: (the register with the address, how many bytes). -/
+def Contract.regions (c : Contract) : List (Nat × RegionLen) := regionsOf c.runs
 
-def outsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
-  | (name, .out n) :: args, r :: regs => (name, r, n) :: outsIn args regs
-  | (name, .inout n) :: args, r :: regs => (name, r, n) :: outsIn args regs
-  | _ :: args, _ :: regs => outsIn args regs
-  | _, _ => []
+/-- Those that it may write: (the argument's name, the register with the address, how many bytes). Those that it may also read (`inout`) are among them. -/
+def Contract.outs (c : Contract) : List (String × Nat × RegionLen) := outsOf c.runs
 
-def inoutsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
-  | (name, .inout n) :: args, r :: regs => (name, r, n) :: inoutsIn args regs
-  | _ :: args, _ :: regs => inoutsIn args regs
-  | _, _ => []
+/-- Those that it may read and may write. -/
+def Contract.inouts (c : Contract) : List (String × Nat × RegionLen) := inoutsOf c.runs
 
-/-- The runs of bytes the function may write: (the argument's name, the register with the address, how many
-bytes). Those it may also read (`inout`) are among them. -/
-def Contract.outs (c : Contract) : List (String × Nat × Nat) := outsIn c.args c.argRegs
-
-/-- The runs the function may read and may write. -/
-def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
+/-- Where the array of that name begins, and how many bytes it has. -/
+def Contract.bufSpan (c : Contract) (s : State) (name : String) : Option (Nat × Nat) := (c.runs.find? (·.name == name)).map fun a => (s.reg a.base, a.len.val s)
 
 /-- The address is in a run that the function may read and may write, `s` being the state at entry. -/
-def Contract.inInout (c : Contract) (s : State) (a : Nat) : Bool := c.inouts.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n
+def Contract.inInout (c : Contract) (s : State) (a : Nat) : Bool := c.inouts.any fun (_, r, l) => s.reg r ≤ a && a < s.reg r + l.val s
 
 /-- The address is in a run the function may write, `s` being the state at entry. -/
-def Contract.inOut (c : Contract) (s : State) (a : Nat) : Bool := c.outs.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n
+def Contract.inOut (c : Contract) (s : State) (a : Nat) : Bool := c.outs.any fun (_, r, l) => s.reg r ≤ a && a < s.reg r + l.val s
 
 def envIn (c : Contract) (s : State) : List (String × Kind) → List Nat → List (String × Val)
   | (n, .number) :: args, r :: regs => (n, .int (s.reg r)) :: envIn c s args regs
-  | (n, .bytes len) :: args, r :: regs =>
-    match c.regOf len with
-    | some l => (n, .bytes ((List.range (s.reg l)).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
+  | (_, .array .out _) :: args, _ :: regs => envIn c s args regs        -- (an array that is only written has no value at entry)
+  | (n, .array _ e) :: args, r :: regs => match c.lenOf e with
+    | some l => (n, .bytes ((List.range (l.val s)).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
     | none => envIn c s args regs
-  | (n, .bytesConst count) :: args, r :: regs | (n, .inout count) :: args, r :: regs =>
-    (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
-  | (_, .out _) :: args, _ :: regs => envIn c s args regs        -- (a run only written has no value at entry)
   | _, _ => []
 
 /-- The names of the contract as values, in a state at entry: a number is its register; a run of bytes is
@@ -523,9 +534,9 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   (∀ r l, (r, l) ∈ c.regions →
     s.reg r + l.val s ≤ M64 ∧ Apart (s.reg r) (l.val s) (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot)) ∧
   (∀ x r n, (x, r, n) ∈ c.outs →
-    s.reg r + n ≤ M64 ∧ Apart (s.reg r) n (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot) ∧
-    ∀ r' l, (r', l) ∈ c.regions → Apart (s.reg r) n (s.reg r') (l.val s)) ∧
-  (c.outs.Pairwise fun (_, r, n) (_, r', n') => Apart (s.reg r) n (s.reg r') n') ∧
+    s.reg r + n.val s ≤ M64 ∧ Apart (s.reg r) (n.val s) (s.reg RSP - c.stackAt s) (c.stackAt s + c.slot) ∧
+    ∀ r' l, (r', l) ∈ c.regions → Apart (s.reg r) (n.val s) (s.reg r') (l.val s)) ∧
+  (c.outs.Pairwise fun (_, r, n) (_, r', n') => Apart (s.reg r) (n.val s) (s.reg r') (n'.val s)) ∧
   (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
@@ -551,7 +562,7 @@ def Ensure.holds (e : Ensure) (c : Contract) (defs : List Def) (s s' : State) : 
   ∃ r n a b l, (e.run, r, n) ∈ c.outs ∧
     Value defs (c.envAfter s s') e.lo (.int a) ∧ Value defs (c.envAfter s s') e.hi (.int b) ∧
     Value defs (c.envAfter s s') e.value (.bytes l) ∧
-    0 ≤ a ∧ a + l.length = b ∧ b ≤ n ∧
+    0 ≤ a ∧ a + l.length = b ∧ b ≤ n.val s ∧
     ∀ k (h : k < l.length), (s'.mem (s.reg r + a.toNat + k)).val = l[k]
 
 /-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each` binders). -/
@@ -610,7 +621,7 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
 /-- Does scalar parameter `x` name the length of a declared region (`a: x bytes`)? -/
 def Contract.isRegionLen (c : Contract) (x : String) : Bool :=
   c.args.any fun
-    | (_, .bytes l) => l == x
+    | (_, .array _ (.given l _)) => l == x
     | _ => false
 
 /-- The registers of the arguments that hold nothing hidden: each argument's register, but for a number the
@@ -645,9 +656,8 @@ def Contract.forResult (c : Contract) (rh : List String) : Contract :=
 
 /-- Is `x` a name of `c.env`? -/
 def envArgIn (c : Contract) (x : String) : List (String × Kind) → List Nat → Bool
-  | (_, .out _) :: args, _ :: regs => envArgIn c x args regs
-  | (n, .bytes len) :: args, _ :: regs => if n == x then (c.regOf len).isSome else envArgIn c x args regs
-  | (n, _) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
+  | (_, .array .out _) :: args, _ :: regs => envArgIn c x args regs
+  | (n, k) :: args, _ :: regs => if n == x then (match k with | .number => true | .array _ e => (c.lenOf e).isSome) else envArgIn c x args regs
   | _, _ => false
 
 def Contract.envArg (c : Contract) (x : String) : Bool := envArgIn c x c.args c.argRegs
@@ -692,7 +702,7 @@ def Contract.traceAgree (c : Contract) (defs : List Def) (a b : State) : Prop :=
   (∀ r ∈ c.cleanAtEntry, a.reg r = b.reg r) ∧
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false →
     l.val a = l.val b ∧ ∀ k, k < l.val a → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
-  (∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
+  (∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n.val a → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
   (∀ e ∈ c.traceExprs, ∀ v, Value defs (c.env a) e v ↔ Value defs (c.env b) e v)
 
 /-- What the caller sees to about marks: the stack pointer is not marked,
@@ -703,7 +713,7 @@ def Contract.quietAt (c : Contract) (s : State) : Prop :=
   (∀ r ∈ c.cleanAtEntry, s.marks.reg r = false) ∧
   c.backQuiet s ∧
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false → ∀ k, k < l.val s → s.marks.mem (s.reg r + k) = false) ∧
-  ∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n → s.marks.mem (s.reg r + k) = false
+  ∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n.val s → s.marks.mem (s.reg r + k) = false
 
 /-- What the function leaves of the marks, `s` being the state at entry: the stack pointer is not marked;
 the number returned, where `resultFollowsTrace` asks for it, is not marked; and outside the function's

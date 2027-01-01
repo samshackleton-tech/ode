@@ -22,7 +22,7 @@ use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, call
 use crate::expr::{r_row_upper, view_width};
 use crate::lists::parts;
 use crate::memory::{lowest, Area, Says};
-use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
+use crate::parser::{ArgKind, DefDecl, Extent, FnDecl, Mode, SExpr};
 use crate::state::*;
 use crate::table::{EffExpr, EffStmt};
 use crate::word::{WordBinOp, WordNode, WordShiftOp, WordTab};
@@ -322,8 +322,12 @@ impl World<'_> {
 
     /// The address and the size of a run given to write.
     fn run(&self, w: usize) -> (Int, usize) {
-        let (_, r, n) = &self.ctx.outs_list[w];
-        (Int::from(self.start.regs[*r]), *n)
+        let run = &self.ctx.outs_list[w];
+        let size = match run.len {
+            RegionLen::Const(n) => n,
+            RegionLen::Reg(r, each) => self.start.regs[r] as usize * each,
+        };
+        (Int::from(self.start.regs[run.base]), size)
     }
 
     /// The address of the place 0 of an area; and from where to before where the function may write in it.
@@ -686,7 +690,7 @@ impl World<'_> {
             }
         }
         // Nothing else was written to: but for the frame and the runs given to write, memory is as it was.
-        let outs = self.ctx.outs_list.iter().map(|(_, r, n)| (self.start.regs[*r], *n)).collect::<Vec<_>>();
+        let outs = self.ctx.outs_list.iter().enumerate().map(|(w, run)| (self.start.regs[run.base], self.run(w).1)).collect::<Vec<_>>();
         as_it_was(self.start, self.now, self.start.regs[4], &outs)?;
         Ok(())
     }
@@ -732,13 +736,13 @@ impl World<'_> {
     /// These bytes of the list whose number `x` is what `e` gives, `n` of them, `size` bytes each, from `start` on. Only the elements that have one of
     /// them need a value; nothing where one has none.
     fn elements(
-        &self, at: &At, env: &[(String, SpecVal)], x: &str, e: &SExpr, (n, size): (usize, usize), start: &Int, bytes: &[Int],
+        &self, at: &At, env: &[(String, SpecVal)], x: &str, e: &SExpr, (n, size): (u128, usize), start: &Int, bytes: &[Int],
     ) -> Result<Option<Vec<Option<u8>>>, String> {
         let Some(mut env) = env.iter().map(|(name, v)| Some((name.clone(), self.value(at, v)?))).collect::<Option<Vec<(String, Val)>>>() else { return Ok(None) };
         let mut last: Option<(usize, [u8; 8])> = None;
         let mut out = Vec::with_capacity(bytes.len());
         for b in bytes {
-            let Some(k) = (b - start).to_usize().filter(|k| *k < n * size) else {
+            let Some(k) = (b - start).to_usize().filter(|k| (*k as u128) < n * size as u128) else {
                 out.push(None);
                 continue;
             };
@@ -966,16 +970,15 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
     let given: HashMap<&str, u64> = f.args.iter().zip(callee_arg_regs(arm, f)).map(|(a, r)| (a.name.as_str(), of(s, &r))).collect();
     let (mut env, mut numbers, mut outs) = (Vec::new(), Vec::new(), HashMap::new());
     for a in &f.args {
-        let list = |n: usize| list_of_bytes(bytes_at(&s.mem, &Int::from(given[a.name.as_str()]), n).unwrap());
-        if let ArgKind::Out(n) | ArgKind::Inout(n) = &a.kind { outs.insert(a.name.as_str(), *n); }
-        let value = match &a.kind {
-            ArgKind::Number => number(given[a.name.as_str()]),
-            ArgKind::Bytes(n) => list(given[n.as_str()] as usize),
-            ArgKind::BytesConst(n) | ArgKind::Inout(n) => list(*n),
-            ArgKind::Out(_) => continue,
+        let at = given[a.name.as_str()];
+        let ArgKind::Array(mode, bytes) = &a.kind else {
+            numbers.push((a.name.clone(), number(at)));
+            env.push((a.name.clone(), number(at)));
+            continue;
         };
-        if matches!(a.kind, ArgKind::Number) { numbers.push((a.name.clone(), value.clone())); }
-        env.push((a.name.clone(), value));
+        let n = match bytes { Extent::Const(n) => *n, Extent::Given(len, each) => given[len.as_str()] as usize * each };
+        if *mode != Mode::Read { outs.insert(a.name.as_str(), n); }
+        if *mode != Mode::Out { env.push((a.name.clone(), list_of_bytes(bytes_at(&s.mem, &Int::from(at), n).unwrap()))); }
     }
     let (sp, slot) = if arm { ("sp", 0) } else { ("rsp", 8) };
     claim!(of(e, sp) == of(s, sp) + slot, "the stack pointer is not back");

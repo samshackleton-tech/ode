@@ -16,7 +16,7 @@ use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{load_at, lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
 use crate::parser::{Array, Place, PlaceArray, ProofStream};
-use crate::state::{sexpr_is_num, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
+use crate::state::{sexpr_is_num, sexpr_num, FnCtx, LoopSeen, RegionLen, SpecVal, SymState};
 
 fn marked_registers<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     if ctx.result_pass { &pl.marked_result } else { &pl.marked }
@@ -46,16 +46,18 @@ fn place_env(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<H
     env_of(ctx, &pl.names, &pl.frame_vars, st, pl.pc, kind)
 }
 
-fn array_at(ctx: &FnCtx<'_>, array: &Array) -> Option<(Area, Int, usize)> {
+/// Where an array begins, and its length from there on.
+fn array_at(ctx: &FnCtx<'_>, array: &Array) -> Option<(Area, Int, RegionLen)> {
     match array {
-        Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
-        Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
+        Array::Run(run) => find_out_run(ctx, run).map(|(w, len)| (Area::Out(w), Int::zero(), len)),
+        Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), RegionLen::Const(n as usize))),
     }
 }
 
 fn place_at(ctx: &FnCtx<'_>, array: &Array, off: usize, sz: usize) -> Option<(Area, Int)> {
-    let (area, base, n) = array_at(ctx, array)?;
-    (matches!(sz, 1 | 2 | 4 | 8) && off.checked_add(sz).is_some_and(|end| end <= n)).then(|| (area, base + off))
+    let (area, base, len) = array_at(ctx, array)?;
+    let inside = off.checked_add(sz)? <= len.fixed()?;
+    (matches!(sz, 1 | 2 | 4 | 8) && inside).then(|| (area, base + off))
 }
 
 fn places_disjoint(ctx: &FnCtx<'_>, frame_vars: &[(String, i64)], places: &[(String, Array, usize, usize, bool)]) -> bool {
@@ -123,8 +125,8 @@ const NOT_ALL: &str = "a place says that an array holds one value: then it has t
 const NOT_THE_END: &str = "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes";
 
 impl PlaceArray {
-    /// Where the array begins, and how many bytes there are from there on.
-    fn place(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, usize)> {
+    /// Where the array begins, and its length from there on.
+    fn place(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, RegionLen)> {
         array_at(ctx, &self.array)
     }
 
@@ -143,10 +145,10 @@ impl PlaceArray {
     }
 
     /// What it says, worked out, where it is a list, or one value that is this list in the end (`followed`): the list and where it stands, and the use of a
-    /// definition that gives its bytes; how many bytes there are from there on; and from which byte to before which.
+    /// definition that gives its bytes; the array's length from there on; and from which byte to before which.
     fn said(
         &self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, followed: Option<NamedList<'_>>, st: &mut SymState, stream: &mut ProofStream<'_>,
-    ) -> Result<((Listed, Option<Use>), usize, Row, Row), String> {
+    ) -> Result<((Listed, Option<Use>), RegionLen, Row, Row), String> {
         let (area, start, room) = self.place(ctx).ok_or("a place says what is held by what is no run given to write, and no part of the frame")?;
         let lo = eval_sexpr_num(ctx, &self.lo, env, st, Some(stream))?;
         let hi = eval_sexpr_num(ctx, &self.hi, env, st, Some(stream))?;
@@ -158,7 +160,7 @@ impl PlaceArray {
     /// Where all of what the array holds is said, from 0 to a number: where the array begins, and how many bytes that is.
     fn whole(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, usize)> {
         let ((area, start, room), n) = (self.place(ctx)?, sexpr_num(&self.hi)?);
-        (self.all && sexpr_is_num(&self.lo, 0) && n <= room).then_some((area, start, n))
+        (self.all && sexpr_is_num(&self.lo, 0) && n <= room.fixed()?).then_some((area, start, n))
     }
 
     /// It is so of this state, in which a path comes to the place `pc`. A list is shown thing by thing. One value is compared with what is known of the array as
@@ -191,11 +193,18 @@ impl PlaceArray {
         }
         // both the array and the list have these bytes
         entail(&st.facts, &lo, stream)?;
-        entail(&st.facts, &r_sub(&r_const_u64(room.min(list.each.bytes()) as u64), &hi), stream)?;
+        let bytes = list.each.bytes();
+        let ends = match room {
+            RegionLen::Const(n) => vec![r_const(Int::from(bytes.min(n as u128)))],
+            RegionLen::Reg(..) => vec![room.row(), r_const(Int::from(bytes))],
+        };
+        for end in ends {
+            entail(&st.facts, &r_sub(&end, &hi), stream)?;
+        }
         if self.quiet && !quiet_at(&st.facts, list.area, &st.mem, &from, &to) {
             return Err(self.may_show(pc));
         }
-        if self.all && self.whole(ctx) != Some((list.area, list.start.clone(), list.each.bytes())) {
+        if self.all && self.whole(ctx).is_none_or(|(area, start, n)| (area, &start, n as u128) != (list.area, &list.start, bytes)) {
             return Err(NOT_THE_END.to_string());
         }
         list.show(ctx, st, vec![Owed::Part(from, to)], stream)
@@ -298,7 +307,7 @@ fn remembers(ctx: &FnCtx<'_>, pl: &Place, st: &SymState) -> Vec<Piece> {
     let dropped = pl.frame_drop.iter().map(|&o| slot(o, false));
     let named = pl.gen_frame_vars().into_iter().map(|o| slot(o, quiet_slot(st, o)));
     let stays = |p: &&Piece| match p.area {
-        Area::Out(w) => pl.carries(&ctx.outs_list[w].0),
+        Area::Out(w) => pl.carries(&ctx.outs_list[w].name),
         Area::Frame => true,
     };
     let mut mem: Vec<Piece> = mask.chain(dropped).chain(named).chain(st.mem.iter().filter(stays).cloned()).collect();
@@ -353,7 +362,7 @@ fn scoped(ctx: &FnCtx<'_>, n: usize, terms: usize, mut p: Piece) -> Piece {
     }
     let (lo, len) = match p.area {
         Area::Frame => (r_const(lowest()), r_const(-lowest())),
-        Area::Out(w) => (r_const_i64(0), r_const_u64(ctx.outs_list[w].2 as u64)),
+        Area::Out(w) => (r_const_i64(0), ctx.outs_list[w].len.row()),
     };
     Piece::new(p.area, lo, len, Vec::new(), false)
 }
@@ -536,7 +545,7 @@ mod tests {
     use super::*;
     use crate::lists::Each;
     use crate::parser::{parse_sexpr, ProofSection};
-    use crate::state::X86_REGS;
+    use crate::state::{Written, X86_REGS};
 
     /// A function given these runs to write, a state of it with 17 unknowns, and a place that says nothing.
     fn at_a_place(outs: &[(&str, usize, usize)], check: impl FnOnce(&FnCtx<'_>, SymState, Place)) {
@@ -571,8 +580,7 @@ mod tests {
             buf_base: HashMap::new(),
             buf_len: HashMap::new(),
             buf_clean: HashMap::new(),
-            outs_list: outs.iter().map(|&(name, base, n)| (name.to_string(), base, n)).collect(),
-            inouts_list: Vec::new(),
+            outs_list: outs.iter().map(|&(name, base, n)| Written { name: name.to_string(), base, readable: false, len: RegionLen::Const(n) }).collect(),
             regions_list: Vec::new(),
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),

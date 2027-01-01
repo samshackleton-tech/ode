@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive};
 
-use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
-use crate::lists::Each;
+use crate::arith::{r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::lists::{of_given, Each};
 use crate::memory::{number, Area, Piece, Says};
-use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
+use crate::parser::{ArgKind, DefDecl, Extent, FnDecl, Mode, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab, WordSum};
 
@@ -43,7 +43,7 @@ pub enum SpecVal {
     Call(String, Rc<[SpecVal]>),
     InRun(usize),
     Put(Rc<SpecVal>, Row, Row),
-    MutCall(usize, String, Rc<[SpecVal]>),
+    MutCall(u128, String, Rc<[SpecVal]>),
     /// The bytes of a list made thing by thing, all of whose things have a value.
     Made(Rc<Each>),
     /// A list written out.
@@ -52,17 +52,35 @@ pub enum SpecVal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionLen {
-    Reg(usize),
+    /// So many bytes for each of its elements, whose number this register held at entry.
+    Reg(usize, usize),
     Const(usize),
 }
 
 impl RegionLen {
+    /// The length, by what the registers held at entry.
     pub fn row(self) -> Row {
         match self {
-            RegionLen::Reg(r) => r_var(r),
+            RegionLen::Reg(r, each) => r_scale(&Int::from(each), &r_var(r)),
             RegionLen::Const(n) => r_const_u64(n as u64),
         }
     }
+
+    /// The length, where it is a number that is written out.
+    pub fn fixed(self) -> Option<usize> {
+        match self {
+            RegionLen::Reg(..) => None,
+            RegionLen::Const(n) => Some(n),
+        }
+    }
+}
+
+/// An array that the function may write: its name, the register that held its address at entry, whether the function may read it too, and its length.
+pub struct Written {
+    pub name: String,
+    pub base: usize,
+    pub readable: bool,
+    pub len: RegionLen,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,8 +278,7 @@ pub struct FnCtx<'a> {
     pub buf_base: HashMap<String, Row>,
     pub buf_len: HashMap<String, Row>,
     pub buf_clean: HashMap<String, bool>,
-    pub outs_list: Vec<(String, usize, usize)>,
-    pub inouts_list: Vec<(String, usize, usize)>,
+    pub outs_list: Vec<Written>,
     pub regions_list: Vec<(usize, RegionLen)>,
     pub arg_reg_idx_by_name: HashMap<String, usize>,
     pub align_vars: HashMap<usize, Vec<Int>>,
@@ -291,12 +308,17 @@ impl<'a> FnCtx<'a> {
         fn_trace_clean(self.fn_decl, e)
     }
 
-    pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
-        let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
+    /// How many bytes the run number `w` of those given to write has, where that is a number that is written out.
+    pub fn out_size(&self, w: usize) -> Option<usize> {
+        self.outs_list.get(w)?.len.fixed()
+    }
+
+    pub fn mut_val_len(&self, sv: &SpecVal) -> Option<u128> {
+        let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_u128().unwrap_or(u128::MAX) });
         match sv {
             SpecVal::Buf(a) => whole(self.buf_len.get(a)?),
             SpecVal::Slice(a, _, len) if self.buf_len.contains_key(a) => whole(len),
-            SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
+            SpecVal::InRun(w) => self.out_size(*w).map(|n| n as u128),
             SpecVal::Put(base, _, _) => self.mut_val_len(base),
             SpecVal::MutCall(n, _, _) => Some(*n),
             SpecVal::Made(list) => Some(list.bytes()),
@@ -304,21 +326,28 @@ impl<'a> FnCtx<'a> {
         }
     }
 
-    /// What a contract says of an array that is changed in place it says of parts of it, from one number to another.
+    /// Is it an array of so many bytes?
+    pub fn has_len(&self, v: &SpecVal, n: usize) -> bool {
+        self.mut_val_len(v) == Some(n as u128)
+    }
+
+    /// What a contract says of an array of a fixed length that is changed in place it says of parts of it, from one number to another.
     pub fn inout_clauses_ok(&self) -> bool {
-        self.inouts_list.iter().all(|(nm, _, n)| {
-            self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| run != nm || matches!((sexpr_num(lo), sexpr_num(hi)), (Some(a), Some(b)) if a <= b && b <= *n))
+        self.outs_list.iter().filter(|o| o.readable).filter_map(|o| Some((&o.name, o.len.fixed()?))).all(|(name, n)| {
+            self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| run != name || matches!((sexpr_num(lo), sexpr_num(hi)), (Some(a), Some(b)) if a <= b && b <= n))
         })
     }
 
     /// What is known of memory at entry: an array given to read and to write holds what the caller put there.
     pub fn entry_mem(&self) -> Vec<Piece> {
-        let given = self.outs_list.iter().enumerate().filter(|(_, o)| self.inouts_list.contains(o));
         let zero = r_const_i64(0);
+        let given = self.outs_list.iter().enumerate().filter(|(_, o)| o.readable);
         given
-            .map(|(w, (name, _, n))| {
-                let value = Says::Value(SpecVal::InRun(w), zero.clone());
-                Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name))
+            .map(|(w, o)| {
+                let array = SpecVal::InRun(w);
+                let things = of_given(self, &array).map(|list| Says::Made(list, None, zero.clone()));
+                let says = std::iter::once(Says::Value(array, zero.clone())).chain(things).collect();
+                Piece::new(Area::Out(w), zero.clone(), o.len.row(), says, !self.hidden.contains(&o.name))
             })
             .collect()
     }
@@ -336,19 +365,14 @@ pub fn sexpr_is_num(e: &SExpr, want: usize) -> bool {
     sexpr_num(e) == Some(want)
 }
 
+/// Has this name a value at entry? (An array that is only written has none.)
 pub fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
-    use crate::parser::ArgKind;
-    let reg_names_ok = |len_nm: &str| c.args.iter().any(|b| b.name == len_nm);
-    for a in &c.args {
-        if a.name == x {
-            return match &a.kind {
-                ArgKind::Bytes(len_nm) => reg_names_ok(len_nm),
-                ArgKind::Out(_) => false,
-                _ => true,
-            };
-        }
-    }
-    false
+    let named = |x: &str| c.args.iter().find(|a| a.name == x);
+    named(x).is_some_and(|a| match &a.kind {
+        ArgKind::Number => true,
+        ArgKind::Array(mode, Extent::Given(len, _)) => *mode != Mode::Out && named(len).is_some(),
+        ArgKind::Array(mode, Extent::Const(_)) => *mode != Mode::Out,
+    })
 }
 
 pub fn sexpr_all_clean(

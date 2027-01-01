@@ -23,11 +23,11 @@ use crate::memory::{settle, store_number, store_words, Area};
 use crate::outputs::{at_places, check_ensures};
 use crate::places::{arrival, arrive_again, env_of, first_coming, general_state, join_first};
 use crate::parser::{
-    parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, ProofItem, ProofSection,
+    parse_proof, parse_statement, ArgKind, DefDecl, Extent, FnDecl, Mode, ProofItem, ProofSection,
     ProofStream, SExpr, Statement,
 };
 use crate::state::{
-    FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
+    FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, Written, ARM_REGS, X86_REGS,
 };
 use crate::step::{
     eval_table_expr, eval_vec128, eval_vec512, is_aligned, note_word, reg_name_from_bind, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
@@ -826,74 +826,45 @@ fn verify_fn_pass(
     let mut buf_base: HashMap<String, Row> = HashMap::new();
     let mut buf_len: HashMap<String, Row> = HashMap::new();
     let mut buf_clean: HashMap<String, bool> = HashMap::new();
-    let mut outs_list: Vec<(String, usize, usize)> = Vec::new();
-    let mut inouts_list: Vec<(String, usize, usize)> = Vec::new();
+    let mut outs_list: Vec<Written> = Vec::new();
     let mut regions_list: Vec<(usize, RegionLen)> = Vec::new();
 
-    for (idx, a) in fn_decl.args.iter().enumerate() {
-        let areg = &arg_regs[idx];
-        let ridx = reg_to_idx[areg];
+    for (a, areg) in fn_decl.args.iter().zip(&arg_regs) {
+        let base = reg_to_idx[areg];
         match &a.kind {
-            ArgKind::Bytes(alen) => {
-                env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
-                buf_base.insert(a.name.clone(), regs[areg].clone());
-                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-                let Some(&lidx) = arg_reg_idx_by_name.get(alen) else {
-                    return Err(format!("bytes arg `{}` names unknown length arg `{alen}`", a.name));
-                };
-                regions_list.push((ridx, RegionLen::Reg(lidx)));
-            }
-            ArgKind::BytesConst(cnt) => {
-                env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
-                buf_base.insert(a.name.clone(), regs[areg].clone());
-                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-                regions_list.push((ridx, RegionLen::Const(*cnt)));
-            }
-            ArgKind::Out(cnt) => {
-                outs_list.push((a.name.clone(), ridx, *cnt));
-                buf_clean.insert(a.name.clone(), true);
-            }
-            ArgKind::Inout(cnt) => {
-                let w_idx = outs_list.len();
-                env.insert(a.name.clone(), SpecVal::InRun(w_idx));
-                outs_list.push((a.name.clone(), ridx, *cnt));
-                inouts_list.push((a.name.clone(), ridx, *cnt));
-                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-            }
             ArgKind::Number => {
                 env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
             }
+            ArgKind::Array(mode, bytes) => {
+                let len = match bytes {
+                    Extent::Const(n) => RegionLen::Const(*n),
+                    Extent::Given(len, each) => {
+                        let number = fn_decl.args.iter().any(|b| b.name == *len && b.kind == ArgKind::Number);
+                        RegionLen::Reg(*arg_reg_idx_by_name.get(len).filter(|_| number).ok_or_else(|| format!("length `{len}` is not a number argument"))?, *each)
+                    }
+                };
+                facts.push(r_sub(&r_const(pow2(64)), &r_add(&regs[areg], &len.row())));
+                buf_clean.insert(a.name.clone(), *mode == Mode::Out || !hidden.contains(&a.name));
+                if *mode == Mode::Read {
+                    env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
+                    buf_base.insert(a.name.clone(), regs[areg].clone());
+                    buf_len.insert(a.name.clone(), len.row());
+                    regions_list.push((base, len));
+                } else {
+                    if *mode == Mode::Inout {
+                        env.insert(a.name.clone(), SpecVal::InRun(outs_list.len()));
+                    }
+                    outs_list.push(Written { name: a.name.clone(), base, readable: *mode == Mode::Inout, len });
+                }
+            }
         }
-        if !hidden.contains(&a.name) || !matches!(a.kind, ArgKind::Number) || fn_decl.is_region_len(&a.name) {
+        if !hidden.contains(&a.name) || a.kind != ArgKind::Number || fn_decl.is_region_len(&a.name) {
             marks.insert(areg.clone(), false);
         }
     }
 
     let mut callee_saved_vec: Vec<usize> = callee_keeps_vec_set(is_arm, fn_decl).into_iter().collect();
     callee_saved_vec.sort_unstable();
-
-    let m64_plus_1 = pow2(64);
-    for (a, reg) in fn_decl.args.iter().zip(&arg_regs) {
-        match &a.kind {
-            ArgKind::Bytes(alen) => {
-                let Some(SpecVal::Row(len_row)) = env.get(alen) else {
-                    return Err(format!("bytes arg `{}` length `{alen}` is not a number argument", a.name));
-                };
-                let len_row = len_row.clone();
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
-                buf_len.insert(a.name.clone(), len_row);
-            }
-            ArgKind::BytesConst(cnt) => {
-                let len_row = r_const(Int::from(*cnt));
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
-                buf_len.insert(a.name.clone(), len_row);
-            }
-            ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&regs[reg], &r_const(Int::from(*cnt)))));
-            }
-            ArgKind::Number => {}
-        }
-    }
 
     let arg_names: Vec<&str> = fn_decl.args.iter().map(|a| a.name.as_str()).collect();
     if let Some(ref dnm) = fn_decl.decreases {
@@ -951,7 +922,6 @@ fn verify_fn_pass(
         buf_len,
         buf_clean,
         outs_list,
-        inouts_list,
         regions_list,
         arg_reg_idx_by_name,
         align_vars,
@@ -1412,7 +1382,6 @@ i 8 12 .ret
             buf_len: HashMap::new(),
             buf_clean: HashMap::new(),
             outs_list: Vec::new(),
-            inouts_list: Vec::new(),
             regions_list: Vec::new(),
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),

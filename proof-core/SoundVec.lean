@@ -950,22 +950,17 @@ theorem SVal.key?_sound {v : SVal} {k : Key} {s : Sym} {ρ : Nat → Int} (H : H
   | region j =>
     obtain ⟨⟨b, l⟩, hr, h⟩ := Option.map_eq_some_iff.mp h; subst h
     have m := List.mem_of_getElem? hr
-    have hreg : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True := fun b l m => by
-      cases l with
-      | const _ => trivial
-      | reg r => exact (regions_lt m).2 r rfl
-    have el := RegionLen.ev_row (ctx := ctx) (s0 := s0) (ρ := ρ) H.entry l fun r e => by have := hreg b l m; rw [e] at this; exact this
-    refine ⟨⟨bounded_const _ _, ?_⟩, ?_⟩
-    · cases l with
-      | const _ => exact bounded_const _ _
-      | reg r => exact bounded_var (Nat.lt_of_lt_of_le (hreg b _ m) wf.regs)
+    have el := RegionLen.ev_row (ctx := ctx) (s0 := s0) (ρ := ρ) H.entry l (regions_lt m).2
+    refine ⟨⟨bounded_const _ _, RegionLen.row_bounded wf.regs l (regions_lt m).2⟩, ?_⟩
     · simp only [Key.val, semv, hr, el, ev_const, Int.toNat_natCast, Int.toNat_zero, Nat.add_zero, runBytes, Val.bytes, List.map_map]; rfl
   | slice j off len =>
     obtain ⟨⟨b, l⟩, hr, h⟩ := Option.map_eq_some_iff.mp h; subst h
     exact ⟨bv, by simp only [Key.val, semv, hr, sliceBytes, Val.bytes, List.map_map]; rfl⟩
   | inRun w =>
     obtain ⟨⟨x, b, n⟩, hr, h⟩ := Option.map_eq_some_iff.mp h; subst h
-    exact ⟨⟨bounded_const _ _, bounded_const _ _⟩, by simp only [Key.val, semv, hr, ev_const, Int.toNat_natCast, Int.toNat_zero, Nat.add_zero, Val.bytes, List.map_map]; rfl⟩
+    have lt : ∀ r w, n = .reg r w → r < ctx.nreg := fun r _ e => outs_reg_lt (List.mem_of_getElem? hr) e
+    exact ⟨⟨bounded_const _ _, RegionLen.row_bounded wf.regs n lt⟩,
+      by simp only [Key.val, semv, hr, RegionLen.ev_row H.entry n lt, ev_const, Int.toNat_natCast, Int.toNat_zero, Nat.add_zero, Val.bytes, List.map_map]; rfl⟩
   | _ => cases h
 
 theorem holdAll_sound {one : SVal → Sym → Option (Key × Sym)}
@@ -1362,7 +1357,7 @@ theorem Piece.wordsByValue_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s 
 
 theorem Piece.withWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {p : Piece} (hp : p.wf s.nvars s.terms.length) (hg : p.good ctx s0 ρ) {j : Option (Nat × Nat)}
-    (hj : ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = m ∧ r = i) :
+    (hj : ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = .const m ∧ r = i) :
     p.Worded ctx s0 st ρ s (p.withWords ctx j s) := by
   have here : p.Worded ctx s0 st ρ s (p, s) := .same H wf hp
   have value := Piece.wordsByValue_sound H wf hp hg
@@ -1470,21 +1465,15 @@ theorem Piece.withWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : S
                   ({ p with says := p.says ++ [.words (termsOf (s.entryWord src rr) ((List.range (n.toNat / 4)).map (a.toNat / 4 + ·)) s.tab).1] },
                     { s with tab := (termsOf (s.entryWord src rr) ((List.range (n.toNat / 4)).map (a.toNat / 4 + ·)) s.tab).2 }) from source _ (by rw [harea])
               intro _ e; subst e
-              let bs := (List.range m).map fun k => (s0.mem (s0.reg rr + k)).val
-              have blen : bs.length = m := by simp only [bs, List.length_map, List.length_range]
-              have src : SpanSource ctx s0 ρ (.inRun w) m (fun k => bs.getD k 0) :=
-                ⟨bs, by simp only [mutValLen, hw, Option.map_some], by simp only [SVal.valid, hw, Option.isSome_some], by simp only [semv, hw, bs], blen,
-                  fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, rfl⟩
+              have src : SpanSource ctx s0 ρ (.inRun w) size (fun k => (s0.mem (s0.reg rr + k)).val) := ⟨x, rr, _, hw, rfl, rfl⟩
               obtain ⟨e, ok, tlen, tlt, tdn⟩ := termsOf_step (mk := s.entryWord (.inRun w) rr) (val := inpOf ctx s0 rr)
                 (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (T0 := s.terms) ((List.range (n.toNat / 4)).map (a.toNat / 4 + ·)) s.tab
-                (fun k _ T eT okT => Sym.entryWord_step H wf src (fun j hj => by
-                  show bs.getD j 0 = _
-                  rw [getD_of_lt bs 0 (by rw [blen]; exact hj)]; simp only [bs, List.getElem_map, List.getElem_range]) eT okT)
+                (fun k _ T eT okT => Sym.entryWord_step H wf src (fun _ _ => rfl) eT okT)
                 (Ext.refl _) wf.words.ok
               refine add (Carried.terms H wf e ok) e tlt (List.ne_nil_of_mem my) fun z b h1 h2 so => ?_
               rw [Piece.ev_hi, ea, en] at h2; rw [ea] at h1
               have g := so _ my _ (by simp only [semv, hw]; rfl) z.toNat (by rw [ev_const]; omega) (s0.mem (s0.reg rr + z.toNat)).val
-                (by rw [List.getElem?_map, List.getElem?_range (by omega)]; rfl)
+                (by rw [List.getElem?_map, List.getElem?_range (show z.toNat < (RegionLen.const size).val s0 by show z.toNat < size; omega)]; rfl)
               intro id hid
               rw [ea] at hid ⊢
               have hk : ((z - a) / 4).toNat < n.toNat / 4 := by omega
@@ -1522,7 +1511,7 @@ theorem AllGrown.from {ctx : Ctx} {s0 : State} {ρ ρ1 ρ2 : Nat → Int} {T T1 
     exact g.1.says x b (by rw [← el]; exact h1) (by rw [Piece.ev_hi, ← el, ← eh]; exact h2) fun y hy => el ▸ Says.so_mono (wp.says y hy) a hw ha e (so y hy)
 
 theorem withWordsAll_sound {ctx : Ctx} {s0 : State} {st : State} {which : Piece → Bool} {j : Option (Nat × Nat)}
-    (hj : ∀ p, which p = true → ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = m ∧ r = i) :
+    (hj : ∀ p, which p = true → ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = .const m ∧ r = i) :
     ∀ (ps : List Piece) {s : Sym} {ρ : Nat → Int}, Holds ctx s0 ρ s st → WF ctx s → (∀ p ∈ ps, p.wf s.nvars s.terms.length) → (∀ p ∈ ps, p.good ctx s0 ρ) →
     ∃ ρ', Carried ctx s0 ρ s ρ' (withWordsAll ctx which j ps s).2 st ∧ Ext s.terms (withWordsAll ctx which j ps s).2.terms ∧
       (∀ q ∈ (withWordsAll ctx which j ps s).1, q.wf (withWordsAll ctx which j ps s).2.nvars (withWordsAll ctx which j ps s).2.terms.length) ∧
@@ -1552,7 +1541,7 @@ theorem withWordsAll_sound {ctx : Ctx} {s0 : State} {st : State} {which : Piece 
 /-- To put words into the table changes nothing of what is known. -/
 theorem Sym.touchThese_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {which : Piece → Bool} {j : Option (Nat × Nat)}
-    (hj : ∀ p, which p = true → ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = m ∧ r = i) :
+    (hj : ∀ p, which p = true → ∀ i m w x r n, j = some (i, m) → p.area = .out w → ctx.contract.outs[w]? = some (x, r, n) → n = .const m ∧ r = i) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchThese ctx which j) st ∧ Ext s.terms (s.touchThese ctx which j).terms := by
   unfold Sym.touchThese
   have none : MemOk ctx s0 ρ s.terms [] st.mem := ⟨(fun _ _ _ h => nomatch h), (fun _ h => nomatch h)⟩
@@ -1569,8 +1558,8 @@ theorem Sym.touch_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
   · refine Sym.touchThese_sound H wf fun p hp i m w' x r n hi ha ho => ?_
     have : w' = w := by have := beq_iff_eq.mp hp; rw [ha] at this; injection this
     subst this
-    rw [ho] at hi
-    injection hi with hi; injection hi with h1 h2; exact ⟨h2, h1⟩
+    obtain ⟨_, hw⟩ := Ctx.outWhole_some hi
+    rw [ho] at hw; injection hw with hw; injection hw with _ hw; injection hw with h1 h2; exact ⟨h2, h1⟩
 
 theorem Sym.touchFrame_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (lo hi : Int) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchFrame ctx lo hi) st ∧ Ext s.terms (s.touchFrame ctx lo hi).terms :=
@@ -1731,11 +1720,13 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     obtain ⟨w, off, x, r, n, rfl, _, hw, ho⟩ := findOut_spec hf2
     simp only [hf2] at h
     have hw' : ctx.contract.outs[w]? = some (x, r, n) := by simpa using hw
-    simp only [hw'] at h
     cases hc : Lin.isConst off with
     | none => simp only [hc] at h; exact (refuse_ok h).elim
     | some c =>
-      simp only [hc] at h
+      cases hn : ctx.outSize w with
+      | none => simp only [hc, hn] at h; exact (refuse_ok h).elim
+      | some m => ?_
+      simp only [hc, hn] at h
       split at h
       · exact (refuse_ok h).elim
       · next hr =>
@@ -1748,12 +1739,12 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             simp only [hws] at h
             have := V.pure_ok h; injection this with h1 _; injection h1 with h1 h2; subst h1 h2
             obtain ⟨ρ1, c1, _⟩ := Sym.touchThese_sound (which := fun p => p.area == .out w && !p.apart s.facts (Lin.const c) (Lin.const (c + 4 * (width : Int))))
-              (j := some (r, n)) H wf fun p hp i m w' x' r' n' hi ha ho' => by
+              (j := ctx.outWhole w) H wf fun p hp i m w' x' r' n' hi ha ho' => by
                 have e : w' = w := by have := beq_iff_eq.mp (Bool.and_eq_true_iff.mp hp).1; rw [ha] at this; injection this
                 subst e
-                rw [hw'] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with h1 h2
-                injection hi with hi; injection hi with h3 h4; exact ⟨by rw [← h2, h4], by rw [← h1, h3]⟩
-            rw [show s.touchThese ctx _ (some (r, n)) = _ from hs2] at c1
+                obtain ⟨_, hw1⟩ := Ctx.outWhole_some hi
+                rw [hw1] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with h1 h2; exact ⟨h2.symm, h1.symm⟩
+            rw [hs2] at c1
             refine area c1 (by simpa using hr) (fun _ => ?_) hws
             have eoff := ev_isConst (ρ := ρ) hc
             rw [ho, ev_sub, ev_var, H.entry r (outs_lt (List.mem_of_getElem? hw'))] at eoff
@@ -3597,8 +3588,8 @@ theorem MemMarksOk.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     obtain ⟨rfl, rfl⟩ := E.addr_inj hi (hin k hk) e
     exact h ⟨rfl, by omega, by rw [Piece.ev_hi, hlen]; omega⟩
 
-theorem Area.span_frame {ctx : Ctx} {s : Sym} {lo hi : Int} (h : Area.frame.span ctx s = some (lo, hi)) :
-    s.sp = some lo ∧ lo ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ lo ∧ hi = 0 := by
+theorem Area.span_frame {ctx : Ctx} {s : Sym} {lo : Int} {hi : Row} (h : Area.frame.span ctx s = some (lo, hi)) :
+    s.sp = some lo ∧ lo ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ lo ∧ hi = Lin.const 0 := by
   unfold Area.span at h
   cases hs : s.sp with
   | none => rw [hs] at h; cases h
@@ -3607,6 +3598,14 @@ theorem Area.span_frame {ctx : Ctx} {s : Sym} {lo hi : Int} (h : Area.frame.span
     split at h
     · next g => injection h with h; injection h with h1 h2; subst h1 h2; exact ⟨rfl, g.1, g.2, rfl⟩
     · cases h
+
+theorem Area.span_bounded {ctx : Ctx} {s : Sym} {a : Area} {lo : Int} {hi : Row} (wf : WF ctx s) (h : a.span ctx s = some (lo, hi)) : bounded s.nvars hi := by
+  cases a with
+  | frame => obtain ⟨_, _, _, rfl⟩ := Area.span_frame h; exact bounded_const _ _
+  | out w =>
+    obtain ⟨⟨_, _, n⟩, hw, e⟩ := Option.map_eq_some_iff.mp h
+    injection e with _ e; subst e
+    exact RegionLen.row_bounded wf.regs n fun r _ e => outs_reg_lt (List.mem_of_getElem? hw) e
 
 theorem areaOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {addr : Row} {a : Area} {o : Row} (h : areaOf ctx addr = some (a, o)) :
@@ -3649,11 +3648,12 @@ theorem inArea_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s1 : Sym} {s
           (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact p1
                          · rw [List.mem_singleton.mp m]; exact p2)
           (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact bounded_sub ho (bounded_const _ _)
-                         · rw [List.mem_singleton.mp m]; exact bounded_sub (bounded_const _ _) ho)
+                         · rw [List.mem_singleton.mp m]; exact bounded_sub (bounded_sub (Area.span_bounded wf hs) (bounded_const _ _)) ho)
     · simp only [ev_sub, ev_const] at p1 p2
       cases a with
       | frame =>
         obtain ⟨_, _, h3, rfl⟩ := Area.span_frame hs
+        rw [ev_const] at p2
         have hle := Contract.stack_le_stackAt ctx.contract s0
         simp only [Area.inside]; omega
       | out w =>
@@ -3664,6 +3664,7 @@ theorem inArea_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s1 : Sym} {s
           obtain ⟨name, r, n⟩ := t
           rw [hw] at hs; simp only [Option.map] at hs
           injection hs with hs; injection hs with h1 h2; subst h1 h2
+          rw [RegionLen.ev_row H.entry n fun r _ e => outs_reg_lt (List.mem_of_getElem? hw) e] at p2
           exact ⟨name, r, n, hw, by omega, by omega⟩
     · split
       · exact ⟨s.facts, rfl⟩

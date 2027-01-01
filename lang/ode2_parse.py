@@ -566,6 +566,12 @@ def names_in(node):
     return {e.name for e in syntax_nodes(node) if isinstance(e, IdentExpr)}
 
 
+def contents_in(node, arrays):
+    """The same, but for those of `arrays` of which only the length is asked."""
+    lengths = {id(e.base) for e in syntax_nodes(node) if isinstance(e, FieldExpr) and e.field == "len" and getattr(e.base, "name", None) in arrays}
+    return {e.name for e in syntax_nodes(node) if isinstance(e, IdentExpr) and id(e) not in lengths}
+
+
 def call_targets(node):
     return (e.callee for e in syntax_nodes(node) if isinstance(e, CallExpr))
 

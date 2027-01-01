@@ -462,6 +462,13 @@ def put(e, m):
     return (k,) + tuple(put(x, m) for x in e[1:])
 
 
+def kept(e, changed):
+    """e, with the length of each array that may change as that of what it was: it is one number, and in a promise `old a` has a value as a whole."""
+    if not isinstance(e, (tuple, list)): return e
+    if e[:2] == ("call", "len") and e[2][0][0] == "var" and e[2][0][1] in changed: return ("call", "len", [("old", e[2][0][1])])
+    return type(e)(kept(x, changed) for x in e)
+
+
 def ordered(where):
     """The names of a `where`, each after those that it uses."""
     left, out = dict(where), []
@@ -554,6 +561,10 @@ class Terms:
         ups = tuple(UP.get(t, 0) if t != "int" else two_to(s.below(x, S)) for (_, t), x in zip(ps, e[2])); name, more = s.define(e[1], ups)
         return "%s(%s)" % (name, ", ".join(s.given(x, S, up) for x, up in zip(e[2], ups))), more
 
+    def array(s, said, S):
+        """What `of_array` gives, as an equation."""
+        a, part, x = said; return "%s%s == %s" % (a, "[%s..%s]" % tuple(s.value(y, S) for y in part) if part else "", s.value(x, S))
+
     def given(s, e, S, up=0):
         """What a definition is given."""
         return "(%s)" % s.test(e, S) if s.kind(e, S) == "bool" else s.value(e, S, up)
@@ -628,7 +639,7 @@ class Terms:
             return S[e[1]][0]
         if k == "old": return "old(%s)" % e[1]
         if k == "call":
-            if e[1] == "len": return g(e[2][0]) + ".len"
+            if e[1] == "len": return (S[e[2][0][1]][0] if e[2][0][0] == "old" else g(e[2][0])) + ".len"
             return s.applied(e, S)[0]
         if k == "at":
             if e[2][0] == "range": return "%s[%s..%s]" % (g(e[1]), g(e[2][1]), g(e[2][2]))
@@ -793,8 +804,8 @@ def source(text, dirs):
         found = made[name] = find_contract(cid, dirs); d, c = read(found)
         if c[0] != "procedure": raise Bad("%s: an %s specification is not compiled yet" % (name, c[0]))
         end = closing(text, m.end()); terms = Terms(d, c, emitted); body = text[m.end():end]
-        terms.still = set(given) - set(re.findall(r"(\w+)\s*:=", body))
-        terms.longer = {key(*ranged(w, {})) for x in INVARIANT.finditer(body) for e in [invariant(x[2])] for w in words(e) + sums(e) if not names(ranged(w, {})[2][2]) <= terms.still}
+        terms.still = set(given) - set(re.findall(r"(\w+)\s*:=", body)); terms.changes = {g for (n, _), g in zip(c[1]["takes"], given) if n in {p[0] for p in c[1]["change"]}}
+        terms.longer = {key(*ranged(w, {})) for x in INVARIANT.finditer(body) for e in [kept(invariant(x[2]), terms.changes)] for w in words(e) + sums(e) if not names(ranged(w, {})[2][2]) <= terms.still}
         head, S = clauses(c[1], given, terms, name)
         out += [text[at:m.start()], head, "\n" * m[0].count("\n"), "{", invariants(body, S, terms)]; at = end; new += terms.out
     return "".join(out) + text[at:] + "\n" + "\n\n".join(new + [""]), made          # (every line stays where it was)
@@ -834,16 +845,12 @@ def clauses(c, given, T, name):
         r, k = c["returns"]
         if k not in wrap: raise Bad("%s: a result of the kind %s is not compiled yet" % (name, k))
         wide = {"u8": "u32", "u16": "u32", "i8": "i32", "i16": "i32"}.get(k, k); E["result"] = (wrap[wide] % "result", k, UP.get(wide, 0)); rename[r] = ("var", "result")
-    w = dict(ordered(c["where"])); full = lambda e: put(put_where(e, w), rename)
+    w = dict(ordered(c["where"])); full = lambda e: kept(put(put_where(e, w), rename), T.changes)
     lines = ["requires " + x for x in asks] + ["requires " + T.test(full(y), mine) for x in c["requires"] for y in split(x)]
     if c["returns"] and k in SMALL: lines.append("ensures u32(%s) < %d" % SMALL[k])
-    may_change = {g for (n, _), g in zip(c["takes"], given) if n in changed}
-    for x in c["ensures"]:
-        for y in split(x):
-            whole = whole_array(full(y), may_change, mine)
-            lines.append("ensures %s == %s" % (whole[0], T.value(whole[1], E)) if whole else "ensures " + T.test(full(y), E))
-    T.whole = [w for x in c["ensures"] for y in split(x) if not whole_array(full(y), may_change, mine) for w in (ranged(w, mine) for w in every_word(full(y), T, E))
-               if names(w[2][1]) <= T.still and T.goes_up(*w)]
+    said = [(y, of_array(y, T.changes, mine)) for x in c["ensures"] for y in map(full, split(x))]
+    lines += ["ensures " + T.array(s, E) for s in in_order([s for _, s in said if s])] + ["ensures " + T.test(y, E) for y, s in said if not s]
+    T.whole = [w for y, s in said if not s for w in (ranged(w, mine) for w in every_word(y, T, E)) if names(w[2][1]) <= T.still and T.goes_up(*w)]
     lines += ["reveal " + x for x in reveal] + ["reveal " + T.value(full(e), mine, two_to(T.below(full(e), mine))) for e in c["reveal"] if isinstance(e, tuple) and e[0] != "var"]
     feats = [x for x in c["use"] if isinstance(x, str)]; stack = [T.value(full(x[1]), mine) for x in c["use"] if isinstance(x, tuple)]
     if "any stack" in feats: raise Bad("%s: `may use any stack` is not compiled yet" % name)
@@ -851,21 +858,39 @@ def clauses(c, given, T, name):
     return 'extern "C" fn %s(%s)%s %s ' % (name, ", ".join(params), " -> u64" if c["returns"] else "", " ".join(lines)), mine
 
 
-def whole_array(e, may_change, S):
-    """(a, x), where e says that the array a, which may change, is x."""
+def of_array(e, may_change, S, loop=False):
+    """(a, part, x), where e says that the array a, which may change, is the list x; or, with `part`, that its elements from one place to before another are.
+    (Of an array of a fixed length, only an invariant says that.)"""
     if e[0] == "=":
         for a, x in (e[1:], e[:0:-1]):
-            if a[0] == "var" and a[1] in may_change: return a[1], x
+            if a[0] == "var" and a[1] in may_change: return a[1], None, x if S[a[1]][1][1] is not None else by_place(x, a, S)
     if e[0] == "every" and e[3][0] == "=":                   # each of its elements is this
         _, v, L, (_, *two) = e
         for a, x in (two, two[::-1]):
-            if L[0] == "var" and L[1] in may_change and a == ("var", v): n, b = S[L[1]][1][1], L[1]
-            elif L[0] == "range" and a[0] == "at" and a[1][0] == "var" and a[1][1] in may_change and a[2] == ("var", v) and constant(L[1]) == 0:
-                b = a[1][1]; n = S[b][1][1]
-                if n is None or L[2] != ("call", "len", [a[1]]) and constant(L[2]) != n: continue
+            if L[0] == "var" and L[1] in may_change and a == ("var", v) and v not in names(x): b, part = L[1], None
+            elif L[0] == "range" and a[0] == "at" and a[1][0] == "var" and a[1][1] in may_change and a[2] == ("var", v): b, part = a[1][1], L[1:]
             else: continue
-            if n is not None and v not in names(x) or L[0] == "range": return b, ("list", v, ("range", ("num", 0), ("num", n)), x)
+            n = S[b][1][1]; size = ("call", "len", [("old", b)])
+            if part is None or constant(part[0]) == 0 and (part[1] == size or n is not None and constant(part[1]) == n):
+                return b, None, ("list", v, ("range", ("num", 0), size if n is None else ("num", n)), x)
+            if n is None or loop: return b, part, ("list", v, ("range", *part), x)
     return None
+
+
+def by_place(x, a, S):
+    """The list x, place by place, where it is as long as the array a."""
+    if x[0] == "list": return x
+    v = fresh("i", ("=", a, x), S); at = lambda x: ("if", x[1], at(x[2]), at(x[3])) if x[0] == "if" else ("at", x, ("var", v))
+    return ("list", v, ("range", ("num", 0), ("call", "len", [("old", a[1])])), at(x))
+
+
+def in_order(said):
+    """What is said of arrays, where it is said of parts: each part of an array after the one that ends where it begins."""
+    out, left = [], list(said)
+    while left:
+        a, part, x = left[0]; at = ("num", 0); mine = [s for s in left if s[0] == a]; left = [s for s in left if s[0] != a]
+        while mine: s = next((s for s in mine if s[1] is None or farther(s[1][0], at) == 0), mine[0]); mine.remove(s); out.append(s); at = s[1] and s[1][1]
+    return out
 
 
 def put_where(e, w):
@@ -885,9 +910,11 @@ def invariant(text):
 def invariants(body, S, T):
     """Each `invariant` is an expression of Accord. A name that the contract does not give is one of the code's own."""
     def one(m):
-        e = invariant(m[2]); I = {**{n: (n, "u64") for n in names(e)}, **S}
+        e = kept(invariant(m[2]), T.changes); I = {**{n: (n, "u64") for n in names(e)}, **S}
         array = lambda y: y[0] == "=" and isinstance(T.kind(y[1], I), tuple)          # (which is an equation here too)
-        return m[1] + "invariant " + ", ".join("%s == %s" % (T.value(y[1], I), T.value(y[2], I)) if array(y) else T.test(y, I) for y in split(e)) + "\n" * m[0].count("\n")
+        def text(y):
+            s = of_array(y, T.changes, I, True); return T.array(s, I) if s else "%s == %s" % (T.value(y[1], I), T.value(y[2], I)) if array(y) else T.test(y, I)
+        return m[1] + "invariant " + ", ".join(map(text, split(e))) + "\n" * m[0].count("\n")
     # A loop with a way out of the function: what the contract says of all the places is, as far as the loop has come, what it says of the rest.
     out, at = [], 0
     for m in re.finditer(r"\bfor\s+(\w+)\s+in\s+((?:(?!\.\.)[^{\n])+)\.\.[^{]*", body):

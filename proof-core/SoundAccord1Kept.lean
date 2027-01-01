@@ -30,7 +30,7 @@ structure Restated (p : Procedure) (defs : List Definition) (olds : List Def) (c
   disjoint : ∀ x y g, (x, y, g) ∈ c.disjoint → g = 1 ∧ x ≠ y ∧ ∃ k w j u, names.lookup x = some (.array (.old k) w) ∧ names.lookup y = some (.array (.old j) u) ∧ (p.mayChange.contains k || p.mayChange.contains j) = true
   reveals : ∀ shown, p.mayReveal = some shown → reveals defs olds 64 (atCall p names) c shown = true
   there : resultThere p c = true
-  ensures : ∀ e ∈ p.ensures, follows p defs olds 64 (atReturn p names) { atReturn p names with names := resultNames c p.returns ++ names } c 8 (e.unchanged p.mayChange) = true
+  ensures : ∀ e ∈ p.ensures, follows p defs olds 64 c 8 (atReturn p names) (e.unchanged p.mayChange) = true
 
 theorem restated (h : restates p defs olds c = true) : ∃ names ms, Restated p defs olds c names ms := by
   unfold restates at h
@@ -119,50 +119,36 @@ theorem apart_of_bytes {b n d m : Nat} (h : ∀ a, b ≤ a → a < b + n → ¬ 
   have := h (max b d)
   omega
 
-/-- A run that the function is given to read is an array that may not be changed. -/
-theorem Restated.region (T : Restated p defs olds c names ms) {r : Nat} {l : Ode.RegionLen} (h : (r, l) ∈ c.regions) :
-    ∃ (k : Nat) (m : Arg), ms[k]? = some m ∧ (∃ K, ((m.name, K), r) ∈ m.given) ∧ p.mayChange.contains k = false ∧ (∀ s, p.array c.arm64 s k = some (s.reg r, l.val s)) ∧
-      ∃ n w, m.place.1 = .list n (.unsigned w) ∧ 0 < w ∧ ∀ s, valueAt s s.mem m.place = some (.list ((numbers s.mem (s.reg r) (l.val s / w) w).map fun (n : Nat) => .int n)) ∧ l.val s / w * w = l.val s := by
+/-- Each array that the restated contract gives the function is that of a parameter: it may be changed there where it may be changed here, and it is the same one in memory. -/
+theorem Restated.run (T : Restated p defs olds c names ms) {a : Ode.Run} (h : a ∈ c.runs) :
+    ∃ (k : Nat) (m : Arg) (n : Option Nat) (w : Nat), ms[k]? = some m ∧ m.name = a.name ∧ (∃ K, ((m.name, K), a.base) ∈ m.given) ∧ a.mode = use p k ∧
+      m.place.1 = .list n (.unsigned w) ∧ 0 < w ∧ (∀ s, p.array c.arm64 s k = some (s.reg a.base, a.len.val s)) ∧
+      ∀ s mem, valueAt s mem m.place = some (.list ((numbers mem (s.reg a.base) (a.len.val s / w) w).map fun (n : Nat) => .int n)) ∧ a.len.val s / w * w = a.len.val s := by
   have P := T.passed
-  rcases Ode.mem_of_regionsIn h with ⟨x, len, lr, m, hl, rfl⟩ | ⟨x, n, m, rfl⟩
-  · obtain ⟨k, a, hk, he⟩ := P.of_zip m
-    cases a with
-    | slice x' l' r' rl =>
-      simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.bytes.injEq, List.not_mem_nil, or_false, reduceCtorEq, and_false, false_and] at he
-      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he
-      have hl' : c.regOf len = some rl := Ode.regOfIn_of_mem P.once (P.zipped hk (e := ((len, .number), rl)) (by simp [Arg.given]))
-      cases hl.symm.trans hl'
-      refine ⟨k, _, hk, ⟨_, List.mem_cons_self⟩, P.fits hk, fun s => ?_, none, 1, rfl, by decide, fun s => ⟨?_, by simp⟩⟩
-      · rw [P.array s hk]; simp [span, Arg.place, Kind.bytes, Ode.RegionLen.val]
-      · rw [valueAt_slice]; simp [Ode.RegionLen.val]
-    | fixed x' ch n w r' => cases ch <;> simp [Arg.given] at he
-    | _ => simp [Arg.given] at he
-  · obtain ⟨k, a, hk, he⟩ := P.of_zip m
-    cases a with
-    | fixed x' ch n' w r' =>
-      have fits := P.fits hk
-      cases ch with
-      | true => simp [Arg.given] at he
-      | false =>
-        simp only [Arg.given, Bool.false_eq_true, ite_false, List.mem_cons, Prod.mk.injEq, Ode.Kind.bytesConst.injEq, List.not_mem_nil, or_false] at he
-        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he
-        have q : n' * w / w = n' := Nat.mul_div_cancel _ fits.1
-        refine ⟨k, _, hk, ⟨_, List.mem_cons_self⟩, fits.2.2, fun s => ?_, some n', w, rfl, fits.1, fun s => ⟨?_, by rw [Ode.RegionLen.val, q]⟩⟩
-        · rw [P.array s hk]; simp [span, Arg.place, Kind.bytes, Ode.RegionLen.val]
-        · rw [valueAt_fixed, Ode.RegionLen.val, q]
-    | _ => simp [Arg.given] at he
-
-/-- And one that it is given to write is an array that may be changed. -/
-theorem Restated.run (T : Restated p defs olds c names ms) {x : String} {r n : Nat} (h : ((x, Ode.Kind.out n), r) ∈ c.args.zip c.argRegs ∨ ((x, Ode.Kind.inout n), r) ∈ c.args.zip c.argRegs)
-    : ∃ (k n' w : Nat), ms[k]? = some (.fixed x true n' w r) ∧ n = n' * w ∧ 0 < w ∧ 0 < n' ∧ (∀ s, p.array c.arm64 s k = some (s.reg r, n)) ∧ k ∈ p.mayChange := by
-  have P := T.passed
-  have : ∃ (k n' w : Nat), ms[k]? = some (.fixed x true n' w r) ∧ n = n' * w := by
-    rcases h with h | h <;> obtain ⟨k, a, hk, he⟩ := P.of_zip h <;> cases a with
-    | fixed x' ch n' w r' => cases ch <;> simp [Arg.given] at he <;> (obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he; exact ⟨k, n', w, hk, rfl⟩)
-    | _ => simp [Arg.given] at he
-  obtain ⟨k, n', w, hk, rfl⟩ := this
+  obtain ⟨x, r, md, l⟩ := a
+  obtain ⟨e, hm, hl⟩ := Ode.mem_runsIn h
+  obtain ⟨k, m, hk, he⟩ := P.of_zip hm
+  dsimp only at he hl ⊢
   have fits := P.fits hk
-  exact ⟨k, n', w, hk, rfl, fits.1, fits.2.1, fun s => by rw [P.array s hk]; rfl, by simpa using fits.2.2⟩
+  cases m with
+  | slice x' len md' w r' rl =>
+    simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.array.injEq, List.not_mem_nil, or_false, reduceCtorEq, and_false, false_and] at he
+    obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := he
+    have hr : c.regOf len = some rl := Ode.regOfIn_of_mem P.once (P.zipped hk (e := ((len, .number), rl)) (by simp [Arg.given]))
+    cases hl.symm.trans (Ode.len_given hr)
+    refine ⟨k, _, none, w, hk, rfl, ⟨_, List.mem_cons_self⟩, fits.2, rfl, fits.1, fun s => ?_, fun s mem => ?_⟩
+    · rw [P.array s hk]; simp [span, Arg.place, Kind.bytes, Ode.RegionLen.val]
+    · have q : s.reg rl * w / w = s.reg rl := Nat.mul_div_cancel _ fits.1
+      exact ⟨by rw [valueAt_slice, Ode.RegionLen.val, q], by rw [Ode.RegionLen.val, q]⟩
+  | fixed x' md' n w r' =>
+    simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.array.injEq, List.not_mem_nil, or_false] at he
+    obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := he
+    cases hl
+    have q : n * w / w = n := Nat.mul_div_cancel _ fits.1
+    refine ⟨k, _, some n, w, hk, rfl, ⟨_, List.mem_cons_self⟩, fits.2.2, rfl, fits.1, fun s => ?_, fun s mem => ⟨?_, by rw [Ode.RegionLen.val, q]⟩⟩
+    · rw [P.array s hk]; simp [span, Arg.place, Kind.bytes, Ode.RegionLen.val]
+    · rw [valueAt_fixed, Ode.RegionLen.val, q]
+  | _ => simp [Arg.given] at he
 
 /-- The restated contract lets the function read and write only what the contract of Accord 1 does. -/
 theorem Restated.perm (T : Restated p defs olds c names ms) {s : State} {n : Nat} (le : c.stack ≤ n) :
@@ -176,16 +162,18 @@ theorem Restated.perm (T : Restated p defs olds c names ms) {s : State} {n : Nat
     rcases h with ((h | h) | ⟨⟨r, l⟩, hm, h⟩) | ⟨⟨x, r, m⟩, hm, h⟩
     · exact .inl (frame h)
     · exact .inr (.inl h)
-    · obtain ⟨k, _, _, _, _, arr, _⟩ := T.region hm
+    · obtain ⟨_, hm⟩ := Ode.mem_regionsOf.mp hm
+      obtain ⟨k, _, _, _, _, _, _, _, _, _, arr, _⟩ := T.run hm
       exact .inr (.inr ⟨k, _, _, arr s, by simpa using h⟩)
-    · obtain ⟨k, _, _, _, _, _, _, arr, _⟩ := T.run (.inr (Ode.mem_of_inoutsIn hm))
+    · obtain ⟨k, _, _, _, _, _, _, _, _, _, arr, _⟩ := T.run (Ode.mem_inoutsOf.mp hm)
       exact .inr (.inr ⟨k, _, _, arr s, by simpa using h⟩)
   · intro a h
     simp only [Contract.perm, Contract.inOut, Bool.or_eq_true, List.any_eq_true] at h
     rcases h with h | ⟨⟨x, r, m⟩, hm, h⟩
     · exact .inl (frame h)
-    · obtain ⟨k, _, _, _, _, _, _, arr, ch⟩ := T.run (Ode.mem_of_outsIn hm)
-      exact .inr ⟨k, ch, _, _, arr s, by simpa using h⟩
+    · obtain ⟨_, ne, hm⟩ := Ode.mem_outsOf.mp hm
+      obtain ⟨k, _, _, _, _, _, _, ch, _, _, arr, _⟩ := T.run hm
+      exact .inr ⟨k, use_write (fun e => ne (ch.trans e)), _, _, arr s, by simpa using h⟩
 
 /-! ## What the caller owes -/
 
@@ -356,22 +344,30 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
   refine ⟨le, ⟨C.here, C.registers, by rw [T.stackAt]; omega, by rw [slot_eq]; exact hst.2.1, fits, fun r l h => ?_, fun x r m h => ?_, ?_, ?_, fun x al h pos r hr => ?_,
     fun x y g h _ bx lx by_ ly hx hy i hi j hj => ?_, fun e he => ?_⟩, fun a ha => ?_⟩
   · -- what it is given to read
-    obtain ⟨k, m, hk, _, _, arr, n', w, kd, _⟩ := T.region h
+    obtain ⟨_, h⟩ := Ode.mem_regionsOf.mp h
+    obtain ⟨k, m, n', w, hk, _, _, _, kd, _, arr, _⟩ := T.run h
     obtain ⟨h1, _, h3⟩ := Called.lies C ((P.kind hk).trans (congrArg some kd)) (arr s) le
     exact ⟨h1, by rw [T.stackAt]; exact h3⟩
   · -- and to write
-    obtain ⟨k, n', w, hk, rfl, _, _, arr, ch⟩ := T.run (Ode.mem_of_outsIn h)
-    obtain ⟨h1, _, h3⟩ := Called.lies C (P.kind hk) (arr s) le
+    obtain ⟨_, no, h⟩ := Ode.mem_outsOf.mp h
+    obtain ⟨k, m, n', w, hk, _, _, ch, kd, _, arr, _⟩ := T.run h
+    have ch := use_write (fun e => no (ch.trans e))
+    obtain ⟨h1, _, h3⟩ := Called.lies C ((P.kind hk).trans (congrArg some kd)) (arr s) le
     refine ⟨h1, by rw [T.stackAt]; exact h3, fun r' l h' => apart_of_bytes fun a h1 h2 => ?_⟩
-    obtain ⟨j, _, _, _, un, arr', _⟩ := T.region h'
+    obtain ⟨_, h'⟩ := Ode.mem_regionsOf.mp h'
+    obtain ⟨j, _, _, _, _, _, _, un, _, _, arr', _⟩ := T.run h'
+    have un := use_read un.symm
     have ne : j ≠ k := fun e => by subst e; have : p.mayChange.contains j = true := by simpa using ch
                                    rw [un] at this; cases this
     exact fun h => C.apart k ch j ne a ⟨_, _, arr s, h1, h2⟩ ⟨_, _, arr' s, h⟩
-  · refine Ode.outsIn_pairwise P.once fun a ha b hb ne => ?_
+  · refine Ode.outs_pairwise P.once fun a ha b hb ne => ?_
     obtain ⟨x, r, m⟩ := a; obtain ⟨y, r', m'⟩ := b
-    obtain ⟨k, _, _, hk, _, _, _, arr, ch⟩ := T.run (Ode.mem_of_outsIn ha)
-    obtain ⟨j, _, _, hj, _, _, _, arr', _⟩ := T.run (Ode.mem_of_outsIn hb)
-    have other : j ≠ k := fun e => by subst e; rw [hk] at hj; cases hj; exact ne rfl
+    obtain ⟨_, no, ha⟩ := Ode.mem_outsOf.mp ha
+    obtain ⟨_, _, hb⟩ := Ode.mem_outsOf.mp hb
+    obtain ⟨k, _, _, _, hk, nx, _, ch, _, _, arr, _⟩ := T.run ha
+    obtain ⟨j, _, _, _, hj, ny, _, _, _, _, arr', _⟩ := T.run hb
+    have ch := use_write (fun e => no (ch.trans e))
+    have other : j ≠ k := fun e => by subst e; rw [hk] at hj; cases hj; exact ne (nx.symm.trans ny)
     exact apart_of_bytes fun a h1 h2 h => C.apart k ch j other a ⟨_, _, arr s, h1, h2⟩ ⟨_, _, arr' s, h⟩
   · have := hst.2.2
     unfold slot at this
@@ -383,8 +379,7 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
       have := Ode.regOfIn_of_mem P.once (P.zipped hm he)
       exact Option.some.inj (hr.symm.trans this)
     cases m with
-    | slice x' l' r' rl => cases kd; exact Nat.mod_one _
-    | fixed x' ch n' w' r' =>
+    | slice _ _ _ _ _ _ | fixed _ _ _ _ _ =>
       cases kd
       cases at_ List.mem_cons_self
       exact (C.arrays k _ _ _ _ (P.kind hm) (by rw [P.array s hm]; rfl)).2.2.1
@@ -392,27 +387,9 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
   · -- arrays that have to be apart
     obtain ⟨rfl, ne, kx, wx, ky, wy, namedx, namedy, one⟩ := T.disjoint x y g h
     have arr : ∀ {z : String} {bz lz : Nat}, c.bufSpan s z = some (bz, lz) → ∃ (k : Nat) (m : Arg), ms[k]? = some m ∧ m.name = z ∧ p.array c.arm64 s k = some (bz, lz) := fun {z bz lz} hz => by
-      obtain ⟨K, r, hm, rfl, h⟩ := Ode.mem_of_bufSpanIn hz
-      obtain ⟨k, m, hk, he⟩ := P.of_zip hm
-      rcases h with ⟨len, l, rfl, hl, rfl⟩ | rfl | h
-      · cases m with
-        | slice x' l' r' rl =>
-          simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.bytes.injEq, List.not_mem_nil, or_false, reduceCtorEq, and_false, false_and] at he
-          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he
-          have hl' : c.regOf len = some rl := Ode.regOfIn_of_mem P.once (P.zipped hk (e := ((len, .number), rl)) (by simp [Arg.given]))
-          cases hl.symm.trans hl'
-          exact ⟨k, _, hk, rfl, by rw [P.array s hk]; simp [span, Arg.place, Kind.bytes]⟩
-        | fixed x' ch n w r' => cases ch <;> simp [Arg.given] at he
-        | _ => simp [Arg.given] at he
-      · cases m with
-        | fixed x' ch n w r' =>
-          cases ch with
-          | true => simp [Arg.given] at he
-          | false => simp [Arg.given] at he; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he; exact ⟨k, _, hk, rfl, by rw [P.array s hk]; rfl⟩
-        | _ => simp [Arg.given] at he
-      · have h : K = .out lz ∨ K = .inout lz := h
-        obtain ⟨k', _, _, hk', _, _, _, arr, _⟩ := T.run (x := z) (r := r) (n := lz) (by rcases h with rfl | rfl <;> simp [hm])
-        exact ⟨k', _, hk', rfl, arr s⟩
+      obtain ⟨a, hm, rfl, rfl, rfl⟩ := Ode.Contract.bufSpan_run hz
+      obtain ⟨k, m, _, _, hk, name, _, _, _, _, arr, _⟩ := T.run hm
+      exact ⟨k, m, hk, name, arr s⟩
     have index : ∀ {z : String} {k j w : Nat} {m : Arg}, ms[k]? = some m → m.name = z → names.lookup z = some (.array (.old j) w) → j = k := fun {z k j w m} hk hn hj => by
       obtain ⟨j', m', hm', hn', e, _⟩ := P.named hj
       cases e
@@ -460,12 +437,12 @@ theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Pro
             have most : ((2 ^ 63 : Nat) : Int) ≤ n * el.bytes := of_decide_eq_true h
             obtain ⟨j, a, ha, hm⟩ := P.name hx
             cases a <;> simp only [Arg.means, List.mem_cons, Prod.mk.injEq, Means.value.injEq, Expr.len.injEq, Expr.old.injEq, reduceCtorEq, and_false, List.not_mem_nil, or_false, false_or] at hm
-            · rename_i y l r rl
+            · rename_i y l md w r rl
               obtain ⟨rfl, rfl, _⟩ := hm
               cases hk.symm.trans (P.kind ha)
               have less := (C.arrays k _ _ _ _ (P.kind ha) (by rw [P.array s ha]; rfl)).2.1
               have look : (c.env s).lookup x = some (.int (s.reg rl)) := Ode.envIn_lookup (k := .number) P.once (P.zipped ha (by simp [Arg.given])) rfl
-              have less : (s.reg rl : Int) * ((Kind.unsigned 1).bytes : Int) < n * ((Kind.unsigned 1).bytes : Int) := Int.lt_of_lt_of_le (by exact_mod_cast less) most
+              have less : (s.reg rl : Int) * ((Kind.unsigned w).bytes : Int) < n * ((Kind.unsigned w).bytes : Int) := Int.lt_of_lt_of_le (by exact_mod_cast less) most
               have less := Int.lt_of_mul_lt_mul_right less (Int.natCast_nonneg _)
               exact ⟨_, n, Ode.Value.name look, Ode.Value.num (Int.le_trans (Int.natCast_nonneg _) (Int.le_of_lt less)), by simpa [Ode.binop] using less⟩
             · split at hm <;> simp at hm
@@ -515,9 +492,9 @@ theorem Restated.same (T : Restated p defs olds c names ms) {world : List Ode.Pr
       unfold inStack at h; unfold Ode.Apart at h3; have := C.stack.1; omega
     · exact C.apart j hj k (fun e => by subst e; rw [show p.mayChange.contains k = true by simpa using hj] at un; cases un) a h ⟨_, _, arr, h1, h2⟩
   cases m with
-  | slice x l r rl =>
+  | slice x l md r rl =>
     rw [valueAt_slice, valueAt_slice, numbers_same fun a h1 h2 => mem (by rw [P.array s hk]; rfl) rfl a h1 (by simpa [Kind.bytes] using h2)]
-  | fixed x ch n' w r => rw [valueAt_fixed, valueAt_fixed, numbers_same fun a h1 h2 => mem (by rw [P.array s hk]; rfl) rfl a h1 h2]
+  | fixed x md n' w r => rw [valueAt_fixed, valueAt_fixed, numbers_same fun a h1 h2 => mem (by rw [P.array s hk]; rfl) rfl a h1 h2]
   | _ => rfl
 
 /-! ## The promises -/
@@ -717,6 +694,45 @@ theorem Each.get {α β : Type} {R : α → β → Prop} : ∀ {as : List α} {b
     | zero => cases hi; exact ⟨_, rfl, h⟩
     | succ i => exact t.get (by simpa using hi)
 
+/-! ### What is known in a part of a promise -/
+
+/-- `K` is so of the setting `E`, which is that of the promises, `E1`, but for its variables. An array has the name there that the argument has. -/
+structure Inside (defs : List Definition) (c : Contract) (names : List (String × Means)) (s : State) (E1 : Env) (K : Known) (E : Env) : Prop where
+  known : ∀ env : List (String × Ode.Val), (∀ x v, x ∈ c.args.map (·.1) → (c.env s).lookup x = some v → env.lookup x = some v) → Related K defs E env
+  alike : Alike 0 E1 E
+  arrays : ∀ {x e w}, K.names.lookup x = some (.array e w) → names.lookup x = some (.array e w)
+
+section
+variable {s : State} {E1 E : Env} {K : Known}
+
+theorem Inside.when (I : Inside defs c names s E1 K E) {t : Expr} {b : Bool} (h : Has defs E t (.bool b)) : Inside defs c names s E1 (K.and (t.known b)) E :=
+  ⟨fun env look => (I.known env look).and fun g m _ => known_right h g m, I.alike, I.arrays⟩
+
+theorem Inside.closed (I : Inside defs c names s E1 K E) : Inside defs c names s E1 K.closed { E with vars := [] } :=
+  ⟨fun env look => (I.known env look).closed, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, fun {x e w} h => by
+    have h : (K.names.map fun (x, m) => (x, if m.fixed 0 then m else .other)).lookup x = some (.array e w) := h
+    rw [lookup_map (f := fun m : Means => if m.fixed 0 then m else .other)] at h
+    obtain ⟨m, hm, e⟩ := Option.map_eq_some_iff.mp h
+    split at e
+    · exact I.arrays (e ▸ hm)
+    · cases e⟩
+
+/-- With one variable more, which is a number of `lo ..< hi`. -/
+theorem Inside.opened (I : Inside defs c names s E1 K E) {lo hi : Expr} {a b j : Int} (flo : lo.fixed K.vars = true) (fhi : hi.fixed K.vars = true) (fx : K.names.all (·.2.fixed K.vars) = true)
+    (ha : Has defs E lo (.int a)) (hb : Has defs E hi (.int b)) (h1 : a ≤ j) (h2 : j < b) : Inside defs c names s E1 (K.opened lo hi) { E with vars := E.vars ++ [.int j] } := by
+  refine ⟨fun env look => ?_, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, I.arrays⟩
+  have R := I.known env look
+  have A := Alike.more E (.int j)
+  rw [R.vars] at A
+  have var : Has defs { E with vars := E.vars ++ [.int j] } (.var K.vars) (.int j) := Has.var (by rw [← R.vars]; simp)
+  refine (R.var (.int j) (ns := K.names) (env' := env) fun {y m} h => ?_).and fun e m _ => ?_
+  · obtain ⟨u, hu, st⟩ := R.names h; exact ⟨u, hu, A.stands (List.all_eq_true.mp fx _ (lookup_mem h)) st⟩
+  · rcases List.mem_cons.mp m with rfl | m
+    · exact (A.to flo _ ha).op var (by simpa [Op.apply] using h1)
+    · rw [List.mem_singleton.mp m]; exact var.op (A.to fhi _ hb) (by simpa [Op.apply] using h2)
+
+end
+
 /-- **Every promise of the contract of Accord 1 holds**, where those of the restated contract do. -/
 theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode.Program} {entry : Nat} {s s' : State} {E : Env} {n : Nat}
     (C : p.Called defs c.arm64 entry (Ode.InCode world) s E n) (post : c.post olds s s') (R : p.Returned c.arm64 n s s') : p.Ensured defs c.arm64 s s' := by
@@ -730,20 +746,28 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
   have val (k : Nat) : vs'[k]? = (ms[k]?).bind (fun m => valueAt s s'.mem m.place) ∧ vs[k]? = (ms[k]?).bind fun m => valueAt s s.mem m.place := by
     rw [mapM_get is, mapM_get was, List.getElem?_map]; cases ms[k]? <;> exact ⟨rfl, rfl⟩
   refine ⟨{ params := vs', old := vs, result := res, names := p.names }, by unfold Procedure.after; rw [P.there]; simp [is, was, hres], fun e he => ?_⟩
-  have un : ∀ k, p.mayChange.contains k = false → vs'[k]? = vs[k]? := fun k hk => by
-    rw [(val k).1, (val k).2]
-    cases hm : ms[k]? with | none => rfl | some m => simp only [Option.bind_some]; exact T.same C R hm hk
+  have un : ({ params := vs', old := vs, result := res, names := p.names } : Env).Kept p.mayChange := by
+    refine ⟨fun k hk => ?_, fun k => ?_⟩
+    · show vs'[k]? = vs[k]?
+      rw [(val k).1, (val k).2]
+      cases hm : ms[k]? with | none => rfl | some m => simp only [Option.bind_some]; exact T.same C R hm hk
+    · show (vs'[k]?).bind size = (vs[k]?).bind size
+      rw [(val k).1, (val k).2]
+      cases ms[k]? with
+      | none => rfl
+      | some m => cases m <;> simp [valueAt_slice, valueAt_fixed, size, numbers] <;> rfl
   refine (unchanged_has un).mp ?_
   have h := T.ensures e he
   generalize e.unchanged p.mayChange = e at h
   let E1 : Env := Env.unchanged p.mayChange { params := vs', old := vs, result := res, names := p.names }
   have req := C.requires
   rw [env] at req
-  -- what the names stand for in a promise, and with those of the result
-  have rel {env : List (String × Ode.Val)} (look : ∀ {x v}, x ∈ c.args.map (·.1) → (c.env s).lookup x = some v → env.lookup x = some v) : Related (atReturn p names) defs E1 env :=
-    P.atReturn C.registers was is look kinds req
-  have relR : Related { atReturn p names with names := resultNames c p.returns ++ names } defs E1 (c.postEnv s s') := by
-    have base := rel (env := c.postEnv s s') fun hx hv => (T.look s s' hx hv).1
+  have start : Inside defs c names s E1 (atReturn p names) E1 :=
+    ⟨fun env look => P.atReturn C.registers was is (fun {x v} => look x v) kinds req, ⟨rfl, rfl, rfl, rfl, fun k h => by omega⟩, fun h => h⟩
+  -- with the names of the result
+  have withResult {K : Known} {E : Env} (I : Inside defs c names s E1 K E) : Related { K with names := resultNames c p.returns ++ K.names } defs E (c.postEnv s s') := by
+    have base := I.known (c.postEnv s s') fun x v hx hv => (T.look s s' hx hv).1
+    have result {v : Val} (h : res = some v) : Has defs E .result v := Has.result (I.alike.result.trans h)
     refine base.rename fun {x m} h => ?_
     rw [List.lookup_append] at h
     cases hr : (resultNames c p.returns).lookup x with
@@ -756,114 +780,247 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
       split at mem
       · rename_i w _ hk _
         cases List.mem_singleton.mp mem
-        have has := Has.result (defs := defs) (E := E1) (number hk)
+        have has := result (number hk)
         by_cases w8 : w = 8
         · subst w8; rw [show max 8 4 = 8 from rfl, Nat.mod_eq_of_lt back] at has; exact ⟨_, rfl, by rw [Int.sub_zero]; exact has⟩
         · rw [ite_eq_right (by simpa using w8)]; exact ⟨_, rfl, has⟩
       · rename_i hk _
         cases List.mem_singleton.mp mem
-        exact ⟨_, rfl, Has.result (signed hk)⟩
+        exact ⟨_, rfl, result (signed hk)⟩
       · rename_i hk _
         cases List.mem_singleton.mp mem
         have low := (truth hk).1
         have same : s'.reg c.retReg % 256 = s'.reg c.retReg % 2 ^ 32 := by omega
-        exact ⟨_, rfl, by omega, by rw [same]; exact Has.result (truth hk).2⟩
+        exact ⟨_, rfl, by omega, by rw [same]; exact result (truth hk).2⟩
       · cases mem
-  -- an array that may change, and what it is
-  have written {x y : Expr} (h : follows.written p defs olds 64 (atReturn p names) c x y = true) : ∃ ds : List Nat, Has defs E1 x (.list (ds.map fun (n : Nat) => .int n)) ∧ Has defs E1 y (.list (ds.map fun (n : Nat) => .int n)) := by
+  -- an array that an `ensures` speaks of is that of a parameter: what it holds
+  have array {K : Known} {E : Env} (I : Inside defs c names s E1 K E) {x : String} {k w r : Nat} {m : Ode.RegionLen} (hrun : K.names.lookup x = some (.array (.old k) w)) (hout : (x, r, m) ∈ c.outs) :
+      0 < w ∧ Has defs E (.param k) (.list ((numbers s'.mem (s.reg r) (m.val s / w) w).map fun (n : Nat) => .int n)) ∧
+        ∀ {n u : Nat}, p.takes[k]? = some (.list (some n) (.unsigned u)) → u = w ∧ 0 < n ∧ m.val s / w = n := by
+    obtain ⟨_, _, hout⟩ := Ode.mem_outsOf.mp hout
+    obtain ⟨j, mj, _, _, hj, nj, ⟨_, gj⟩, _, kj, w0, arr, now⟩ := T.run hout
+    obtain ⟨_, m', hm', hn', e, l, kd⟩ := P.named (I.arrays hrun)
+    cases e
+    obtain ⟨_, r', hg⟩ := m'.name_given
+    have same : j = k := P.one hj hm' gj (by rw [nj, ← hn']; exact hg)
+    subst same
+    cases hj.symm.trans hm'
+    cases kj.symm.trans kd
+    dsimp only at arr now
+    refine ⟨w0, Has.param ?_, fun {n u} ht => ?_⟩
+    · rw [I.alike.params]; show vs'[j]? = _; rw [(val j).1, hj]; exact (now s s'.mem).1
+    · have kd := Option.some.inj ((P.kind hj).symm.trans ht)
+      have at_ := (arr s).symm.trans (P.array s hj)
+      cases mj with
+      | fixed _ _ n1 w1 r1 =>
+        cases kd; cases kj
+        have at_ : some (s.reg r, m.val s) = some (s.reg r1, _ * _) := at_
+        injection at_ with at_; injection at_ with _ size
+        exact ⟨rfl, (P.fits hj).2.1, by rw [size]; exact Nat.mul_div_cancel _ w0⟩
+      | _ => cases kd
+  have after {x : String} {v : Ode.Val} (hx : x ∈ c.args.map (·.1)) (hv : (c.env s).lookup x = some v) : (c.envAfter s s').lookup x = some v := (T.look s s' hx hv).2
+  -- an array that may change, as one value
+  have written {K : Known} {E : Env} (I : Inside defs c names s E1 K E) {x y : Expr} (h : follows.written p defs olds 64 c K x y = true) : ∃ u, Has defs E x u ∧ Has defs E y u := by
     unfold follows.written at h
     split at h
-    · rename_i k
-      obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
-      split at h
-      · rename_i n' w ht
+    · split at h
+      · rename_i k _ n w ht
         obtain ⟨en, hen, h⟩ := List.any_eq_true.mp h
         simp only [Bool.and_eq_true, beq_iff_eq] at h
-        obtain ⟨⟨⟨hrun, hlo⟩, hhi⟩, hb⟩ := h
-        obtain ⟨r, m, a, b, l, hout, vlo, vhi, value, _, len, _, there⟩ := post.2.2.2.2.2.2.1 en hen
-        rw [hlo] at vlo; rw [hhi] at vhi
-        cases (Is.num vlo).1; cases (Is.num vhi).1
-        -- the run is this parameter
-        obtain ⟨j, n1, w1, hj, rfl, w0, n0, _, _⟩ := T.run (Ode.mem_of_outsIn hout)
-        obtain ⟨k', m', hm', hn', e, _⟩ := P.named hrun
-        cases e
-        obtain ⟨K, r', hg⟩ := m'.name_given
-        have same : j = k := P.one hj hm' List.mem_cons_self (by rw [hn'] at hg; exact hg)
-        subst same
-        cases hj.symm.trans hm'
-        cases (P.kind hj).symm.trans ht
-        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (rel (env := c.envAfter s s') fun hx hv => (T.look s s' hx hv).2) n0 value
-        have loaded : numbers s'.mem (s.reg r) n' w = ds := by
+        obtain ⟨⟨⟨hrun, hlo⟩, _⟩, hb⟩ := h
+        obtain ⟨r, m, a, b, l, hout, vlo, _, value, _, _, _, there⟩ := post.2.2.2.2.2.2.1 en hen
+        rw [hlo] at vlo; cases (Is.num vlo).1
+        obtain ⟨w0, has, fixed⟩ := array I hrun hout
+        obtain ⟨_, n0, e⟩ := fixed ht
+        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (I.known (c.envAfter s s') fun _ _ => after) n0 value
+        have loaded : numbers s'.mem (s.reg r) n w = ds := by
           refine List.ext_getElem (by simp [numbers, dlen]) fun i h1 h2 => ?_
           simp only [numbers, List.getElem_map, List.getElem_range]
           exact stands.load (fun k h => by have := there k h; simpa using this) i h2
-        exact ⟨ds, Has.param (show vs'[j]? = _ by rw [(val j).1, hj]; simp only [Option.bind_some]; rw [valueAt_fixed, loaded]), hds⟩
+        rw [e, loaded] at has
+        exact ⟨_, has, hds⟩
       · cases h
     · cases h
-  have main : ∀ (depth : Nat) (e : Expr), follows p defs olds 64 (atReturn p names) { atReturn p names with names := resultNames c p.returns ++ names } c depth e = true → True' defs E1 e := by
+  -- and one element of it
+  have placed {K : Known} {E : Env} (I : Inside defs c names s E1 K E) {x y : Expr} (h : follows.element p defs olds 64 c K x y = true) : ∃ u, Has defs E x u ∧ Has defs E y u := by
+    unfold follows.element at h
+    split at h
+    · split at h
+      · rename_i k t _ _ w ht
+        obtain ⟨en, hen, h⟩ := List.any_eq_true.mp h
+        obtain ⟨hrun, h⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨⟨v, b, lo, hi⟩, hth, h⟩ := any_some h
+        obtain ⟨inside, h⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨r, m, a, _, l, hout, vlo, _, value, a0, len, top, there⟩ := post.2.2.2.2.2.2.1 en hen
+        obtain ⟨w0, has, _⟩ := array I (eq_of_beq hrun) hout
+        have R := I.known (c.envAfter s s') fun _ _ => after
+        obtain ⟨L, H, L0, hL, hH, all⟩ := things_right hth vlo a0 value there
+        obtain ⟨j, hj, h1, h2⟩ := between_right R inside hL hH
+        obtain ⟨i, rfl⟩ : ∃ i : Nat, j = i := ⟨j.toNat, by omega⟩
+        obtain ⟨room, is⟩ := all i h1 h2
+        have R' : Related { K with names := (v, .value t 0) :: K.names } defs E ((v, .int (i : Int)) :: c.envAfter s s') :=
+          R.name (v := .int (i : Int)) (by simp) ⟨_, rfl, by rw [Int.sub_zero]; exact hj⟩ fun y u ne h => by simp only [List.lookup_cons, ne]; exact h
+        obtain ⟨n, e, hy⟩ := number_right R' 64 h is
+        cases e
+        have lt : i < m.val s / w := show i + 1 ≤ _ from (Nat.le_div_iff_mul_le w0).mpr (by omega)
+        exact ⟨_, has.index hj (by simp [element, numbers, lt]), hy⟩
+      · cases h
+    · cases h
+  have main : ∀ (depth : Nat) {K : Known} {E : Env} {e : Expr}, Inside defs c names s E1 K E → follows p defs olds 64 c depth K e = true → True' defs E e := by
     intro depth
     induction depth with
-    | zero => intro e h; simp [follows] at h
+    | zero => intro K E e _ h; simp [follows] at h
     | succ depth ih =>
-      intro e h
+      intro K E e I h
+      have R := I.known (c.env s) fun _ _ _ h => h
+      have settled {t : Expr} (h : (sure 64 K t == some .truth) = true) : ∃ b, Has defs E t (.bool b) := sure_right R (eq_of_beq h)
+      have numbered {t : Expr} (h : (sure 64 K t == some .number) = true) : ∃ n : Int, Has defs E t (.int n) := sure_right R (eq_of_beq h)
+      -- an array stays as long as it was
+      have long {a : Expr} : To defs E E (length a) (.len a) := by
+        intro v h
+        cases a with
+        | param k =>
+          obtain ⟨n, hn⟩ := h
+          have K1 : E.Kept p.mayChange := by unfold Env.Kept; rw [I.alike.params, I.alike.old]; exact un
+          exact ⟨n, by rw [← K1.len]; exact hn⟩
+        | _ => exact h
+      have every {a b body : Expr} (e : To defs E E a b) (h : True' defs E (.through .all (.op .range (.num 0) a) body)) : True' defs E (.through .all (.op .range (.num 0) b) body) := by
+        obtain ⟨l, hl, all⟩ := h.all_inv
+        exact Has.all (To.op (fun _ h => h) e _ hl) all
+      have equal {x y : Expr} (h : follows.equal p defs olds 64 c (follows p defs olds 64 c depth) K x y = true) : ∃ u, Has defs E x u ∧ Has defs E y u := by
+        unfold follows.equal at h
+        rcases Bool.or_eq_true_iff.mp h with h | h
+        · rcases Bool.or_eq_true_iff.mp h with h | h
+          · exact written I h
+          · exact placed I h
+        · split at h
+          · -- an `if`, by its two sides
+            rename_i t a b _
+            obtain ⟨tv, ht, h⟩ := (ih I h).ite_inv
+            have side {z : Expr} (h : True' defs E (.op .eq x z)) (hz : ∀ {u}, Has defs E z u → Has defs E (.ite t a b) u) : ∃ u, Has defs E x u ∧ Has defs E (.ite t a b) u := by
+              obtain ⟨u, v, hu, hv, e⟩ := h.op_inv (by decide) (by decide)
+              have same : u = v := by simpa [Op.apply] using e
+              subst same
+              exact ⟨u, hu, hz hv⟩
+            cases tv
+            · exact side (z := b) h fun h => ht.ite h
+            · exact side (z := a) h fun h => ht.ite h
+          · -- a list that is made one by one
+            rename_i lo hi body _
+            simp only [Bool.and_eq_true, beq_iff_eq] at h
+            obtain ⟨⟨⟨isx, rfl⟩, h1⟩, h2⟩ := h
+            obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp isx
+            obtain ⟨xs, hx, _⟩ := R.array hn
+            obtain ⟨u, v, hu, hv, e⟩ := (ih I h1).op_inv (by decide) (by decide)
+            cases hx.len.unique (long _ hu)
+            have same : Val.int (xs.map fun (n : Nat) => Val.int n).length = v := by simpa [Op.apply] using e
+            subst same
+            obtain ⟨l, hl, all⟩ := (ih I h2).all_inv
+            have range := (Has.num 0).op hv (o := .range) rfl
+            cases hl.unique range
+            refine ⟨_, hx, Has.each range (Each.of_get (by simp) fun i h1 h2 => ?_)⟩
+            obtain ⟨u, v, hu, hv, e⟩ := (all _ (List.getElem_mem h1)).op_inv (by decide) (by decide)
+            have same : u = v := by simpa [Op.apply] using e
+            subst same
+            obtain ⟨l', k, hl', hk, el⟩ := hu.index_inv
+            have A := (Alike.none E (E.vars ++ [((List.range (((xs.map fun (n : Nat) => Val.int n).length : Int) - 0).toNat).map fun (k : Nat) => Val.int (0 + k))[i]])).back.to (array_closed isx) _ hl'
+            cases hx.unique A
+            have hk := hk.var_inv
+            rw [← R.vars] at hk
+            have hk : Val.int (0 + (i : Int)) = k := by simpa using hk
+            subst hk
+            have el : (xs.map fun (n : Nat) => Val.int n)[i]? = some u := by simpa [element] using el
+            rw [List.getElem?_eq_getElem h2] at el
+            cases el
+            exact hv
+          · -- two arrays
+            simp only [Bool.and_eq_true] at h
+            obtain ⟨⟨⟨isx, isy⟩, h1⟩, h2⟩ := h
+            obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp isx
+            obtain ⟨m, hm⟩ := Option.isSome_iff_exists.mp isy
+            have h1 := To.op (o := .eq) long long _ (ih I h1)
+            have h2 := every long (ih I h2)
+            have both : Has defs E (.op .eq x y) (.bool true) := arrays_right R hn hm (by dsimp only; split; exact h2; exact h1.and_ fun _ => h2)
+            obtain ⟨u, v, hu, hv, e⟩ := both.op_inv (by decide) (by decide)
+            have same : u = v := by simpa [Op.apply] using e
+            subst same
+            exact ⟨u, hu, hv⟩
       unfold follows at h
       dsimp only at h
-      replace h := Bool.or_eq_true_iff.mp h
-      rcases h with h | h
-      · replace h := Bool.or_eq_true_iff.mp h
-        rcases h with h | h
-        · exact promised_right relR h post.2.2.2.2.2.2.2.2.2
-        · -- the number that is returned
-          obtain ⟨hk, h⟩ := Bool.and_eq_true_iff.mp h
-          obtain ⟨k, hk, same⟩ := any_some hk
-          cases Kind.same_eq same
-          obtain ⟨y, hy, h⟩ := any_some h
-          obtain ⟨g, hg, h⟩ := any_some h
-          have has := Has.result (defs := defs) (E := E1) (number hk)
-          rw [show max 8 4 = 8 from rfl, Nat.mod_eq_of_lt back] at has
-          obtain ⟨_, e1, hn⟩ := gives_right (rel (env := c.env s) fun _ h => h) h (post.2.2.2.2.1 g hg)
-          cases e1
-          exact given_right has hy hn
+      rcases Bool.or_eq_true_iff.mp h with h | h
+      · rcases Bool.or_eq_true_iff.mp h with h | h
+        · rcases Bool.or_eq_true_iff.mp h with h | h
+          · exact promised_right (withResult I) h post.2.2.2.2.2.2.2.2.2
+          · -- the number that is returned
+            obtain ⟨hk, h⟩ := Bool.and_eq_true_iff.mp h
+            obtain ⟨k, hk, same⟩ := any_some hk
+            cases Kind.same_eq same
+            obtain ⟨y, hy, h⟩ := any_some h
+            obtain ⟨g, hg, h⟩ := any_some h
+            have has := Has.result (defs := defs) (E := E) (I.alike.result.trans (number hk))
+            rw [show max 8 4 = 8 from rfl, Nat.mod_eq_of_lt back] at has
+            obtain ⟨_, e1, hn⟩ := gives_right R h (post.2.2.2.2.1 g hg)
+            cases e1
+            exact given_right has hy hn
+        · exact (R.given (List.contains_iff_mem.mp h)).2
       · split at h
+        · cases h; exact Has.truth _
         · -- an `if`, by its two sides
-          simp only [Bool.and_eq_true] at h
-          obtain ⟨tv, ht, ha⟩ := (ih _ h.1.2).ite_inv
-          obtain ⟨tv', ht', hb⟩ := (ih _ h.2).ite_inv
-          cases ht.unique ht'
-          cases tv
-          · exact ht.ite (by simpa using hb)
-          · exact ht.ite (by simpa using ha)
+          rename_i t a b _
+          rcases Bool.or_eq_true_iff.mp h with h | h
+          · simp only [Bool.and_eq_true] at h
+            obtain ⟨tv, ht, ha⟩ := (ih I h.1.2).ite_inv
+            obtain ⟨tv', ht', hb⟩ := (ih I h.2).ite_inv
+            cases ht.unique ht'
+            cases tv
+            · exact ht.ite (by simpa using hb)
+            · exact ht.ite (by simpa using ha)
+          · simp only [Bool.and_eq_true] at h
+            obtain ⟨tv, ht⟩ := settled h.1.1
+            cases tv
+            · exact ht.ite (show Has defs E b _ from ih (I.when ht) h.2)
+            · exact ht.ite (show Has defs E a _ from ih (I.when ht) h.1.2)
         · obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
-          exact (ih _ h1).and_ fun _ => ih _ h2
+          exact (ih I h1).and_ fun _ => ih I h2
+        · rcases Bool.or_eq_true_iff.mp h with h | h
+          · obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+            obtain ⟨v, hv⟩ := settled ha
+            cases v
+            · exact .or_true (.inr (ih (I.when hv) hb))
+            · exact .or_true (.inl hv)
+          · obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+            obtain ⟨v, hv⟩ := settled ha
+            cases v
+            · exact .or_true (.inl (ih (I.when hv) hb))
+            · exact .or_true (.inr hv)
         · obtain ⟨x, hx, h⟩ := any_some h
-          exact Has.here (E := E1) hx (ih x h)
-        · -- an array
-          replace h := Bool.or_eq_true_iff.mp h
-          rcases h with h | h
-          · obtain ⟨ds, h1, h2⟩ := written h; exact h1.op h2 (by simp [Op.apply])
-          · obtain ⟨ds, h1, h2⟩ := written h; exact h2.op h1 (by simp [Op.apply])
-        · exact at_right (E := E1) rfl (ih _ h)
-        · -- each element of an array
-          rename_i hi k x
-          obtain ⟨_, _, h⟩ := any_some h
-          obtain ⟨n, _, h⟩ := any_some h
-          obtain ⟨hhi, h⟩ := Bool.and_eq_true_iff.mp h
-          obtain ⟨ds, h1, h2⟩ := written h
-          have range := (Has.num (defs := defs) (E := E1) 0).op (Has.num n) (o := .range) rfl
-          have each := Has.each_inv range h2
-          have len : ds.length = n := by simpa using each.length.symm
-          have top : Has defs E1 hi (.int n) := by
-            rcases Bool.or_eq_true_iff.mp hhi with e | e
-            · rw [eq_of_beq e, ← len]; simpa using h1.len
-            · exact Expr.const_has (eq_of_beq e)
-          refine Has.all ((Has.num 0).op top (o := .range) rfl) fun v hv => ?_
+          exact Has.here (by rw [R.here]; exact hx) (ih I.closed h)
+        · rcases Bool.or_eq_true_iff.mp h with h | h
+          · rcases Bool.or_eq_true_iff.mp h with h | h
+            · obtain ⟨u, h1, h2⟩ := equal h; exact h1.op h2 (by simp [Op.apply])
+            · obtain ⟨u, h1, h2⟩ := equal h; exact h2.op h1 (by simp [Op.apply])
+          · obtain ⟨e, there⟩ := Bool.and_eq_true_iff.mp h
+            cases eq_of_beq e
+            obtain ⟨what, hw⟩ := Option.isSome_iff_exists.mp there
+            have := sure_right R hw
+            cases what
+            · obtain ⟨n, hn⟩ := this; exact hn.op hn (by simp [Op.apply])
+            · obtain ⟨n, hn⟩ := this; exact hn.op hn (by simp [Op.apply])
+        · -- each of some numbers
+          simp only [Bool.and_eq_true] at h
+          obtain ⟨⟨⟨⟨⟨flo, fhi⟩, slo⟩, shi⟩, fx⟩, h⟩ := h
+          obtain ⟨a, ha⟩ := numbered slo
+          obtain ⟨b, hb⟩ := numbered shi
+          refine Has.all (ha.op hb (o := .range) rfl) fun v hv => ?_
           obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hv
-          obtain ⟨b, hb, hx⟩ := each.get (i := i) (a := .int (0 + i)) (by have := List.mem_range.mp hi; simp at this ⊢; exact ⟨i, by simp [this], rfl⟩)
-          have at_ : Has defs { E1 with vars := E1.vars ++ [.int (0 + i)] } (.index (.param k) (.var 0)) b :=
-            (show Has defs { E1 with vars := E1.vars ++ [.int (0 + i)] } (.param k) _ from Has.param h1.param_inv).index (Has.var rfl) (by simpa [element] using hb)
-          exact at_.op hx (by simp [Op.apply])
+          have := List.mem_range.mp hi
+          exact ih (I.opened flo fhi fx ha hb (by omega) (by omega)) h
+        · obtain ⟨isa, h⟩ := Bool.and_eq_true_iff.mp h
+          refine at_right (array_closed isa) ?_
+          rw [R.vars]
+          exact every long (ih I h)
         · cases h
-  exact main 8 e h
+  exact main 8 start h
 
 /-! ## The timing rule -/
 
@@ -901,8 +1058,8 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
       rw [P.names_eq]; exact List.mem_flatMap.mpr ⟨(x, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk), h⟩
     have : shown.contains (.param k) = true ∧ ((∃ l el, x.place.1 = .list l el) ∨ x.place.1 = .unsigned 8) := by
       cases x with
-      | slice y l r rl => have := open_ _ (mem (y := y) (m := .array (.old k) 1) (by simp [Arg.means])); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
-      | fixed y ch n w r => have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl)); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
+      | slice y l md w r rl => have := open_ _ (mem (y := y) (m := .array (.old k) w) (by simp [Arg.means])); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
+      | fixed y md n w r => have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl)); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
       | number y w r =>
         have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl))
         simp only [Arg.name] at hid
@@ -928,7 +1085,7 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
       obtain ⟨k, y, hk, he⟩ := P.of_zip hz
       have arr := arrays k
       rw [P.array a hk, P.array b hk] at arr
-      have plain {x' : String} {w r' : Nat} (hx : y.name = x') (he : ((x, K), r) = ((x', .number), r')) (reg : ((x', .number), r') ∈ y.given) (no : ∀ z l r1 rl, y ≠ .slice z l r1 rl) : c.hidden.contains y.name = false := by
+      have plain {x' : String} {w r' : Nat} (hx : y.name = x') (he : ((x, K), r) = ((x', .number), r')) (reg : ((x', .number), r') ∈ y.given) (no : ∀ z l md w r1 rl, y ≠ .slice z l md w r1 rl) : c.hidden.contains y.name = false := by
         cases he
         have := hid rfl
         cases hh : c.hidden.contains y.name with
@@ -939,30 +1096,29 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
           rw [List.any_eq_false]
           intro ⟨z, K'⟩ hm
           split
-          · rename_i z' l e
+          · rename_i z' md l _ e
             cases e
             intro e
             cases eq_of_beq e
             obtain ⟨r2, hr2⟩ := P.of_args hm
             obtain ⟨j, y', hj, he'⟩ := P.of_zip hr2
             cases y' with
-            | slice x2 l2 r3 rl2 =>
-              simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.bytes.injEq, List.not_mem_nil, or_false, reduceCtorEq, and_false, false_and] at he'
-              obtain ⟨⟨rfl, rfl⟩, rfl⟩ := he'
+            | slice x2 l2 md2 w2 r3 rl2 =>
+              simp only [Arg.given, List.mem_cons, Prod.mk.injEq, Ode.Kind.array.injEq, Ode.Extent.given.injEq, List.not_mem_nil, or_false, reduceCtorEq, and_false, false_and] at he'
+              obtain ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩ := he'
               have : j = k := P.one hj hk (x := x) (K := .number) (r := rl2) (by simp [Arg.given]) reg
               subst this
               cases hk.symm.trans hj
-              exact no _ _ _ _ rfl
-            | fixed x2 ch n w r => cases ch <;> simp [Arg.given] at he'
+              exact no _ _ _ _ _ _ rfl
             | _ => simp [Arg.given] at he'
           · simp
       cases y with
-      | slice x' l' r' rl =>
-        simp only [span, Arg.place, Kind.bytes, Nat.mul_one, Option.some.injEq, Prod.mk.injEq] at arr
+      | slice x' l' md w r' rl =>
+        simp only [span, Arg.place, Kind.bytes, Option.some.injEq, Prod.mk.injEq] at arr
         simp only [Arg.given, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at he
         rcases he with ⟨_, rfl⟩ | ⟨_, rfl⟩
         · exact arr.1
-        · exact arr.2
+        · exact Nat.eq_of_mul_eq_mul_right (P.fits hk).1 arr.2
       | fixed x' ch n' w r' =>
         simp only [span, Arg.place, Option.some.injEq, Prod.mk.injEq] at arr
         simp only [Arg.given, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at he
@@ -983,7 +1139,9 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
         obtain ⟨_, kd⟩ := one hk (plain (w := 0) rfl he' List.mem_cons_self (by intros; simp))
         rcases kd with ⟨_, _, kd⟩ | kd <;> cases kd
   · -- arrays that are only read
-    obtain ⟨k, x, hk, ⟨K, hg⟩, _, arr, n', w, _, w0, val⟩ := T.region h
+    obtain ⟨_, h⟩ := Ode.mem_regionsOf.mp h
+    obtain ⟨k, x, _, w, hk, _, ⟨K, hg⟩, _, _, w0, arr, val⟩ := T.run h
+    dsimp only at hg arr val
     have := arrays k
     rw [arr a, arr b] at this
     simp only [Option.some.injEq, Prod.mk.injEq] at this
@@ -998,18 +1156,20 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
           rw [this]; simp⟩
         rw [this]; simp
     have v := (one hk hid).1
-    rw [(val a).1, (val b).1, ← h1, ← h2] at v
+    rw [(val a a.mem).1, (val b b.mem).1, ← h1, ← h2] at v
     have v := (List.map_inj_right (fun a b h => Int.ofNat_inj.mp (Val.int.inj h))).mp (Val.list.inj (Option.some.inj v))
-    exact ⟨h2, fun i hi => by rw [← h1]; exact bytes_same w0 v (by rw [(val a).2]; exact hi)⟩
+    exact ⟨h2, fun i hi => by rw [← h1]; exact bytes_same w0 v (by rw [(val a a.mem).2]; exact hi)⟩
   · -- arrays that are changed
-    obtain ⟨k', n', w, hk', rfl, w0, _, arr, _⟩ := T.run (.inr (Ode.mem_of_inoutsIn h))
+    obtain ⟨k', x', _, w, hk', nx, _, _, _, w0, arr, val⟩ := T.run (Ode.mem_inoutsOf.mp h)
+    dsimp only at nx arr val
     have := arrays k'
     rw [arr a, arr b] at this
-    simp only [Option.some.injEq, Prod.mk.injEq, and_true] at this
-    have v := (one hk' (show c.hidden.contains x = false by simpa using hid)).1
-    rw [valueAt_fixed, valueAt_fixed, ← this] at v
+    simp only [Option.some.injEq, Prod.mk.injEq] at this
+    obtain ⟨h1, h2⟩ := this
+    have v := (one hk' (show c.hidden.contains x'.name = false by rw [nx]; simpa using hid)).1
+    rw [(val a a.mem).1, (val b b.mem).1, ← h1, ← h2] at v
     have v := (List.map_inj_right (fun a b h => Int.ofNat_inj.mp (Val.int.inj h))).mp (Val.list.inj (Option.some.inj v))
-    rw [← this]; exact bytes_same w0 v hk
+    rw [← h1]; exact bytes_same w0 v (by rw [(val a a.mem).2]; exact hk)
   · -- what is computed
     have h := exprs e he
     obtain ⟨hv, h⟩ := h
@@ -1020,7 +1180,7 @@ theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.P
     have relb : Related (atCall p names) defs (Env.unchanged [] { params := vb, old := vb, result := rb, names := p.names }) (c.env b) := P.atCall Cb.registers wb (fun _ h => h) reqb
     obtain ⟨n, _, hn⟩ := P.hasValue a hv; obtain ⟨m, _, hm⟩ := P.hasValue b hv
     have as_ {vs : List Val} {r : Option Val} {v : Val} : Has defs (Env.unchanged [] { params := vs, old := vs, result := r, names := p.names }) (e0.unchanged []) v ↔
-        Has defs { params := vs, old := vs, result := r, names := p.names } e0 v := unchanged_has fun _ _ => rfl
+        Has defs { params := vs, old := vs, result := r, names := p.names } e0 v := unchanged_has same_kept
     suffices e : n = m by
       subst e
       exact fun v => ⟨fun i => by rw [← (hn olds).unique i]; exact hm olds, fun i => by rw [← (hm olds).unique i]; exact hn olds⟩

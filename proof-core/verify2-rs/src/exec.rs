@@ -15,7 +15,7 @@ use crate::exec_read::ExecSpec;
 use crate::expr::is_native;
 use crate::parser::{
     decimal, lookup_row, offset, parse_proof_str, parse_sexpr, record,
-    resolve_proof_group, sparse_row, ArgKind, DefDecl, FnDecl, SExpr, Statement,
+    resolve_proof_group, sparse_row, ArgKind, DefDecl, Extent, FnDecl, Mode, SExpr, Statement,
 };
 use crate::state::{ARM_REGS, X86_REGS};
 use crate::table::{is_num_placeholder, parse_row, BindVal, EffExpr, EffStmt, Table};
@@ -1349,7 +1349,7 @@ fn step_call(
         None => true,
         Some(rn) => !c.args.iter().any(|a| a.name == *rn),
     };
-    let has_inouts = c.args.iter().any(|a| matches!(a.kind, ArgKind::Inout(_)));
+    let has_inouts = c.args.iter().any(|a| matches!(a.kind, ArgKind::Array(Mode::Inout, _)));
     if !(c.scale.is_none()
         && !has_inouts
         && distinct_args
@@ -1414,7 +1414,7 @@ fn step_call(
     let m64_m1 = pow2(64) - Int::one();
     for (arg, &r) in c.args.iter().zip(arg_regs.iter()) {
         match &arg.kind {
-            ArgKind::Out(n) => {
+            ArgKind::Array(Mode::Out, Extent::Const(n)) => {
                 let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` not at constant stack offset", arg.name))?;
@@ -1424,7 +1424,7 @@ fn step_call(
                 outs.push((arg.name.clone(), off, n));
                 all_b.insert(arg.name.clone(), (off, r_const_u64(n as u64)));
             }
-            ArgKind::Bytes(len_nm) => {
+            ArgKind::Array(Mode::Read, Extent::Given(len_nm, 1)) => {
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee slice `{}` register unknown", arg.name))?;
                 let lr = callee_reg_of(c, &arg_regs, len_nm).ok_or_else(|| format!("exec-verify: callee slice `{}` length register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee slice `{}` address unknown", arg.name))?;
@@ -1459,7 +1459,7 @@ fn step_call(
                 reads.push((off, lrow.clone()));
                 all_b.insert(arg.name.clone(), (off, lrow.clone()));
             }
-            ArgKind::BytesConst(n) => {
+            ArgKind::Array(Mode::Read, Extent::Const(n)) => {
                 let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
@@ -1559,7 +1559,7 @@ fn step_call(
                 && !is_native(g)
                 && c.args
                     .iter()
-                    .any(|a| a.name == src_nm && matches!(a.kind, ArgKind::BytesConst(m) if m == *out_sz))
+                    .any(|a| a.name == src_nm && a.kind == ArgKind::Array(Mode::Read, Extent::Const(*out_sz)))
             {
                 sub.get(src_nm).cloned()
             } else {

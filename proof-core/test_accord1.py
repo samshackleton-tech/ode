@@ -89,6 +89,8 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("nothing of the 16 bits above it", "    ensures u32(result +% 32768) < 65536\n", ""),
         ("one number that has more bits", "u32(result +% 32768) < 65536", "u32(result +% 32768) < 65537"),
         ("other numbers", "result +% 32768", "result +% 32767")]),
+    ("takes a: []u32 | returns n: u64 | ensures n = len(a)", [
+        ("an array with a byte less", "a0.len < 2305843009213693952", "a0.len < 2305843009213693951")]),
     ("takes x: u8 | returns digit: bool | ensures if digit then 48 <= x <= 57 else x < 48 or x > 57", [
         ("one digit less", "u8(a0) <= 57", "u8(a0) <= 58"),
         ("nothing of what is above", " || 57 < u8(a0)", " || 56 < u8(a0)"),
@@ -189,6 +191,29 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
     ("takes a: [8]u32 | may change a | ensures every i in 0..<8 has a[i] = (sum j in 0..<i + 1 of old a[j]) mod 2**32", [
         ("without the one that is there", "v0 + 1)", "v0)"),
         ("the same one each time", "+ a0[a1 - 1]", "+ a0[0]")]),
+    # arrays of any length that change
+    ("takes a: []u8, b: u8 | may change a | ensures every i in 0..<len(a) has a[i] = b", [
+        ("the next byte", "[u8(a1) for", "[u8(a1 +% 1) for"),
+        ("the number of the place", "[u8(a1) for", "[u8(v0) for"),
+        ("what was there", "[u8(a1) for", "[old(a0)[v0] for"),
+        ("that the array may show", "(mut a0: []u8", "(mut a0: []vartime u8")]),
+    ("takes to: []u8, from: []u8 | may change to | requires len(to) = len(from) | ensures to = from", [
+        ("the place beside it", "[a1[v0] for", "[a1[v0 + 1] for"),
+        ("always the first", "[a1[v0] for", "[a1[0] for"),
+        ("what was there", "[a1[v0] for", "[old(a0)[v0] for"),
+        ("more of the caller", "a0.len == a1.len", "a0.len == a1.len && a0.len < 100")]),
+    ("takes a: []u8, k: u64 | may change a | may reveal k | requires k <= len(a) | ensures every i in 0..<len(a) - k has a[i] = old a[i + k] | ensures every i in len(a) - k..<len(a) has a[i] = 0", [
+        ("one place less", "old(a0)[v0 + a1]", "old(a0)[v0 + a1 - 1]"),
+        ("ones behind", "[0 for", "[1 for"),
+        ("two parts that meet elsewhere", "a0[0..a0.len - a1] == [old(a0)[v0 + a1] for v0 in 0..a0.len - a1]\n    ensures a0[a0.len - a1..a0.len] == [0 for v0 in a0.len - a1..a0.len]",
+         "a0[0..a1] == [old(a0)[v0 + a1] for v0 in 0..a1]\n    ensures a0[a1..a0.len] == [0 for v0 in a1..a0.len]")]),
+    ("takes digits: []u8, to: []u8 | may change to | requires len(to) = len(digits) div 2 | ensures every i in 0..<len(to) has to[i] = (digits[2 * i] * 16 + digits[2 * i + 1]) mod 256", [
+        ("the same digit twice", "a0[2 * v0 + 1]", "a0[2 * v0]"),
+        ("the digits one place on", "a0[2 * v0] * 16", "a0[2 * v0 + 1] * 16"),
+        ("as many as there are digits", "a0.len >> 1", "a0.len")]),
+    ("takes a: []u8, b: []u8, c: bool | may change a | requires len(b) = len(a) | ensures a = (if c then b else old a)", [
+        ("the one where the flag is 0", "u8(a2) == 1", "u8(a2) == 0"),
+        ("one of the two each time", "{ old(a0)[v0] }", "{ a1[v0] }")]),
 ]
 SMALL = "definition small(x: u8, half: bool) = (if half then x < 50 else x < 100)\n\n"
 

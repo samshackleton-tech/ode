@@ -86,6 +86,14 @@ def rest (line : String) (n : Nat) : String := " ".intercalate ((words line).dro
 def recordNat (s : String) : Option Nat :=
   if s.isEmpty then none else readDigits 10 s.toList 0
 
+/-- How many bytes an array has, as a record says it: a number, or the name of an argument, and after it how many for each element where these are more than one. -/
+def extent : List String → Except String Extent
+  | [s] => return match recordNat s with | some n => .const n | none => .given s 1
+  | [s, w] => match recordNat s, recordNat w with
+    | none, some w => if w == 2 || w == 4 || w == 8 then return .given s w else throw "refused: an element of an array has 1, 2, 4 or 8 bytes"
+    | _, _ => throw "refused: how many bytes an array has is not read"
+  | _ => throw "refused: how many bytes an array has is not read"
+
 def MAX_PROOF_ROW_COL : Nat := 65536
 
 /-- Sparse canonical row `CONST [COL:COEF ...]` with strictly increasing columns `< 65536` and nonzero
@@ -291,15 +299,12 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
         pure { g with code := (a, ⟨row.effect, bind, b, need⟩) :: g.code }
       pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
-  | ["arg", name, "bytes", len] =>
-    let k := match recordNat len with | some n => .bytesConst n | none => .bytes len
-    onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, k)] } }
-  | ["arg", name, "out", n] => match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .out n)] } }
-    | none => throw s!"cannot read {line}"
-  | ["arg", name, "inout", n] => match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .inout n)] } }
-    | none => throw s!"cannot read {line}"
+  | "arg" :: name :: use :: size =>
+    match [("bytes", Mode.read), ("out", .out), ("inout", .inout)].lookup use with
+    | some m => do
+      let n ← extent size
+      onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .array m n)] } }
+    | none => throw s!"refused: {line}"
   | ["needs", what] =>
     if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
     else onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }
@@ -510,20 +515,20 @@ def Job.finishChecked (t : Job) : Except String Job := do
     if ¬ (c.args.map Prod.fst).Nodup then throw s!"refused: duplicate argument in `{f.name}`"
     for (_, kind) in c.args do
       match kind with
-      | .bytes len =>
+      | .array _ (.given len _) =>
         if !(c.args.any fun | (n, .number) => n == len | _ => false) then
           throw s!"refused: length `{len}` is not a number argument in `{f.name}`"
       | _ => pure ()
-    if !c.asks.all (·.isAssertOk fun x => c.args.any fun (n, k) => n == x && (match k with | .out _ => false | _ => true)) then
+    if !c.asks.all (·.isAssertOk fun x => c.args.any fun (n, k) => n == x && (match k with | .array .out _ => false | _ => true)) then
       throw s!"refused: an `ask` of `{f.name}` that is no comparison of what it is given"
     for (name, run, off, sz) in c.places do
-      if !(c.outs.any fun o => o.1 == run && off + sz ≤ o.2.2) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || c.args.any (·.1 == name) then
+      if !(c.outs.any fun o => o.1 == run && o.2.2.const?.any (off + sz ≤ ·)) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || c.args.any (·.1 == name) then
         throw s!"refused: no such place in what `{f.name}` writes: `{name}`"
     if !c.postFacts.isEmpty then
       let results := if c.givesNumber then "result" :: c.result.toList else []
       if let some name := results.find? fun r => c.args.any (·.1 == r) then
         throw s!"refused: parameter `{name}` collides with return name in `postfact` of `{f.name}`"
-      if !c.postFacts.all (·.isAssertOk fun x => results.contains x || c.places.any (·.1 == x) || c.args.any fun (n, k) => n == x && (match k with | .out _ => false | _ => true)) then
+      if !c.postFacts.all (·.isAssertOk fun x => results.contains x || c.places.any (·.1 == x) || c.args.any fun (n, k) => n == x && (match k with | .array .out _ => false | _ => true)) then
         throw s!"refused: a `postfact` of `{f.name}` that is no comparison of what it is given, of its result and of places in what it writes"
   pure t.finish
 

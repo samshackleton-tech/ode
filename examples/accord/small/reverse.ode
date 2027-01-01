@@ -1,8 +1,13 @@
-extern "C" fn reverse(a) = "tf6vctyizvkp464szofwpb3uuo74nw3tgp4pug4nkjuhdbcduz4q" {
-    unroll i in 0..4 {
+extern "C" fn reverse(a) = "u7tl43tuawcwojvivitiddm26xjj5pmqg4g5awuveheqiemxbmea" {
+    for i in 0..a.len / 2
+        invariant 2 * i <= len(a)
+        invariant every j in 0..<i has a[j] = old a[len(a) - 1 - j]
+        invariant every j in i..<len(a) - i has a[j] = old a[j]
+        invariant every j in len(a) - i..<len(a) has a[j] = old a[len(a) - 1 - j]
+    {
         let x = a[i]
-        let y = a[7 - i]
+        let y = a[a.len - 1 - i]
         a[i] := y
-        a[7 - i] := x
+        a[a.len - 1 - i] := x
     }
 }

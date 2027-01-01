@@ -41,9 +41,9 @@ theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {size base k r : 
       | inRun w =>
         obtain ⟨⟨_, b, m⟩, ho, hh⟩ := Option.map_eq_some_iff.mp hh
         cases hh
-        simp only [mutValLen, ho, Option.map_some, Option.some.injEq] at hn
-        subst hn
-        simp only [semv, ho]
+        obtain ⟨_, _, hn⟩ := Ctx.outSize_some hn
+        rw [ho] at hn; cases hn
+        simp only [semv, ho, runBytes, RegionLen.val]
       | _ => cases hh
     next => cases h
   next => cases h

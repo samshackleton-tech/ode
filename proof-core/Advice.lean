@@ -125,23 +125,13 @@ def ensureRows (ctx : Ctx) (s : Sym) (e : Ensure) : List Row :=
 /-- The rows a call's rules look for among the facts: that each part of a run of bytes with a length
 that the called function is given ends within the run, and does not begin before it. -/
 def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → List Nat → List Row
-  | (_, .bytes len) :: args, r :: regs =>
-    (match c.regOf len with
-     | some l =>
-       match findRegion (s.reg r) ctx.contract.regions 0 with
-       | some (.region k off) =>
-         match ctx.contract.regions[k]? with
-         | some (_, lb) => [off, s.reg l, Lin.sub lb.row (Lin.add off (s.reg l))]
-         | none => []
-       | _ => []
-     | none => []) ++ callNeeds ctx s c args regs
-  | (_, .bytesConst cnt) :: args, r :: regs =>
-    (match findRegion (s.reg r) ctx.contract.regions 0 with
-     | some (.region k off) =>
+  | (_, .array .read e) :: args, r :: regs =>
+    (match c.lenOf e, findRegion (s.reg r) ctx.contract.regions 0 with
+     | some l, some (.region k off) =>
        match ctx.contract.regions[k]? with
-       | some (_, lb) => [off, Lin.sub lb.row (Lin.add off (Lin.const cnt))]
+       | some (_, lb) => [off, l.rowIn s, Lin.sub lb.row (Lin.add off (l.rowIn s))]
        | none => []
-     | _ => []) ++ callNeeds ctx s c args regs
+     | _, _ => []) ++ callNeeds ctx s c args regs
   | _ :: args, _ :: regs => callNeeds ctx s c args regs
   | _, _ => []
 
@@ -295,8 +285,8 @@ def ofWords (defs : List Def) (e : SExpr) : Bool :=
 says; and then by its value too (`either`), if the array is known as one or the text is a list. -/
 def returnWay (ctx : Ctx) (s : Sym) (e : Ensure) : String :=
   match findOutNamed e.run ctx.contract.outs 0 with
-  | none => "value"
-  | some (w, n) =>
+  | none | some (_, .reg ..) => "value"
+  | some (w, .const n) =>
     let stand := s.mem.any fun p => p.area == .out w && p.hasWords
     if (ofWords ctx.defs e.value && !standsAs ctx s w n e.value) || (stand && symEnsureBytesW ctx (s.touchNamed ctx e.run) e) then
       if isEach ctx e.value || (baseAt ctx s (.out w) (Lin.const 0) n false s.mem).isSome then "either" else "words"

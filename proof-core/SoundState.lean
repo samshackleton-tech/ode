@@ -1,6 +1,6 @@
 import SoundWord
 import SoundMem
-import Contract
+import SoundRuns
 /-!
 # Why the verifier's yes is right, 2: what a state on symbols says of a state of the machine
 
@@ -268,12 +268,15 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
 def runBytes (s0 : State) (base : Nat) (len : RegionLen) : List Nat :=
   (List.range (len.val s0)).map fun k => s0.mem (s0.reg base + k)
 
+/-- The length of an array is what the registers say, where the rows are what they hold. -/
+theorem RegionLen.ev_at {ρ : Nat → Int} {reg : Nat → Row} {s : State} (l : RegionLen) (h : ∀ r w, l = .reg r w → ev ρ (reg r) = s.reg r) : ev ρ (l.at reg) = l.val s := by
+  cases l with
+  | reg r w => simp only [RegionLen.at, RegionLen.val, ev_scale, h r w rfl, Int.natCast_mul, Int.mul_comm]
+  | const n => exact ev_const ..
+
 theorem RegionLen.ev_row {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     (he : ∀ r, r < ctx.nreg → ρ r = s0.reg r) (l : RegionLen)
-    (hr : ∀ r, l = .reg r → r < ctx.nreg) : ev ρ l.row = (l.val s0 : Int) := by
-  cases l with
-  | reg r => simp only [RegionLen.row, RegionLen.val, ev_var, he r (hr r rfl)]
-  | const n => simp only [RegionLen.row, RegionLen.val, ev_const]
+    (hr : ∀ r w, l = .reg r w → r < ctx.nreg) : ev ρ l.row = (l.val s0 : Int) := l.ev_at fun r w e => by rw [ev_var, he r (hr r w e)]
 
 /-- A contiguous sub-slice of bytes from memory starting at `base + off`, of length `len`. -/
 def sliceBytes (mem : Nat → Byte) (base off len : Nat) : List Nat :=
@@ -309,7 +312,7 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
   | .bool b => .bool b
   | .inRun w =>
     match ctx.contract.outs[w]? with
-    | some (_, base, n) => .bytes ((List.range n).map fun k => (s0.mem (s0.reg base + k)).val)
+    | some (_, base, n) => .bytes ((List.range (n.val s0)).map fun k => (s0.mem (s0.reg base + k)).val)
     | none => .bytes []
   | .put base o v =>
     match semv ctx s0 ρ base with
@@ -532,7 +535,7 @@ def Area.base (ctx : Ctx) (s0 : State) : Area → Int
 def Area.inside (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Prop :=
   match a with
   | .frame => -(ctx.contract.stackAt s0 : Int) ≤ x ∧ x < 0
-  | .out w => ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧ 0 ≤ x ∧ x < (n : Int)
+  | .out w => ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧ 0 ≤ x ∧ x < (n.val s0 : Int)
 
 /-- Where the byte `x` of an area stands in memory. -/
 def Area.addr (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Nat := (a.base ctx s0 + x).toNat
@@ -694,6 +697,8 @@ def SpanSource (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (src : SVal) (n : Nat
   match src with
   | .region r => ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ n = len.val s0 ∧
       f = fun k => (s0.mem (s0.reg base + k)).val
+  | .inRun w => ∃ x base len, ctx.contract.outs[w]? = some (x, base, len) ∧ n = len.val s0 ∧
+      f = fun k => (s0.mem (s0.reg base + k)).val
   | _ => ∃ bs, mutValLen ctx src = some n ∧ src.valid ctx s0 ρ ∧
       semv ctx s0 ρ src = .bytes bs ∧ bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧
       f = fun k => bs.getD k 0
@@ -703,6 +708,9 @@ theorem SpanSource.byte_lt {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {src : SV
   cases src with
   | region r =>
     obtain ⟨base, len, _, _, rfl⟩ := hs
+    exact (s0.mem _).isLt
+  | inRun w =>
+    obtain ⟨_, base, len, _, _, rfl⟩ := hs
     exact (s0.mem _).isLt
   | _ =>
     obtain ⟨bs, _, _, _, hlen, hlt, rfl⟩ := hs
@@ -1080,7 +1088,7 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
     have e := ev_agree hbw.2.2 a
     refine ⟨n, f, ?_, by rw [← e]; exact ho0, by rw [← e]; exact holt, hw, by rw [← e, ← a v hbw.1]; exact hrv⟩
     cases src with
-    | region r => exact hs
+    | region _ | inRun _ => exact hs
     | _ =>
       obtain ⟨bs, hml, hv, hsem, hlen, hlt, hf⟩ := hs
       exact ⟨bs, hml, (SVal.valid_agree hbw.2.1 a).mp hv, (semv_agree hbw.2.1 a).symm.trans hsem, hlen, hlt, hf⟩
@@ -1552,6 +1560,11 @@ theorem SpanSource.unique {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {src : SVa
     obtain ⟨b2, l2, hr2, rfl, rfl⟩ := h2
     rw [hr1] at hr2; injection hr2 with hr2; injection hr2 with hb hl; subst hb hl
     exact ⟨rfl, rfl⟩
+  | inRun w =>
+    obtain ⟨_, b1, l1, hr1, rfl, rfl⟩ := h1
+    obtain ⟨_, b2, l2, hr2, rfl, rfl⟩ := h2
+    rw [hr1] at hr2; injection hr2 with hr2; injection hr2 with _ hr2; injection hr2 with hb hl; subst hb hl
+    exact ⟨rfl, rfl⟩
   | _ =>
     obtain ⟨bs1, hm1, _, hs1, _, _, rfl⟩ := h1
     obtain ⟨bs2, hm2, _, hs2, _, _, rfl⟩ := h2
@@ -1564,7 +1577,7 @@ theorem SpanSource.agree {ctx : Ctx} {s0 : State} {nvars n : Nat} {ρ ρ' : Nat 
     (hb : src.bounded nvars) (ag : Agree nvars ρ ρ') (hs : SpanSource ctx s0 ρ src n f) :
     SpanSource ctx s0 ρ' src n f := by
   cases src with
-  | region r => exact hs
+  | region _ | inRun _ => exact hs
   | _ =>
     obtain ⟨bs, hml, hv, hsem, hlen, hlt, hf⟩ := hs
     exact ⟨bs, hml, (SVal.valid_agree hb ag).mp hv, (semv_agree hb ag).symm.trans hsem, hlen, hlt, hf⟩
@@ -1614,18 +1627,16 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
     obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb
     exact Nat.mod_lt _ (by decide)
   | .inRun w, n, hl, _ => by
-    simp only [mutValLen] at hl
-    cases ho : ctx.contract.outs[w]? with
-    | none => simp [ho] at hl
-    | some p =>
-      rcases p with ⟨nm, base, n'⟩
-      simp only [ho, Option.map_some, Option.some.injEq] at hl
-      subst hl
-      refine ⟨(List.range n').map fun k => (s0.mem (s0.reg base + k)).val, by simp, ?_, ?_⟩
+    obtain ⟨⟨nm, base, l⟩, ho, hl⟩ := Option.bind_eq_some_iff.mp hl
+    cases l with
+    | reg _ => cases hl
+    | const m =>
+      obtain rfl : m = n := Option.some.inj hl
+      refine ⟨(List.range m).map fun k => (s0.mem (s0.reg base + k)).val, by simp, ?_, ?_⟩
       · intro b hb
         obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb
         exact (s0.mem _).isLt
-      · simp [semv, ho]
+      · simp [semv, ho, RegionLen.val]
   | .mutCall len f args, n, hl, hv => by
     simp only [mutValLen, Option.some.injEq] at hl; subst hl
     simp only [SVal.valid] at hv

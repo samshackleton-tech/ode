@@ -1,6 +1,6 @@
 accord 1
 
 procedure spec
-    takes a: [8]u8
+    takes a: []u8
     may change a
-    ensures every i in 0..<8 has a[i] = old a[7 - i]
+    ensures every i in 0..<len(a) has a[i] = old a[len(a) - 1 - i]

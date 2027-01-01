@@ -1,0 +1,11 @@
+extern "C" fn prefix_sum(a) = "athjpqcmwlnro4v2rsvejzbxtoenfcyj4orfbmkisuhmn6f3v3kq" {
+    var s: u64 := 0
+    for i in 0..a.len
+        invariant s = (sum j in 0..<i of old a[j]) mod 2**64
+        invariant every k in 0..<i has a[k] = (sum j in 0..<k + 1 of old a[j]) mod 2**32
+        invariant every k in i..<len(a) has a[k] = old a[k]
+    {
+        s := s +% a[i]
+        a[i] := s
+    }
+}

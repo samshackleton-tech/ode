@@ -45,6 +45,9 @@ theorem num_ {i : Int} (h : i = x) : Is defs n env (.num i) (nat x) := .of fun k
   subst h; rw [evalSpec, ite_eq_left (Int.natCast_nonneg x)] at hv; cases hv; rfl
 theorem name_ {s : String} (h : env.lookup s = some w) : Is defs n env (.name s) w := .of fun k _ v hv => by
   rw [evalSpec, h] at hv; cases hv; rfl
+/-- An array of any length, of bytes: it has one byte for each of its elements. -/
+theorem bytes_ {s : String} {m : Nat} {f : Nat → Nat} (h : env.lookup s = some (.bytes ((List.range (m * 1)).map f))) : Is defs n env (.name s) (.bytes ((List.range m).map f)) :=
+  name_ (by rw [h, Nat.mul_one])
 
 /-! ## Operators -/
 

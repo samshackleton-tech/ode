@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "kcheck"))
 sys.path.insert(0, os.path.join(HERE, "..", "lang"))
 import ode
 from delivered import File              # (`instructions` is imported where it is used: an audit reads none)
+from ode2_acc import times
 
 
 def part(path, symbol):
@@ -478,21 +479,12 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     num_args = {arg for arg, kind in c['args'] if kind == 'number'}
     inout_args = set()
     for arg, kind in c["args"]:
-        m = re.fullmatch(r"(\w+) bytes", kind)
+        m = re.fullmatch(r"(\w+)(?: \* (\d+))? bytes", kind)
         if arg in num_args and arg not in written: out.append(f"arg {arg} number")
-        elif m and not m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {m.group(1)}")
-        elif m and not m.group(1).isdigit() and arg in written:
-            raise SystemExit(
-                f"statement: {name}: writable byte output `{arg}: {kind}` must have a fixed literal byte count "
-                f"(e.g. `{arg}: 512 bytes`), not a variable length `{m.group(1)}`"
-            )
-        elif m and m.group(1).isdigit() and arg in written:
-            if modes.get(arg) == "mut":
-                inout_args.add(arg)
-                out.append(f"arg {arg} inout {int(m.group(1))}")
-            else:
-                out.append(f"arg {arg} out {int(m.group(1))}")
-        elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
+        elif m:
+            if arg in written and modes.get(arg) == "mut": inout_args.add(arg)
+            use = "bytes" if arg not in written else "inout" if arg in inout_args else "out"
+            out.append(" ".join(["arg", arg, use, *filter(None, m.groups())]))      # (how many elements there are, and the bytes of each, if more than one)
         else: raise SystemExit(f"statement: {name}: an argument of a kind the verifier in Lean does not read yet: {arg}: {kind}")
     for what in c["needs"]:
         if not re.fullmatch(r"[a-z0-9]+", what): raise SystemExit(f"statement: the contract of {name} has a `needs` line the verifier in Lean does not read yet")
@@ -587,16 +579,8 @@ def contract_lines(c, name, consts=(), is_arm64=False):
                 f"statement: the contract of {name} has `ensures {leaf['name']} = ...`, "
                 f"but `{leaf['name']}` is not a parameter of `{name}` (use `ensures result = ...` for the return value)"
             )
-        m_fixed = re.fullmatch(r"(\d+) bytes", arg_kind)
-        if m_fixed is None:
-            if leaf["part"] is None:
-                raise SystemExit(
-                    f"statement: the contract of {name} has `ensures {leaf['name']} = ...` on `{arg_kind}`; "
-                    f"variable-length byte buffers require an explicit slice `ensures {leaf['name']}[lo .. hi] = ...`"
-                )
-            lo, hi = leaf["part"]
-        else:
-            lo, hi = leaf["part"] if leaf["part"] is not None else (("num", 0), ("num", int(m_fixed.group(1))))
+        count, _, each = arg_kind.removesuffix(" bytes").partition(" * ")
+        lo, hi = leaf["part"] or (("num", 0), times(int(each or 1), ("num", int(count)) if count.isdigit() else ("name", count)))
         out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(leaf['expr'], scope)}")
     if isinstance(c["stack"], int):
         out.append(f"stack {c['stack']}")

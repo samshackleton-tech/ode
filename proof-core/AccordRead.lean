@@ -459,9 +459,9 @@ def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecF
 /-! ## From the text to the definitions of a contract -/
 
 mutual
-  /-- An expression and all expressions in it. -/
+  /-- An expression and all expressions in it. (`a.len` has no array in it: it says nothing of what the array holds.) -/
   def nodes (e : OExpr) : List OExpr := e :: match e with
-    | .num _ | .bool _ | .ident _ | .const _ _ => []
+    | .num _ | .bool _ | .ident _ | .const _ _ | .field (.ident _) "len" => []
     | .un _ a | .field a _ => nodes a
     | .bin _ a b | .index a b | .letx _ _ a b => nodes a ++ nodes b
     | .slice a b c | .comp a _ b c | .ifx a b c => nodes a ++ nodes b ++ nodes c

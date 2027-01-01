@@ -54,13 +54,10 @@ pub fn is_aligned(ctx: &FnCtx<'_>, row: &Row, al: &Int) -> bool {
     true
 }
 
-pub fn find_in_runs(addr: &Row, runs: &[(String, usize, usize)]) -> Option<(usize, Row, usize)> {
-    for (idx_r, (_, r_idx, cnt)) in runs.iter().enumerate() {
-        if addr.coeff_is_one(*r_idx) {
-            return Some((idx_r, r_sub(addr, &r_var(*r_idx)), *cnt));
-        }
-    }
-    None
+/// The run given to write that an address counts from, and how far in it the address lies.
+pub fn find_in_runs(ctx: &FnCtx<'_>, addr: &Row) -> Option<(usize, Row)> {
+    let w = ctx.outs_list.iter().position(|o| addr.coeff_is_one(o.base))?;
+    Some((w, r_sub(addr, &r_var(ctx.outs_list[w].base))))
 }
 
 pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
@@ -167,7 +164,7 @@ pub fn sym_load_words(
             if !readable(ctx, Area::Out(w)) {
                 return Err("a read of a run given only to write".to_string());
             }
-            if !within(c, ctx.outs_list[w].2) {
+            if !ctx.out_size(w).is_some_and(|n| within(c, n)) {
                 return Err(format!("{bytes} bytes that are not whole words of a run given to write"));
             }
             st.touch_part(ctx, w, &Int::from(c), &(Int::from(c) + bytes));

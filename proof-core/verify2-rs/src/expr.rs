@@ -545,10 +545,8 @@ pub fn read_in_run_span(
     assumed: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
-    let Some(&(_, _, n)) = ctx.outs_list.get(k) else {
-        return Err("no such mutable run of bytes".to_string());
-    };
-    read_base_span(st, &SpecVal::InRun(k), &r_const_u64(n as u64), o, w, assumed, stream)
+    let len = ctx.outs_list.get(k).ok_or("no such mutable run of bytes")?.len;
+    read_base_span(st, &SpecVal::InRun(k), &len.row(), o, w, assumed, stream)
 }
 
 pub(crate) fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
@@ -710,7 +708,7 @@ fn within(st: &SymState, r: &Row, most: Int, stream: &mut ProofStream<'_>) -> Re
 
 /// An array of `n` bytes with the `w` bytes from the place `o` on replaced, each by what is left when what the bytes before it leave is divided by 256. The last
 /// one is all that is left: the number has no more bytes. (`Core.putBytes`)
-fn put_wide(st: &mut SymState, n: usize, mut cur: SpecVal, o: &Row, w: usize, v: &Row, stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
+fn put_wide(st: &mut SymState, n: u128, mut cur: SpecVal, o: &Row, w: usize, v: &Row, stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
     let (m, mut v) = (Int::from(256), v.clone());
     for k in 0..w {
         let last = k + 1 == w;
@@ -731,7 +729,7 @@ fn put_wide(st: &mut SymState, n: usize, mut cur: SpecVal, o: &Row, w: usize, v:
 }
 
 /// An array of `n` bytes with places replaced: `[place, value, ...]`, a place being that of one byte, or of so many (`place_of`). (`Core.applyPuts`)
-fn apply_puts(st: &mut SymState, n: usize, mut cur: SpecVal, ps: &[SpecVal], stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
+fn apply_puts(st: &mut SymState, n: u128, mut cur: SpecVal, ps: &[SpecVal], stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
     let mut rest = ps;
     while !rest.is_empty() {
         let [place, SpecVal::Row(v), more @ ..] = rest else { return Err("a list with places replaced expects index-value pairs".to_string()) };
@@ -1188,7 +1186,7 @@ fn cut_out(ctx: &FnCtx<'_>, v: &SpecVal, lo: &Row, hi: &Row) -> Result<SpecVal, 
     if a.is_negative() || a > b || *b > Int::from(n) {
         return Err("a part that is not within its list".to_string());
     }
-    let count = (b - a).to_usize().ok_or("a part that is not within its list")?;
+    let count = (b - a).to_u128().ok_or("a part that is not within its list")?;
     let node = |parts: &[&str]| SExpr::List(parts.iter().map(|p| SExpr::Atom(p.to_string())).collect());
     let at = SExpr::List(vec![SExpr::Atom("bin".to_string()), SExpr::Atom("+".to_string()), node(&["num", &a.to_string()]), node(&["name", "x"])]);
     let body = SExpr::List(vec![SExpr::Atom("index".to_string()), node(&["name", "a"]), at]);
@@ -1334,12 +1332,12 @@ pub fn uses(e: &SExpr, f: &str) -> bool {
 pub fn given_word(ctx: &FnCtx<'_>, st: &SymState, v: &SpecVal, o: &Row, size: usize) -> Option<(usize, usize, usize)> {
     let base = match v {
         SpecVal::Buf(a) => *ctx.arg_reg_idx_by_name.get(a)?,
-        SpecVal::InRun(w) => ctx.outs_list.get(*w)?.1,
+        SpecVal::InRun(w) => ctx.outs_list.get(*w)?.base,
         _ => return None,
     };
     let c = number(o)?.to_usize()?;
     let (k, r) = (c / 4, c % 4);
-    (r + size <= 4 && k < ctx.mut_val_len(v)? / 4 && st.tab.find(&WordNode::Input(base, k)).is_some()).then_some((base, k, r))
+    (r + size <= 4 && (k as u128) < ctx.mut_val_len(v)? / 4 && st.tab.find(&WordNode::Input(base, k)).is_some()).then_some((base, k, r))
 }
 
 /// `size` bytes from `o` on of an array that is not a changed one, as a number, the lowest first, where they can be read at once. Those of a word that the
@@ -1529,7 +1527,7 @@ fn own_call(f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut Pr
         let SpecVal::Row(r) = v else { return Err(not_here()) };
         fits(st, r, elem, stream)?;
     }
-    Ok(SpecVal::Made(indexed(SpecVal::Items(vs.clone()), vs.len(), elem)))
+    Ok(SpecVal::Made(indexed(SpecVal::Items(vs.clone()), vs.len() as u128, elem)))
 }
 
 /// The array that a definition gives back as it was given (`words(b)` is `b`). (`Core.sameArray`)
@@ -1709,7 +1707,11 @@ pub(crate) fn eval_sexpr_mode(
                             return Ok((SpecVal::Row(slen.clone()), None));
                         }
                         SpecVal::Items(l) => return Ok((SpecVal::Row(r_const_u64(l.len() as u64)), None)),
-                        SpecVal::InRun(_) | SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_) => {
+                        SpecVal::InRun(w) => {
+                            let run = ctx.outs_list.get(*w).ok_or("no such mutable run of bytes")?;
+                            return Ok((SpecVal::Row(run.len.row()), None));
+                        }
+                        SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_) => {
                             if let Some(n) = ctx.mut_val_len(&args[0]) {
                                 return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
                             }
@@ -2646,7 +2648,7 @@ fn span_var(ctx: &FnCtx<'_>, st: &SymState, r: usize, off: usize, w: usize) -> O
     let at = r_const_u64(off as u64);
     let given = |src: &SpecVal| match src {
         SpecVal::Buf(name) => ctx.arg_reg_idx_by_name.get(name) == Some(&r),
-        SpecVal::InRun(k) => ctx.outs_list.get(*k).is_some_and(|o| o.1 == r),
+        SpecVal::InRun(k) => ctx.outs_list.get(*k).is_some_and(|o| o.base == r),
         _ => false,
     };
     st.spans.iter().find(|(_, src, o, w2)| *w2 == w && *o == at && given(src)).map(|(v, ..)| r_var(*v))
@@ -2756,12 +2758,13 @@ fn w_put_words(tab: &WordTab, st: &SymState, mut words: Vec<WVal>, puts: &[SExpr
 fn on_words(ctx: &FnCtx<'_>, v: &SpecVal) -> WVal {
     match v {
         SpecVal::Row(r) => WVal::Num(r.clone()),
-        SpecVal::InRun(w) => ctx.outs_list.get(*w).map_or(WVal::Other, |&(_, r, n)| WVal::Run(r, n)),
+        SpecVal::InRun(w) => ctx.out_size(*w).map_or(WVal::Other, |n| WVal::Run(ctx.outs_list[*w].base, n)),
         SpecVal::Buf(name) => {
             let given = ctx.arg_reg_idx_by_name.get(name).and_then(|r| ctx.regions_list.iter().find(|(base, _)| base == r));
             given.map_or(WVal::Other, |&(r, len)| match len {
                 RegionLen::Const(n) => WVal::Run(r, n),
-                RegionLen::Reg(_) => WVal::Region(r, len),
+                RegionLen::Reg(_, 1) => WVal::Region(r, len),
+                RegionLen::Reg(..) => WVal::Other,
             })
         }
         _ => WVal::Other,
@@ -3510,7 +3513,7 @@ pub fn key_of(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<FlatKey> {
         SpecVal::Row(r) => FlatKey::Num(r.clone()),
         SpecVal::Buf(a) => FlatKey::Span(base(a)?, r_const_i64(0), ctx.buf_len.get(a)?.clone()),
         SpecVal::Slice(a, off, len) => FlatKey::Span(base(a)?, off.clone(), len.clone()),
-        SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|&(_, b, n)| FlatKey::Span(b, r_const_i64(0), r_const_u64(n as u64)))?,
+        SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|o| FlatKey::Span(o.base, r_const_i64(0), o.len.row()))?,
         _ => return None,
     })
 }
@@ -3548,19 +3551,17 @@ pub fn pop_next(stream: &mut ProofStream<'_>) {
     }
 }
 
-pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
-    ctx.outs_list
-        .iter()
-        .enumerate()
-        .find(|(_, (onm, _, _))| onm == run_nm)
-        .map(|(idx, &(_, _, out_n))| (idx, out_n))
+/// The run given to write of that name: which it is, and its length. (`Core.findOutNamed`)
+pub(crate) fn find_out_run(ctx: &FnCtx<'_>, name: &str) -> Option<(usize, RegionLen)> {
+    let w = ctx.outs_list.iter().position(|o| o.name == name)?;
+    Some((w, ctx.outs_list[w].len))
 }
 
 /// The terms of the words that a value is; of a copy of an input, only where it is no longer than what the function writes.
 /// (`Core.promisedWords`)
 fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>> {
     if let WVal::Run(_, n) | WVal::Part(_, _, n) = &v {
-        ctx.outs_list.iter().find(|o| *n <= o.2)?;
+        (0..ctx.outs_list.len()).filter_map(|w| ctx.out_size(w)).find(|size| n <= size)?;
     }
     word_ids(&st.tab, st, &to_words(ctx, &st.tab, st, v)?)
 }
@@ -3574,7 +3575,7 @@ pub(crate) fn words_stand_at(ctx: &FnCtx<'_>, names: &HashMap<String, WVal>, st:
 
 /// All the promised bytes occupy the specified words of the output. (`Core.symEnsureBytesW`)
 pub fn check_ensure_bytes_w(ctx: &FnCtx<'_>, st: &SymState, (run, lo, hi, value): &(String, SExpr, SExpr, SExpr)) -> bool {
-    let (None, Some((w, n)), Some(a), Some(b)) = (&ctx.fn_decl.result, find_out_run(ctx, run), sexpr_num(lo), sexpr_num(hi)) else { return false };
+    let (None, Some((w, RegionLen::Const(n))), Some(a), Some(b)) = (&ctx.fn_decl.result, find_out_run(ctx, run), sexpr_num(lo), sexpr_num(hi)) else { return false };
     a % 4 == 0 && a <= b && (b - a) % 4 == 0 && b <= n && words_stand_at(ctx, &w_env(ctx), st, (Area::Out(w), &Int::from(a), b - a), value)
 }
 
@@ -3699,7 +3700,7 @@ pub fn eval_mut<'e>(
     match items.first().and_then(|x| x.as_atom()).unwrap_or("") {
         "name" | "slice" => match eval_sexpr(ctx, e, env, st, Some(stream))? {
             SpecVal::Call(..) => Err("a mutable byte-list expression expects a byte list".to_string()),
-            v if ctx.mut_val_len(&v) == Some(n) => Ok(Followed::Value(v)),
+            v if ctx.has_len(&v, n) => Ok(Followed::Value(v)),
             _ => Err("a mutable byte-list expression expects a byte list of the run's length".to_string()),
         },
         "let" if items.len() == 4 => {
@@ -3748,7 +3749,7 @@ pub fn eval_mut<'e>(
             let Followed::Value(base) = base else {
                 return Err("places are replaced in what is a list in the end: say the list with the new things in it".to_string());
             };
-            apply_puts(st, n, base, &ps, stream).map(Followed::Value)
+            apply_puts(st, n as u128, base, &ps, stream).map(Followed::Value)
         }
         "call" if items.len() >= 2 => {
             let f = items[1].as_atom().ok_or("malformed call name")?;
@@ -3765,8 +3766,8 @@ pub fn eval_mut<'e>(
                     if def.params.len() != vs.len() {
                         return Err(format!("{f} takes another number of things"));
                     }
-                    let itself = same_array(def, &vs).filter(|v| ctx.mut_val_len(v) == Some(n));
-                    Ok(Followed::Value(itself.unwrap_or_else(|| SpecVal::MutCall(n, f.to_string(), vs.into()))))
+                    let itself = same_array(def, &vs).filter(|v| ctx.has_len(v, n));
+                    Ok(Followed::Value(itself.unwrap_or_else(|| SpecVal::MutCall(n as u128, f.to_string(), vs.into()))))
                 }
                 MutMode::Spec(act_base) => {
                     let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
@@ -3775,7 +3776,7 @@ pub fn eval_mut<'e>(
                         return Err(format!("{f} takes another number of things"));
                     }
                     if let SpecVal::MutCall(n2, f2, vs2) = act_base {
-                        if *n2 == n && f2 == f && vs2.len() == vs.len() {
+                        if *n2 == n as u128 && f2 == f && vs2.len() == vs.len() {
                             if mut_args_plain_eq(&st.facts, vs2, &vs) {
                                 return Ok(Followed::Value(act_base.clone()));
                             }

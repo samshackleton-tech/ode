@@ -14,7 +14,7 @@ in it is the one with this ID.
 
 namespace Gate
 open Ode
-open InLean (cons_ nil_ name_)
+open InLean (cons_ nil_ name_ bytes_)
 
 /-! ## What stands where: the register of an argument is another on AArch64 (`arm`) than on x86-64 -/
 
@@ -81,7 +81,7 @@ def ElfSoundOut (arm : Bool) (initial final : State) : Prop :=
 theorem elf_observed {arm : Bool} {initial final : State} (post : (GateElf.order arm).post GateElf.text initial final) : ElfSoundOut arm initial final := by
   have out : elfOutBytes arm initial final = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) :=
     Receipt.leaves post (.head _) (by cases arm <;> decide)
-      (InLean.Is.of_value fun _ => GateElf.f38.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_)))
+      (InLean.Is.of_value fun _ => GateElf.f38.said _ _ (by cases arm <;> exact cons_ (bytes_ rfl) (cons_ (name_ rfl) nil_)))
   exact ⟨out, fun ok => by rw [out] at ok ⊢; exact GateElf.elfGateOut_sound _ _ (by simp [elfWantBytes]) ok⟩
 
 /-- The receipt for `elf_gate`. -/
@@ -104,7 +104,7 @@ def B3SoundOut (arm : Bool) (initial final : State) : Prop :=
 theorem b3_observed {arm : Bool} {initial final : State} (post : (GateBlake3.order arm).post GateBlake3.text initial final) : B3SoundOut arm initial final := by
   have out : b3OutBytes arm initial final = GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) :=
     Receipt.leaves post (.head _) (by cases arm <;> decide)
-      (InLean.Is.of_value fun _ => GateBlake3.f38.said _ _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
+      (InLean.Is.of_value fun _ => GateBlake3.f38.said _ _ _ (by cases arm <;> exact cons_ (bytes_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
   refine ⟨out, fun inside most => out.trans (GateBlake3.b3SliceDigest_eq_blake3 _ (fun b m => ?_) _ _ inside most)⟩
   obtain ⟨k, _, rfl⟩ := List.mem_map.mp m
   exact (initial.mem _).isLt

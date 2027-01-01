@@ -1852,18 +1852,12 @@ theorem spanVar_sound (H : Holds ctx s0 ρ s st) {r off w v : Nat}
   | inRun k =>
     simp only [Bool.and_eq_true, beq_iff_eq] at hp
     obtain ⟨⟨rfl, rfl⟩, hreg⟩ := hp
-    obtain ⟨n, f, ⟨bs, hn, _, hs, _, _, rfl⟩, ho, hin, _, hv⟩ := H.spans v' (.inRun k) (Lin.const off) w' hm
-    obtain ⟨⟨name, base, m⟩, hr, rfl⟩ := Option.map_eq_some_iff.mp hreg
-    simp only [mutValLen, hr, Option.map_some, Option.some.injEq] at hn; subst hn
-    simp only [semv, hr, Val.bytes, Val.list.injEq] at hs
-    have hbs : bs = (List.range m).map fun k => (s0.mem (s0.reg base + k)).val :=
-      ((List.map_inj_right (f := fun b : Nat => Val.int b) fun a b e => by injection e with e; exact Int.ofNat.inj e).mp hs).symm
-    subst hbs
-    rw [ev_const, Int.toNat_natCast] at hv
-    rw [ev_const] at hin
-    rw [hv, loadN_congr (g := fun k => (s0.mem (s0.reg base + k)).val) w' fun j hj => ?_, loadN_shift]
-    simp only [List.getD_eq_getElem?_getD]
-    rw [List.getElem?_map, List.getElem?_range (by omega)]; rfl
+    obtain ⟨n, f, hs, _, _, _, hv⟩ := H.spans v' (.inRun k) (Lin.const off) w' hm
+    obtain ⟨_, base, _, hr, rfl, rfl⟩ := hs
+    rw [hr] at hreg
+    have hb : base = r := by simpa using hreg
+    rw [ev_const, Int.toNat_natCast, hb, loadN_shift] at hv
+    exact hv
   | _ => simp at hp
 
 private theorem byteVar_sound (H : Holds ctx s0 ρ s st) {r off v : Nat}
@@ -3047,23 +3041,6 @@ end
 
 /-! ## The names of the contract, and the `ensures` -/
 
-theorem inoutsIn_tail {y : String × Nat × Nat} (a : String × Kind) (r : Nat) {args : List (String × Kind)} {regs : List Nat}
-    (m : y ∈ inoutsIn args regs) : y ∈ inoutsIn (a :: args) (r :: regs) := by
-  obtain ⟨n, k⟩ := a
-  cases k <;> simp [inoutsIn, m]
-
-theorem regionsIn_tail (c : Contract) {y : Nat × RegionLen} (a : String × Kind) (r : Nat) {args : List (String × Kind)} {regs : List Nat}
-    (m : y ∈ regionsIn c args regs) : y ∈ regionsIn c (a :: args) (r :: regs) := by
-  obtain ⟨n, k⟩ := a
-  cases k with
-  | bytes len =>
-    simp only [regionsIn]
-    cases c.regOf len with
-    | none => exact m
-    | some l => exact List.mem_cons_of_mem _ m
-  | bytesConst _ => exact List.mem_cons_of_mem _ m
-  | number | out _ | inout _ => simpa [regionsIn] using m
-
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
 variable {look : Tab} [Looks look s.terms]
@@ -3081,14 +3058,23 @@ theorem SVal.onWords_sound (H : Holds ctx s0 ρ s st) {T : List Node} (v : SVal)
     | some bl =>
       obtain ⟨r, l⟩ := bl
       simp only [runBytes, Val.bytes, List.map_map]
-      cases l with
-      | const n => exact .run r n fun _ _ => (s0.mem _).isLt
-      | reg l => exact .region r l (H.entry l ((regions_lt (List.mem_of_getElem? h)).2 l rfl)) fun _ _ => (s0.mem _).isLt
+      split
+      · next e => cases e; exact .run r _ fun _ _ => (s0.mem _).isLt
+      · next e =>
+        cases e
+        simp only [RegionLen.val, Nat.mul_one]
+        exact .region r _ (H.entry _ ((regions_lt (List.mem_of_getElem? h)).2 _ _ rfl)) fun _ _ => (s0.mem _).isLt
+      · exact .other _
   | inRun w =>
     simp only [SVal.onWords, semv]
     cases h : ctx.contract.outs[w]? with
     | none => exact .other _
-    | some o => simp only [Val.bytes, List.map_map]; exact .run _ _ fun _ _ => (s0.mem _).isLt
+    | some o =>
+      obtain ⟨_, r, l⟩ := o
+      simp only [runBytes, Val.bytes, List.map_map]
+      cases l with
+      | const n => exact .run r n fun _ _ => (s0.mem _).isLt
+      | reg _ _ => exact .other _
   | _ => exact .other _
 
 /-- The names, where words are spoken of, stand for what they stand for. -/
@@ -3220,9 +3206,9 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0) {e : Ensure} 
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨a0, a4, ab, b4, bn⟩, hs⟩ := h
     obtain ⟨rr, _, hw⟩ := findOutNamed_spec hfo
-    have hw' : ctx.contract.outs[w]? = some (e.run, rr, n) := by simpa using hw
+    have hw' : ctx.contract.outs[w]? = some (e.run, rr, .const n) := by simpa using hw
     obtain ⟨bs, val, len, hm⟩ := wordsStandAt_sound E H wf (wenv_sound H) hs
-    refine ⟨rr, n, a, b, bs, List.mem_of_getElem? hw', ⟨1, by simp [hlo, evalSpec]; omega⟩, ⟨1, by simp [hhi, evalSpec]; omega⟩, henv_eq ▸ val, a0, by omega, bn, ?_⟩
+    refine ⟨rr, .const n, a, b, bs, List.mem_of_getElem? hw', ⟨1, by simp [hlo, evalSpec]; omega⟩, ⟨1, by simp [hhi, evalSpec]; omega⟩, henv_eq ▸ val, a0, by omega, bn, ?_⟩
     intro k hk
     obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp (hm k hk)
     rw [hmem, e, Area.addr, Area.base, hw']; congr 2; dsimp only; omega

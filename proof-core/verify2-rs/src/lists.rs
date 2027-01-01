@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Row};
 use crate::accord_read::{atom, s_name, s_num, slist};
 use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_byte_array, is_native, uses, CondVal, Followed, MutMode, LIST};
-use crate::memory::{Area, Piece, Says};
+use crate::memory::{number, Area, Piece, Says};
 use crate::outputs::NO_LIST;
 use crate::parser::{DefDecl, ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
@@ -20,7 +20,7 @@ pub struct Each {
     pub env: Vec<(String, SpecVal)>,
     pub x: String,
     pub body: SExpr,
-    pub count: usize,
+    pub count: u128,
     pub elem: usize,
 }
 
@@ -28,8 +28,8 @@ pub struct Each {
 pub type Use = (String, Rc<[SpecVal]>);
 
 impl Each {
-    pub fn bytes(&self) -> usize {
-        self.count.saturating_mul(self.elem)
+    pub fn bytes(&self) -> u128 {
+        self.count.saturating_mul(self.elem as u128)
     }
 
     /// Is something that the list is made of a list written out? (Its things are then known by their numbers only.)
@@ -82,9 +82,9 @@ pub fn in_order(env: &HashMap<String, SpecVal>) -> Vec<(String, SpecVal)> {
 }
 
 /// The number of `(num N)`, where it is no less than zero.
-fn count_of(e: &SExpr) -> Option<usize> {
+fn count_of(e: &SExpr) -> Option<u128> {
     match e.as_list()? {
-        [num, n] if num.as_atom() == Some("num") => parse_int(n.as_atom()?).ok()?.to_usize(),
+        [num, n] if num.as_atom() == Some("num") => parse_int(n.as_atom()?).ok()?.to_u128(),
         _ => None,
     }
 }
@@ -136,7 +136,7 @@ fn list_if(x: &str, k: usize, xs: &[SExpr]) -> Option<SExpr> {
 
 /// The parts of `[b for x in 0..n]`, a list made thing by thing, of numbers of `of` bytes each: `x`, the number that thing `x` is, how many there are, and how
 /// many bytes each. (`Core.thingsOf`)
-fn things_of(of: usize, e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
+fn things_of(of: usize, e: &SExpr) -> Option<(&str, SExpr, u128, usize)> {
     match e.as_list()? {
         [each, b, x, lo, n] if each.as_atom() == Some("each") && count_of(lo) == Some(0) => Some((x.as_atom()?, b.clone(), count_of(n)?, of)),
         _ => None,
@@ -144,12 +144,12 @@ fn things_of(of: usize, e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
 }
 
 /// A list made thing by thing (`each`) or a non-empty written list (`list`) of such numbers. (`Core.thingsListOf`)
-fn things_list_of(of: usize, e: &SExpr) -> Option<(String, SExpr, usize, usize)> {
+fn things_list_of(of: usize, e: &SExpr) -> Option<(String, SExpr, u128, usize)> {
     if let Some([tag, xs @ ..]) = e.as_list() {
         if tag.as_atom() == Some("list") && !xs.is_empty() {
             let x = fresh_idx(xs)?;
             let b = list_if(&x, 0, xs)?;
-            return Some((x, b, xs.len(), of));
+            return Some((x, b, xs.len() as u128, of));
         }
     }
     things_of(of, e).map(|(x, b, n, eb)| (x.to_string(), b, n, eb))
@@ -158,13 +158,13 @@ fn things_list_of(of: usize, e: &SExpr) -> Option<(String, SExpr, usize, usize)>
 /// What `le_bytes`, which gives bytes, is given: a list of the same bytes, and how many bytes each of its numbers is. (`Core.givenOf`)
 fn given_of<'e>(of: usize, f: &str, args: &'e [SExpr]) -> Option<(usize, &'e SExpr)> {
     match (of, f, args) {
-        (BYTES, "le_bytes", [size, e]) => count_of(size).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|size| (size, e)),
+        (BYTES, "le_bytes", [size, e]) => count_of(size).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|size| (size as usize, e)),
         _ => None,
     }
 }
 
 /// The parts of a text of bytes that is a list made thing by thing, or the bytes of one. (`Core.thingByThing`)
-pub fn thing_by_thing(e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
+pub fn thing_by_thing(e: &SExpr) -> Option<(&str, SExpr, u128, usize)> {
     match parts(e) {
         ("call", [f, args @ ..]) => given_of(BYTES, f.as_atom()?, args).and_then(|(of, e)| things_of(of, e)),
         _ => things_of(BYTES, e),
@@ -172,7 +172,7 @@ pub fn thing_by_thing(e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
 }
 
 /// Like `thing_by_thing`, also accepting a non-empty written list (`list`) for call postconditions. (`Core.thingByThingList`)
-pub fn thing_by_thing_list(e: &SExpr) -> Option<(String, SExpr, usize, usize)> {
+pub fn thing_by_thing_list(e: &SExpr) -> Option<(String, SExpr, u128, usize)> {
     match parts(e) {
         ("call", [f, args @ ..]) => given_of(BYTES, f.as_atom()?, args).and_then(|(of, e)| things_list_of(of, e)),
         _ => things_list_of(BYTES, e),
@@ -194,15 +194,15 @@ pub fn made_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
 }
 
 /// How many things an array has, or a list written out. (`Core.SVal.count?`)
-fn count(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<usize> {
+fn count(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<u128> {
     match v {
-        SpecVal::Items(l) => Some(l.len()),
+        SpecVal::Items(l) => Some(l.len() as u128),
         v => ctx.mut_val_len(v),
     }
 }
 
 /// The list of `count` numbers of `elem` bytes each whose number `x` is thing `x` of this value.
-pub fn indexed(v: SpecVal, count: usize, elem: usize) -> Rc<Each> {
+pub fn indexed(v: SpecVal, count: u128, elem: usize) -> Rc<Each> {
     let body = slist(vec![atom("index"), s_name("a"), s_name("x")]);
     Rc::new(Each { env: vec![("a".to_string(), v)], x: "x".to_string(), body, count, elem })
 }
@@ -210,6 +210,19 @@ pub fn indexed(v: SpecVal, count: usize, elem: usize) -> Rc<Each> {
 /// Such a value as a list made thing by thing: number `x` is its thing `x`. (`Core.itself`)
 fn itself(ctx: &FnCtx<'_>, of: usize, v: &SpecVal) -> Option<Rc<Each>> {
     Some(indexed(v.clone(), count(ctx, v)?, of))
+}
+
+/// So many bytes has a list, at most, whose count is not written out: as many as memory has. (`Core.ANY`)
+pub const ANY: u128 = 1 << 64;
+
+/// An array whose length is given with it, as such a list of its bytes. Nothing is said of how many of its things there are. (`Core.ofGiven`)
+pub fn of_given(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<Rc<Each>> {
+    let given = match v {
+        SpecVal::InRun(w) => ctx.outs_list.get(*w)?.len.fixed().is_none(),
+        SpecVal::Buf(a) => number(ctx.buf_len.get(a)?).is_none(),
+        _ => false,
+    };
+    given.then(|| indexed(v.clone(), ANY, BYTES))
 }
 
 impl SpecVal {
@@ -273,10 +286,22 @@ fn is_value(e: &SExpr) -> bool {
     }
 }
 
+/// `[e for x in lo..hi]`, or the bytes of such a list: how many of them each element has, and the parts of the list. (`Core.SExpr.each?`)
+pub fn each_parts(e: &SExpr) -> Option<(usize, &[SExpr])> {
+    match parts(e) {
+        ("each", list @ [_, _, _, _]) => Some((BYTES, list)),
+        ("call", [f, args @ ..]) => given_of(BYTES, f.as_atom()?, args).and_then(|(of, e)| match parts(e) {
+            ("each", list @ [_, _, _, _]) => Some((of, list)),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 /// That `n` bytes from the place `at` on are the list which a definition makes, by its text, thing by thing. (`Core.listsBy`)
 pub fn lists_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], n: usize, at: i64) -> Option<Says> {
-    let given = made_by(ctx, f, args).filter(|l| l.bytes() == n).map(|l| (l, Some((f.to_string(), args.into()))));
-    let (list, by) = given.or_else(|| made_by_call(ctx, f, args).filter(|l| l.bytes() == n).map(|l| (l, None)))?;
+    let given = made_by(ctx, f, args).filter(|l| l.bytes() == n as u128).map(|l| (l, Some((f.to_string(), args.into()))));
+    let (list, by) = given.or_else(|| made_by_call(ctx, f, args).filter(|l| l.bytes() == n as u128).map(|l| (l, None)))?;
     Some(Says::Made(list, by, r_const_i64(at)))
 }
 
@@ -408,7 +433,7 @@ fn value_of(
     ctx: &FnCtx<'_>, no_list: &str, of: usize, env: &[(String, SpecVal)], st: &mut SymState, e: &SExpr, stream: &mut ProofStream<'_>,
 ) -> Result<Rc<Each>, String> {
     let v = eval_sexpr(ctx, e, &by_name(env), st, Some(stream))?;
-    itself(ctx, of, &v).ok_or_else(|| no_list.to_string())
+    itself(ctx, of, &v).or_else(|| of_given(ctx, &v).filter(|_| of == BYTES)).ok_or_else(|| no_list.to_string())
 }
 
 /// The list of such things that `e` is, as one made thing by thing; and, where a definition makes it so and gives its bytes, the use of that. `e` may be

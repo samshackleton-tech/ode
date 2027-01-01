@@ -761,7 +761,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
     List (String × SExpr) → List (String × Int × Nat) → List (Int × Row) → List (String × Int × Row) →
     EV (List (String × SExpr) × List (String × Int × Nat) × List (Int × Row) × List (String × Int × Row))
   | [], _, sub, outs, reads, allB => pure (sub, outs, reads, allB)
-  | (x, .out n) :: more, r :: regs, sub, outs, reads, allB =>
+  | (x, .array .out (.const n)) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv =>
       match rowSpOff rv with
@@ -771,7 +771,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
         else evErr s!"exec-verify: callee `out` arg `{x}` outside active stack frame"
       | none => evErr s!"exec-verify: callee `out` arg `{x}` not at constant stack offset"
     | none => evErr s!"exec-verify: callee `out` arg `{x}` register unknown"
-  | (x, .bytes lenNm) :: more, r :: regs, sub, outs, reads, allB =>
+  | (x, .array .read (.given lenNm 1)) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r, c.regOf lenNm with
     | some rv, some lr =>
       match rowSpOff rv, s.getReg lr with
@@ -796,7 +796,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
             | none => evErr s!"exec-verify: callee slice `{x}` has no matching stdinSlice span"
       | _, _ => evErr s!"exec-verify: callee slice `{x}` address/length unknown"
     | _, _ => evErr s!"exec-verify: callee slice `{x}` register unknown"
-  | (x, .bytesConst n) :: more, r :: regs, sub, outs, reads, allB =>
+  | (x, .array .read (.const n)) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv =>
       match rowSpOff rv with
@@ -840,7 +840,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (St
         match e.value with
         | .call g (.cons (.name srcNm) .nil) =>
           if isIdentityByteDef defs g outSz && g != "len" && !own.contains g &&
-             c.args.any (fun (y, k) => y == srcNm && match k with | .bytesConst m => m == outSz | _ => false) then
+             c.args.any (fun (y, k) => y == srcNm && match k with | .array .read (.const m) => m == outSz | _ => false) then
             sub.lookup srcNm
           else none
         | _ => none

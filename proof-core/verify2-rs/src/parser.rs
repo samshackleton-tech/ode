@@ -55,13 +55,36 @@ impl SExpr {
     }
 }
 
+/// What a function does with an array that it is given: it only reads it; it writes it, and does not read what was there; or it reads and writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Read,
+    Out,
+    Inout,
+}
+
+/// How many bytes an array has: a number that is written out, or so many for each of as many elements as the number argument of this name says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Extent {
+    Const(usize),
+    Given(String, usize),
+}
+
+impl Extent {
+    /// The number, where it is written out.
+    pub fn fixed(&self) -> Option<usize> {
+        match self {
+            Extent::Const(n) => Some(*n),
+            Extent::Given(..) => None,
+        }
+    }
+}
+
+/// An argument: a number, or the address of so many bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArgKind {
     Number,
-    Bytes(String),
-    BytesConst(usize),
-    Out(usize),
-    Inout(usize),
+    Array(Mode, Extent),
 }
 
 #[derive(Clone, Debug)]
@@ -122,10 +145,7 @@ pub struct FnDecl {
 impl FnDecl {
     /// Does scalar parameter `name` name the length of a declared region (`a: name bytes`)?
     pub fn is_region_len(&self, name: &str) -> bool {
-        self.args.iter().any(|a| match &a.kind {
-            ArgKind::Bytes(l) => l == name,
-            _ => false,
-        })
+        self.args.iter().any(|a| matches!(&a.kind, ArgKind::Array(_, Extent::Given(l, _)) if l == name))
     }
 
     /// Are the definitions that `asks` may use those of `defs` (or none)? (`Contract.asksOk`)
@@ -471,22 +491,18 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             }
         });
 
+    let extent = w.clone().then(s1.clone().ignore_then(w.clone()).or_not()).try_map(|(tok, each): (String, Option<String>), span| {
+        let each = each.map_or(Some(1), |w| w.parse().ok().filter(|w| matches!(w, 2 | 4 | 8)));
+        match (tok.bytes().all(|b| b.is_ascii_digit()), each) {
+            (true, Some(1)) => tok.parse().map(Extent::Const).map_err(|_| Rich::custom(span, "a length that is out of range")),
+            (false, Some(each)) => Ok(Extent::Given(tok, each)),
+            _ => Err(Rich::custom(span, "how many bytes an array has is not read")),
+        }
+    });
+    let mode = choice((kw("bytes").to(Mode::Read), kw("out").to(Mode::Out), kw("inout").to(Mode::Inout)));
     let arg_kind = choice((
         kw("number").to(ArgKind::Number),
-        kw("bytes")
-            .ignore_then(s1.clone())
-            .ignore_then(w.clone())
-            .try_map(|tok: String, span| {
-                if !tok.is_empty() && tok.bytes().all(|b| b.is_ascii_digit()) {
-                    tok.parse::<usize>()
-                        .map(ArgKind::BytesConst)
-                        .map_err(|_| Rich::custom(span, "bytes constant length out of range"))
-                } else {
-                    Ok(ArgKind::Bytes(tok))
-                }
-            }),
-        kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Out),
-        kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Inout),
+        mode.then_ignore(s1.clone()).then(extent).map(|(mode, bytes)| ArgKind::Array(mode, bytes)),
     ));
     let arg_rec = kw("arg")
         .ignore_then(s1.clone())
@@ -757,7 +773,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
 
     let empty = HashSet::new();
     for f in &mut fns {
-        let ask_known = |x: &str| f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Out(_)));
+        let ask_known = |x: &str| f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Array(Mode::Out, _)));
         if !f.asks.iter().all(|e| crate::state::sexpr_is_assert_ok(e, &ask_known)) {
             return Err(format!("an `ask` of `{}` that is no comparison of what it is given", f.name));
         }
@@ -773,7 +789,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
 /// What a function promises beside equations speaks of what it is given, at entry, and of its result.
 pub fn check_post_facts(f: &FnDecl) -> Result<(), String> {
     for (x, run, off, sz) in &f.places {
-        let inside = |a: &FnArg| a.name == *run && matches!(a.kind, ArgKind::Out(n) | ArgKind::Inout(n) if off.checked_add(*sz).is_some_and(|end| end <= n));
+        let inside = |a: &FnArg| a.name == *run && matches!(a.kind, ArgKind::Array(Mode::Out | Mode::Inout, Extent::Const(n)) if off.checked_add(*sz).is_some_and(|end| end <= n));
         if !f.args.iter().any(inside) || !matches!(sz, 1 | 2 | 4 | 8) || f.args.iter().any(|a| a.name == *x) {
             return Err(format!("no such place in what `{}` writes: `{x}`", f.name));
         }
@@ -789,7 +805,7 @@ pub fn check_post_facts(f: &FnDecl) -> Result<(), String> {
     if let Some(name) = results.iter().find(|r| f.args.iter().any(|a| a.name == **r)) {
         return Err(format!("parameter `{name}` collides with return name in `postfact` of `{}`", f.name));
     }
-    let known = |x: &str| results.contains(&x) || f.places.iter().any(|p| p.0 == x) || f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Out(_)));
+    let known = |x: &str| results.contains(&x) || f.places.iter().any(|p| p.0 == x) || f.args.iter().any(|a| a.name == x && !matches!(a.kind, ArgKind::Array(Mode::Out, _)));
     if !f.post_facts.iter().all(|e| crate::state::sexpr_is_assert_ok(e, &known)) {
         return Err(format!("a `postfact` of `{}` that is no comparison of what it is given, of its result and of places in what it writes", f.name));
     }
@@ -1520,18 +1536,24 @@ q 1 2
     }
 
     #[test]
-    fn bytes_const_decoded_once_and_rejects_overflow() {
+    fn lengths_decoded_once_and_rejects_overflow() {
         let ok_stmt = "\
 fn f
 machine x86-64
 arg buf bytes 16
 arg n number
 arg dyn bytes n
+arg to out n
+arg wide inout n 4
 i 0 1 .ret
 ";
         let st = parse_statement_str(ok_stmt).unwrap();
-        assert_eq!(st.fns[0].args[0].kind, ArgKind::BytesConst(16));
-        assert_eq!(st.fns[0].args[2].kind, ArgKind::Bytes("n".to_string()));
+        let kinds: Vec<_> = st.fns[0].args.iter().map(|a| a.kind.clone()).collect();
+        let given = |mode, each| ArgKind::Array(mode, Extent::Given("n".to_string(), each));
+        assert_eq!(kinds, [ArgKind::Array(Mode::Read, Extent::Const(16)), ArgKind::Number, given(Mode::Read, 1), given(Mode::Out, 1), given(Mode::Inout, 4)]);
+        for size in ["16 4", "n 3", "n 1", "n 4 4"] {
+            assert!(parse_statement_str(&ok_stmt.replace("n 4", size)).is_err(), "{size}");
+        }
 
         let bad_stmt = "\
 fn g
@@ -1540,6 +1562,6 @@ arg buf bytes 99999999999999999999999999999
 i 0 1 .ret
 ";
         let err = parse_statement_str(bad_stmt).unwrap_err();
-        assert!(err.contains("bytes constant length out of range"), "unexpected err: {err}");
+        assert!(err.contains("a length that is out of range"), "unexpected err: {err}");
     }
 }

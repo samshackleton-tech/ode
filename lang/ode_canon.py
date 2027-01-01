@@ -559,7 +559,7 @@ class _Canon2:
                 for e in _split_conj(cl.items):
                     e2 = self.rw(e, env)
                     said, part = format_expr(e2), promised_part(e2)
-                    ensures.append((*part[:2], said) if part else (said, 0, said))
+                    ensures.append((part[0], len(ensures), said) if part else (said, 0, said))      # (the parts of an array stand in its order)
             elif cl.kind == "reveal":
                 for e in cl.items:
                     reveals.append(format_expr(self.rw(e, env)))

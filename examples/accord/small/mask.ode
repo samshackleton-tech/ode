@@ -1,0 +1,8 @@
+extern "C" fn mask(a, key) = "vves2mcn5eybjdohsupe7vcuvk5zob25v3htfmrwo3xxndpeafiq" {
+    for i in 0..a.len
+        invariant every j in 0..<i has a[j] = old a[j] xor key[j]
+        invariant every j in i..<len(a) has a[j] = old a[j]
+    {
+        a[i] := a[i] ^ key[i]
+    }
+}
