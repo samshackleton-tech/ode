@@ -1,6 +1,7 @@
 """Accord 1: its IDs, and code that implements its contracts, as far as the compiler goes."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "small/prefix_sum": [("a[i] := s", "a[i] := s + 1"), ("0..a.len\n", "1..a.len\n")],
     "small/reverse": [("a[a.len - 1 - i] := x", "a[a.len - 1 - i] := y"), ("let y = a[a.len - 1 - i]", "let y = a[a.len - 2 - i]")],
     "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
+    "small/upper": [("122 < c", "121 < c"), ("0, 32)", "0, 31)")],
     "small/xor_to": [("        dst[i] := ", "        dst[i] := 0\n        dst[i] := "), ("key & 255", "key & 127")],
 }
 
@@ -169,6 +171,29 @@ class Implements(unittest.TestCase):
                     with self.subTest(bits=bits, target=target):
                         self.assertEqual(check(text, target, store)[0], 0)
                         self.assertEqual(check(text.replace("a[i] := a[i + k]", "a[i] := a[i]"), target, store)[0], 1)
+
+    def test_an_if_chooses_an_element(self):
+        """By what the element was, by its place, or by another array; and the code chooses it in one of two branches, in two loops, or does not write it at all."""
+        head = "accord 1\n\nprocedure spec\n    takes %s\n    may change a\n%s    ensures every i in 0..<len(a) has a[i] = %s\n"
+        loop = "    for i in 0..a.len\n        invariant every j in 0..<i has a[j] = %s\n        invariant every j in i..<len(a) has a[j] = old a[j]\n    {\n        %s\n    }\n"
+        small = "if old a[i] > m then m else old a[i]"; pad = "if i < len(b) then b[i] else 0"; put = "if i = k then x else old a[i]"; digit = "(if old a[i] mod 16 < 10 then 48 else 87) + old a[i] mod 16"
+        at_j = lambda e: re.sub(r"\bi\b", "j", e.replace("if", "IF")).replace("IF", "if")
+        for takes, more, is_, code, wrong in (
+                ("a: []u32, m: u32", "", small, loop % (at_j(small), "let x = a[i]\n        let y = m & 0xffffffff\n        a[i] := select(x > y, y, x)"), ("x > y", "x > y + 1")),
+                ("a: []u32, m: u32", "    may reveal a, m\n", small, loop % (at_j(small), "let y = m & 0xffffffff\n        if a[i] > y { a[i] := y }"), ("a[i] := y", "a[i] := i")),
+                ("a: []u8, b: []u8", "    requires len(b) <= len(a)\n", pad, "    for i in 0..b.len\n        invariant every j in 0..<i has a[j] = b[j]\n    {\n        a[i] := b[i]\n    }\n"
+                 "    for i in b.len..a.len\n        invariant every j in 0..<i has a[j] = %s\n    {\n        a[i] := 0\n    }\n" % at_j(pad), ("a[i] := 0", "a[i] := 1")),
+                ("a: []u16, k: u64, x: u16", "    may reveal k\n    requires k < len(a)\n", put, "    a[k] := x\n", ("a[k] := x", "a[0] := x")),
+                ("a: []u8", "", digit, loop % (at_j(digit), "let x = a[i] & 15\n        a[i] := select(x < 10, 48, 87) + x"), ("x < 10", "x < 9"))):
+            spec = head % (takes, more, is_)
+            with tempfile.TemporaryDirectory() as store:
+                with open(os.path.join(store, "f.acc"), "w", encoding="utf-8") as f: f.write(spec)
+                text = 'extern "C" fn f(%s) = "%s" {\n%s}\n' % (", ".join(x.split(":")[0] for x in takes.split(", ")), accord1.ident(spec), code)
+                self.assertEqual(text.count(wrong[0]), 1)
+                for target in ("x86_64", "arm64"):
+                    with self.subTest(is_=is_, target=target):
+                        got, said = check(text, target, store); self.assertEqual(got, 0, said)
+                        got, said = check(text.replace(*wrong), target, store); self.assertEqual(got, 1, said)
 
     def test_a_part_ends_where_an_array_of_the_same_length_does(self):
         spec = "accord 1\n\nprocedure spec\n    takes dst: []u8, src: []u8, key: u8\n    may change dst\n%s    ensures every i in 0..<len(src) has dst[i] = src[i] xor key\n"

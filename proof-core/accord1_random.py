@@ -172,7 +172,10 @@ class Random:
 
     def word(self, i, width, alike, depth):
         x = self.r.random() + (depth > 2)
-        if x < 0.3: return "((%s %s %s) mod 2**%d)" % (self.word(i, width, alike, depth + 1), self.one("+", "*"), self.word(i, width, alike, depth + 1), width)
+        if x < 0.2 and i == "i":
+            test = "%s %s %s" % (self.one(i, "%s[i]" % self.one(*alike)), self.one(*COMPARED), self.number(((i, True),), 3))
+            return "(if %s then %s else %s)" % (test, self.word(i, width, alike, depth + 1), self.word(i, width, alike, depth + 1))
+        if x < 0.35: return "((%s %s %s) mod 2**%d)" % (self.word(i, width, alike, depth + 1), self.one("+", "*"), self.word(i, width, alike, depth + 1), width)
         if x < 0.5: return "(%s %s %s)" % (self.word(i, width, alike, depth + 1), self.one("xor", "bitand", "bitor"), self.word(i, width, alike, depth + 1))
         return "%s[%s]" % (self.one(*alike), self.one(i, i, i, str(self.r.randrange(self.size))))
 

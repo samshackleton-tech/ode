@@ -91,6 +91,11 @@ FORMS = [  # a contract, and what is false of it: (what the restated one says, w
         ("other numbers", "result +% 32768", "result +% 32767")]),
     ("takes a: []u32 | returns n: u64 | ensures n = len(a)", [
         ("an array with a byte less", "a0.len < 2305843009213693952", "a0.len < 2305843009213693951")]),
+    ("takes a: []u8, k: u8 | may change a | ensures every i in 0..<len(a) has a[i] = if old a[i] = 0 then k else old a[i]", [
+        ("the one where the other one is", "{ a1 } else { a0[a2] }", "{ a0[a2] } else { a1 }"),
+        ("another test", "a0[a2] == 0", "a0[a2] == 1"),
+        ("the element beside it", "else { a0[a2] }", "else { a0[a2 + 1] }"),
+        ("the choice for another element", "(old(a0), u8(a1), v0) for v0", "(old(a0), u8(a1), 0) for v0")]),
     ("takes r: []u8, a: []u8 | may change r | a, r may overlap | requires len(r) = len(a) | ensures every i in 0..<len(r) has r[i] = old a[i]", [
         ("that the two are apart", "    requires may_overlap(a0, a1)\n", ""),
         ("that they are apart or one array", "may_overlap", "same_or_disjoint")]),

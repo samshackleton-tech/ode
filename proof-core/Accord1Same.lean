@@ -949,7 +949,7 @@ where
     match x with
     | .index (.param k) t => match p.takes[k]? with
       | some (.list _ (.unsigned w)) => c.ensures.any fun s => K.names.lookup s.run == some (.array (.old k) w) && (things w s).any fun (v, b, lo, hi) =>
-          between defs olds fuel K t lo hi && number defs olds fuel { K with names := (v, .value t 0) :: K.names } y b
+          between defs olds fuel K t lo hi && gives defs olds fuel { K with names := (v, .value t 0) :: K.names } y b
       | _ => false
     | _ => false
   /-- What this says that the result is. -/

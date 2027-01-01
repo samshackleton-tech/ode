@@ -1249,7 +1249,7 @@ impl Chosen {
         let Some((_, &Kind::Unsigned(w))) = known.array(&leaf(Old(*k))) else { return false };
         f.ensures.iter().any(|(run, from, _, value)| {
             let said = things(w, from, value).filter(|_| known.names.get(run) == Some(&Array(leaf(Old(*k)), w)));
-            said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).number(DEPTH, y, b))
+            said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).gives(y, b))
         })
     }
 

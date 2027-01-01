@@ -104,7 +104,7 @@ The tool has found a call on which the contract is broken. There is no 1 in `[65
 
 ## Write your own
 
-The folder [`small`](small) has fifteen more contracts to start from, each with its source:
+The folder [`small`](small) has sixteen more contracts to start from, each with its source:
 
 | Contract | What the code does | Source |
 |---|---|---|
@@ -122,6 +122,7 @@ The folder [`small`](small) has fifteen more contracts to start from, each with 
 | [`prefix_sum.acc`](small/prefix_sum.acc) | replaces each number of an array by the sum of all numbers up to it | [`prefix_sum.ode`](small/prefix_sum.ode) |
 | [`reverse.acc`](small/reverse.acc) | turns an array around, in place | [`reverse.ode`](small/reverse.ode) |
 | [`sorted.acc`](small/sorted.acc) | says whether an array is in order | [`sorted.ode`](small/sorted.ode) |
+| [`upper.acc`](small/upper.acc) | turns the small letters of a text into capitals, in place, and its timing shows only how long the text is | [`upper.ode`](small/upper.ode) |
 | [`xor_to.acc`](small/xor_to.acc) | XORs each byte of an array with a key and writes the result to another array, or to the same one | [`xor_to.ode`](small/xor_to.ode) |
 
 1. Say what you want in a contract. The [Accord report](../../paper/ACCORD-LANGUAGE.pdf) describes the language.

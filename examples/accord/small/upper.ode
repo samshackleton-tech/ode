@@ -1,0 +1,10 @@
+extern "C" fn upper(text) = "4byqbudemcgrazqr5jcnitn5hw5gmsqu6mvzieubous43ym7imfq" {
+    for i in 0..text.len
+        invariant every j in 0..<i has text[j] = if 97 <= old text[j] <= 122 then old text[j] - 32 else old text[j]
+        invariant every j in i..<len(text) has text[j] = old text[j]
+    {
+        let c = text[i]
+        let less = select(c < 97, 0, 32)
+        text[i] := c - select(122 < c, 0, less)
+    }
+}

@@ -676,7 +676,8 @@ class Terms:
         if k == "lst": return "[" + ", ".join(map(g, e[1])) + "]"
         if k == "list":
             if e[2][0] != "range": raise Bad("`list` through what is no range is not compiled yet")
-            return "[%s for %s in %s..%s]" % (s.value(e[3], {**S, e[1]: (e[1], "int")}), e[1], g(e[2][1]), g(e[2][2]))
+            item = s.chosen(e[1], e[3], S) if chooses(e[3], e[1]) and None in map(constant, e[2][1:]) else s.value(e[3], {**S, e[1]: (e[1], "int")})
+            return "[%s for %s in %s..%s]" % (item, e[1], g(e[2][1]), g(e[2][2]))
         if k == "if":
             what = s.kind(e[2], S)
             if isinstance(what, tuple) and what[1] and what == s.kind(e[3], S) and not {e[2][0], e[3][0]} & {"lst", "list"}:
@@ -730,14 +731,26 @@ class Terms:
         if k == "call" and s.kind(e, S) == "bool": return "%s == %s" % (s.value(e, S), str(yes).lower())
         raise Bad("`%s` as a test is not compiled yet" % k)
 
+    @staticmethod
+    def own(v, e, S):
+        """For a definition of what e says of the number v: the names in e, the definition's own names for them, which are its parameters, and the one as the other."""
+        own = [x for x in mentioned(e) if x != ("var", v) and (x[0] == "old" or x[1] in S)]
+        inner = {"x%d" % i: ("x%d" % i, *S[x[1]][1:]) for i, x in enumerate(own)}; inner["n"] = ("n", "int")
+        return own, inner, {" ".join(x[x[0] == "var":]): ("var", "x%d" % i) for i, x in enumerate(own)}
+
+    def chosen(s, v, e, S):
+        """Element number v of a list, where an `if` in e chooses it: by a definition, so that a proof has a name for it before it knows which one it is."""
+        own, inner, to = s.own(v, e, S); e = put(put(e, {v: ("var", " ")}), {**to, " ": ("var", "n")})
+        name = "item_%s" % digest(repr((sorted(inner.items()), e)))[:8]
+        s.give(name, "spec fn %s(%s) -> %s {\n    %s\n}" % (name, ", ".join("%s: %s" % (x[0], s.type(x)) for x in inner.values()), s.type(("", s.kind(e, inner))), s.value(e, inner)))
+        return "%s(%s)" % (name, ", ".join([s.given(x, S, s.below(x, S)) for x in own] + [v]))
+
     def through(s, e, S):
         """`every i in lo..<hi has P` is a definition that goes through the numbers one by one: 1 where it holds, and 0 where it does not or where
         a part of P has no value. And `sum i in lo..<hi of E` adds them up. It goes up from the first one, or down from the last one (`goes_up`)."""
         k, v, L, p = ranged(e, S); up = s.goes_up(k, v, L, p)
         start, end = (L[1], L[2]) if up else (L[2], L[1])
-        own = [x for x in mentioned((p, end)) if x != ("var", v) and (x[0] == "old" or x[1] in S)]       # its parameters, by names of their own
-        inner = {"x%d" % i: ("x%d" % i, *S[x[1]][1:]) for i, x in enumerate(own)}; inner["n"] = ("n", "int")
-        to = {" ".join(x[x[0] == "var":]): ("var", "x%d" % i) for i, x in enumerate(own)}; this = ("var", "n") if up else ("-", ("var", "n"), ("num", 1))
+        own, inner, to = s.own(v, (p, end), S); this = ("var", "n") if up else ("-", ("var", "n"), ("num", 1))
         p = put(put(p, {v: ("var", " ")}), {**to, " ": this}); end = put(end, to); n = ("var", "n")
         if k == "sum" and s.below(p, inner): raise Bad("a `sum` of numbers that can be below 0 is not compiled yet")
         name = "%s_%s" % (k, digest(repr((up, sorted(inner.items()), end, p)))[:8])
@@ -778,6 +791,11 @@ def words(e, yes=True):
     if k in ("and", "or"): return words(e[1], yes) + words(e[2], yes)
     if k == "if": return words(e[1]) + words(e[1], False) + words(e[2], yes) + words(e[3], yes)
     return []
+
+
+def chooses(e, v):
+    """Is there an `if` in e whose test speaks of v?"""
+    return isinstance(e, (tuple, list)) and (e[:1] == ("if",) and v in names(e[1]) or any(chooses(x, v) for x in e))
 
 
 def sums(e):

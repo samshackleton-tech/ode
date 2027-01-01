@@ -1,0 +1,7 @@
+accord 1
+
+// Turns each letter a to z into A to Z. Its timing shows only how long the text is.
+procedure spec
+    takes text: []u8
+    may change text
+    ensures every i in 0..<len(text) has text[i] = if 97 <= old text[i] <= 122 then old text[i] - 32 else old text[i]
