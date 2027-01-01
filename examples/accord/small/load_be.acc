@@ -1,0 +1,7 @@
+accord 1
+
+// The number that these four bytes are, the highest byte first.
+procedure spec
+    takes a: [4]u8
+    returns n: u32
+    ensures n = a[0] * 2**24 + a[1] * 2**16 + a[2] * 2**8 + a[3]

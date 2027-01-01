@@ -1,0 +1,8 @@
+accord 1
+
+// x, or the nearer end of the range lo to hi if x is not in it.
+procedure spec
+    takes x: u64, lo: u64, hi: u64
+    returns y: u64
+    requires lo <= hi
+    ensures y = (if x < lo then lo else if x > hi then hi else x)

@@ -1,0 +1,5 @@
+extern "C" fn digit(c) = "ro7hixy2kbbfxivx74wa4inivgwseme3ouc6opsfuzx7d2ekdbuq" {
+    let low = c & 255                     // c is a byte, and the rest of its register can be anything
+    let yes = select(low <= 57, 1, 0)
+    return select(low < 48, 0, yes)
+}

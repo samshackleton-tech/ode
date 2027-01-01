@@ -1,0 +1,9 @@
+extern "C" fn equal(a, b) = "lzas324jbyv4dmwkcfwbz7t5e3tylgsa7vmr6zg5uk3d3f65m5ja" {
+    var differ: u64 := 0
+    for i in 0..a.len
+        invariant if differ = 0 then (every k in 0..<i has a[k] = b[k]) else (some k in 0..<i has a[k] != b[k])
+    {
+        differ := select(a[i] != b[i], 1, differ)
+    }
+    return select(differ == 0, 1, 0)
+}

@@ -26,10 +26,10 @@ NAMES = ("find", "add_into", "choose", "quarter_round")
 
 
 def steps():
-    """Each command, and a pattern for what it prints: the lines of the page, where `…` stands for any lines."""
+    """Each command, and a pattern for what it prints: the lines of the page, where `…` stands for any lines, or for a part of one."""
     for block in re.findall(r"```console\n(.*?)```", (HERE / "README.md").read_text(encoding="utf-8"), re.S):
         for command, *said in (step.splitlines() for step in re.split(r"(?m)^\$ ", block)[1:]):
-            yield command, "".join("(?:.*\n)*?" if line == "…" else re.escape(line + "\n") for line in said)
+            yield command, "".join("(?:.*\n)*?" if line == "…" else re.escape(line + "\n").replace("…", ".*") for line in said)
 
 
 def rotl(x, n): return (x << n | x >> 32 - n) & 0xFFFFFFFF

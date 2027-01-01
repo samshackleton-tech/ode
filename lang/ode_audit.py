@@ -927,14 +927,15 @@ def pack_verified(
     visit(chosen_fn)
 
     several = len(topo_fns) > 1
-    carries = (parsed.get("accord1") or {}).get(chosen_fn)
+    chosen = (parsed.get("accord1") or {}).get(chosen_fn)
+    carries = chosen and accord1.bundle(chosen)
     spec_text, cname = ode_unified.extract_spec(
         parsed, target_key=use_target, fn_name=None if several else chosen_fn, include_calling=several, src=source_path,
         **({"fn_names": topo_fns} if several else {}),
     )
     compiled_by_sym = {compiled[n]["symbol"]: compiled[n] for n in topo_fns}
     try:
-        return pack_bundle(
+        res = pack_bundle(
             [f for n in topo_fns for f in functions[n].functions],
             spec_text,
             out_obj,
@@ -951,6 +952,8 @@ def pack_verified(
             carries=carries,
             **({} if several else {"contract_name": cname}),
         )
+        if chosen: res["errors"] = [accord1.with_names(chosen, e) for e in res["errors"]]
+        return res
     except ode_fit.Unfit as x: raise x.of(source_path, parsed["pretty_names"]) from None
 
 

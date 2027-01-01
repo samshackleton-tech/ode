@@ -1,8 +1,11 @@
 """The two verifiers on files that keep contracts of Accord 1: what they have to refuse.
 
 A proof brings the contract that it is about, in terms of its own, and the maker of a file may have written anything there. So each
-of these files has a proof that says something else than the chosen contract, in one place. The proof that follows is the right one
-for the contract that was asked about. What is tested is that each verifier finds the difference, and says so."""
+of these files has a proof that says something else than the chosen contract, in one place. What is tested is that each verifier finds
+the difference, and says so.
+
+`FALSE` is of the samples in `examples/accord`, and the proof that follows is the right one for the contract that was asked about. `FORMS`
+has a small contract for each form that a promise can have, and its files have no proof at all: a verifier compares the two contracts first."""
 import os
 import subprocess
 import sys
@@ -15,12 +18,14 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [HERE, os.path.join(ROOT, "core"), os.path.join(ROOT, "lang")]
 
 import accord1
+import accord1_random
 import built
 import delivered
 import ode_audit
 
+from accord1_random import OTHER, compared, restated
+
 SAMPLES = os.path.join(ROOT, "examples", "accord")
-OTHER = "refused: the proof is about another contract than the one that was chosen"
 RUST = os.path.join(HERE, "verify2-rs", "target", "release", "accord-verify-rust")
 FALSE = {  # what the restated contract says, and what it says here instead
     "find": [
@@ -64,6 +69,74 @@ FALSE = {  # what the restated contract says, and what it says here instead
     ],
 }
 
+FORMS = [  # a contract, and what is false of it: (what the restated one says, what is there, what is there instead)
+    ("takes x: u64, lo: u64, hi: u64 | returns r: u64 | requires lo <= hi | ensures lo <= r <= hi | ensures if lo <= x <= hi then r = x", [
+        ("nothing of the upper end", "    ensures result <= a2\n", ""),
+        ("nothing of where x is at the lower end", "a0 < a1 || a2 < a0", "a0 <= a1 || a2 < a0"),
+        ("more of the caller", "requires a1 <= a2", "requires a1 < a2")]),
+    ("takes n: u64 | returns even: bool | ensures even = (n mod 2 = 0)", [
+        ("the opposite", "u8(result) == 1 && a0 % 2 == 0 || u8(result) == 0", "u8(result) == 0 && a0 % 2 == 0 || u8(result) == 1"),
+        ("nothing of where the answer is no", "u8(result) == 0 && (a0 % 2 < 0 || 0 < a0 % 2)", "u8(result) == 0"),
+        ("the rest of another number", "a0 % 2 == 0", "a0 % 4 == 0"),
+        ("that the answer may be something else than yes or no", "    ensures u8(result) <= 1\n", "")]),
+    ("takes a: u64, b: u64 | returns r: u8 | ensures r = (if a < b then 0 else if a = b then 1 else 2)", [
+        ("0 where they are equal", "if a0 < a1 { 0 }", "if a0 <= a1 { 0 }"),
+        ("2 and 1 the other way round", "{ 1 } else { 2 }", "{ 2 } else { 1 }")]),
+    ("takes x: u8 | returns digit: bool | ensures if digit then 48 <= x <= 57 else x < 48 or x > 57", [
+        ("one digit less", "u8(a0) <= 57", "u8(a0) <= 58"),
+        ("nothing of what is above", " || 57 < u8(a0)", " || 56 < u8(a0)"),
+        ("the whole register", "48 <= u8(a0)", "48 <= a0")]),
+    ("takes c: bool, d: bool | returns r: bool | ensures r = (c and not d)", [
+        ("both", "u8(a0) == 1 && u8(a1) == 0", "u8(a0) == 1 && u8(a1) == 1"),
+        ("no where only one of the two is no", "u8(a0) == 0 || u8(a1) == 1", "u8(a0) == 0 || u8(a1) == 1 || u8(a1) == 0")]),
+    ("takes a: u64, b: u64 | returns r: u64 | ensures r = q * 2 | where q = (if a < b then a else b) div 2", [
+        ("a quarter", ">> 1", ">> 2"),
+        ("the larger one", "if a0 < a1 { a0 } else { a1 }", "if a0 < a1 { a1 } else { a0 }")]),
+    ("takes a: []u8, i: u64 | returns r: u64 | may reveal i | ensures if i < len(a) and a[i] = 3 then r = 1 else r = 2", [
+        ("nothing of a place that is not there", "a0.len <= a1 || (", "a0.len <= a1 - 1 || ("),
+        ("1 where it is another number", "a0[a1] == 3 && result == 1", "a0[a1] == 4 && result == 1"),
+        ("that the array may show", "(a0: []u8", "(a0: []vartime u8")]),
+    ("takes a: []u8, i: u64 | returns r: u8 | requires i < len(a) - 3 | may reveal i | ensures r = a[i + 3]", [
+        ("more of the caller", "a0.len - 3", "a0.len - 4"),
+        ("another element", "a0[a1 + 3]", "a0[a1 + 2]")]),
+    ("takes a: []u8 | returns zero: bool | may reveal a | ensures zero = (every x in a has x = 0)", [
+        ("all but the first", "f1(a0, 0) == 1", "f1(a0, 1) == 1"),
+        ("yes at a byte that is another", "if a0[a1] == 0 { f1(a0, a1 + 1) } else { 0 }", "if a0[a1] == 0 { f1(a0, a1 + 1) } else { 1 }"),
+        ("no for an array without elements", "if a0.len <= a1 { 0 } else", "if a0.len <= a1 { 1 } else"),
+        ("only every other element", "{ f1(a0, a1 + 1) }", "{ f1(a0, a1 + 2) }")]),
+    ("takes a: []u8 | returns sorted: bool | may reveal a | ensures sorted = (every i in 1..<len(a) has a[i - 1] <= a[i])", [
+        ("nothing of the first two", "f0(a0, 1) == 1", "f0(a0, 2) == 1"),
+        ("the other way round", "a0[a1 - 1] <= a0[a1]", "a0[a1] <= a0[a1 - 1]"),
+        ("nothing of the last one", "if a0.len <= a1 { 1 }", "if a0.len <= a1 + 1 { 1 }")]),
+    ("takes a: [8]u32 | returns m: u32 | ensures every x in a has x <= m | ensures some x in a has x = m", [
+        ("nothing of whether it is there", "    ensures f1(a0, u32(result), 0) == 1\n", ""),
+        ("that it is smaller than each", "a0[a2] <= a1", "a1 <= a0[a2]"),
+        ("the whole register", "ensures f1(a0, u32(result), 0)", "ensures f1(a0, result, 0)")]),
+    ("takes a: [8]u8 | returns r: bool | ensures r = (every i in 0..<8 has every j in 0..<i has a[i] != a[j])", [
+        ("nothing of two that are side by side", "if f0(a0, a1, a1) == 1", "if f0(a0, a1, a1 - 1) == 1"),
+        ("no where all are different", "if a2 <= 0 { 0 }", "if a2 <= 0 { 1 }")]),
+    ("takes a: []u8, b: []u8 | returns same: bool | ensures same = (a = b)", [
+        ("yes where one is the start of the other", "(a0.len == a1.len && f0(a0, a1, 0) == 1)", "f0(a0, a1, 0) == 1"),
+        ("no where both are as long", "a0.len < a1.len || a1.len < a0.len", "a0.len <= a1.len || a1.len < a0.len"),
+        ("nothing of the elements", "(a0.len == a1.len && f0(a0, a1, 0) == 1)", "a0.len == a1.len")]),
+    ("takes a: [16]u8, b: u8 | may change a | ensures every i in 0..<16 has a[i] = b", [
+        ("another number in each", "[u8(a1) for", "[u8(v0) for"),
+        ("the old ones", "[u8(a1) for", "[old(a0)[v0] for")]),
+    ("takes x: u32, to: [4]u8 | may change to | ensures to = [x mod 256, (x div 2**8) mod 256, (x div 2**16) mod 256, x div 2**24]", [
+        ("one bit further", ">> 8)", ">> 9)"),
+        ("two of them the other way round", "u8(u32(a0) >> 8), u8(u32(a0) >> 16)", "u8(u32(a0) >> 16), u8(u32(a0) >> 8)"),
+        ("four times the lowest", "u32(a0) >> 24", "u8(u32(a0))")]),
+    ("takes x: u8, y: u8 | returns r: bool | ensures r = (small(x, y = 3) or y = 7)", [
+        ("the other number", "u8(a0), ", "u8(a1), "),
+        ("one more", "a0 < 50", "a0 < 51"),
+        ("the two bounds the other way round", "{ a0 < 50 } else { a0 < 100 }", "{ a0 < 100 } else { a0 < 50 }")]),
+]
+SMALL = "definition small(x: u8, half: bool) = (if half then x < 50 else x < 100)\n\n"
+
+
+def source(clauses):
+    return "accord 1\n\n" + SMALL * ("small" in clauses) + "procedure spec\n" + "".join(f"    {c.strip()}\n" for c in clauses.split("|"))
+
 
 def identity(name):
     with open(os.path.join(SAMPLES, name + ".acc"), encoding="utf-8") as f: return accord1.ident(f.read())
@@ -100,6 +173,27 @@ class Files(unittest.TestCase):
         self.assertTrue(proof.startswith(head))
         return replace(file, proof=(f"restated {restated.count(chr(10))}\n{restated}" + proof[len(head):]).encode())
 
+    def test_each_form_of_a_promise(self):
+        for clauses, changes in FORMS:
+            text = source(clauses); was = restated(text)
+            for said in compared(accord1.bundle(text), was):
+                self.assertIn("is the one that was chosen, and the proof says more of it: nothing", said, (clauses, was))
+            for what, a, b in changes:
+                with self.subTest(contract=clauses, says=what):
+                    self.assertGreaterEqual(was.count(a), 1, was)
+                    for said in compared(accord1.bundle(text), was.replace(a, b, 1)): self.assertTrue(said.startswith(OTHER), said)
+
+    def test_the_promise_that_is_missing_is_named(self):
+        text = source("takes a: []u8, b: u8 | returns place: u64 | ensures place <= len(a) | ensures every i in 0..<place has a[i] != b")
+        for said in compared(accord1.bundle(text), restated(text).replace("    ensures result <= a0.len\n", "")):
+            self.assertEqual(said, OTHER + ": it does not show `ensures ( r <= len ( p0 ) )`")
+            self.assertTrue(accord1.with_names(text, said).endswith(": it does not show `ensures (place <= len(a))`"))
+
+    def test_random_contracts(self):
+        count, apart, _ = accord1_random.compare(1, 400)
+        self.assertEqual(apart, [])
+        for kind in ("the same contract", "another contract"): self.assertGreater(sum(n for (_, k), n in count.items() if k == kind), 20)
+
     def test_a_proof_about_something_else(self):
         for name, changes in FALSE.items():
             was = accord1.behind(self.files[name]).contract.decode()
@@ -118,7 +212,7 @@ class Files(unittest.TestCase):
         was = accord1.behind(self.files["choose"]).contract.decode()
         less = self.about("choose", was.replace("    requires u8(a1) <= 1\n", "", 1))
         for name, said in ode_audit.ask(less.bytes(), identity("choose"), verifier="both").items():
-            self.assertTrue(said["output"].startswith("refused: ") and said["output"] != OTHER, f"{name}: {said['output']}")
+            self.assertTrue(said["output"].startswith("refused: ") and not said["output"].startswith(OTHER), f"{name}: {said['output']}")
 
     def test_another_contract_or_another_text(self):
         file, cid = self.files["find"], identity("find")

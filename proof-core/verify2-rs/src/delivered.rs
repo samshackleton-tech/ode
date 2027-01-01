@@ -305,9 +305,11 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
             }
             let (restated, rest) = accord1::proof_parts(text)?;
             let (defs, contract) = read_function(arm, restated.as_bytes())?;
-            if !accord.is_restated(arm, &contract, &defs.iter().cloned().collect()) {
-                return Err("the proof is about another contract than the one that was chosen".into());
-            }
+            accord.is_restated(arm, &contract, &defs.iter().cloned().collect()).map_err(|missing| {
+                let mut promises = std::str::from_utf8(chosen).unwrap_or("").lines().filter(|l| l.starts_with("ensures "));
+                let line = missing.and_then(|k| promises.nth(k)).map_or(String::new(), |l| format!(": it does not show `{l}`"));
+                format!("the proof is about another contract than the one that was chosen{line}")
+            })?;
             (Some((defs, contract)), rest)
         }
     };

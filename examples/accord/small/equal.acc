@@ -1,0 +1,9 @@
+accord 1
+
+// Are the two arrays equal? How long this takes shows how long they are,
+// but not where they differ, nor whether they do.
+procedure spec
+    takes a: []u8, b: []u8
+    returns same: bool
+    requires len(a) = len(b)
+    ensures same = (a = b)

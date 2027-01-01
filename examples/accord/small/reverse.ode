@@ -1,0 +1,8 @@
+extern "C" fn reverse(a) = "tf6vctyizvkp464szofwpb3uuo74nw3tgp4pug4nkjuhdbcduz4q" {
+    unroll i in 0..4 {
+        let x = a[i]
+        let y = a[7 - i]
+        a[i] := y
+        a[7 - i] := x
+    }
+}

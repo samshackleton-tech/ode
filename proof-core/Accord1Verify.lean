@@ -30,6 +30,12 @@ def proofParts (proof : ByteArray) : Except String (ByteArray × ByteArray) :=
 /-- Is this instruction one that every processor has, or that a feature has which the contract allows? -/
 def allowed (needs : List String) (i : Ode.Instr) : Bool := match i.need with | none => true | some w => needs.contains w
 
+/-- What a refusal adds, where a promise of the chosen contract is missing in the restated one: its line in the text. -/
+def unsaid (contract : ByteArray) (missing : Option Nat) : String :=
+  match missing.bind fun k => (((String.fromUTF8? contract).getD "").splitOn "\n" |>.filter (·.startsWith "ensures "))[k]? with
+  | some line => s!": it does not show `{line}`"
+  | none => ""
+
 /-- What an acceptance is about: the contract that was read, with its definitions, and the functions of the file with their instructions. -/
 structure Accepted where
   contract : Procedure
@@ -45,7 +51,8 @@ def verify (table : MachineTable) (id : String) (file : ByteArray) : Except Stri
   if let n :: _ := o.needs then throw s!"refused: this file requires `{n}`, and a file that requires a contract is not read yet"
   let (restated, proof) ← proofParts o.proof
   let (olds, c) ← Ode.FnRead.readFunction o.arm restated
-  if !(c.arm64 == o.arm && Same.restates p defs olds c) then throw "refused: the proof is about another contract than the one that was chosen"
+  if !(c.arm64 == o.arm && Same.restates p defs olds c) then
+    throw ("refused: the proof is about another contract than the one that was chosen" ++ unsaid o.contract (Same.missing p defs olds c))
   let (job, given, lines) ← Ode.FnReader.said table { o with proof } []
   let a ← Ode.FnReader.settle table (symbol id) olds c given job lines
   if let some i := (a.fns.flatMap Fn.code).find? fun i => !allowed p.needs i.2 then

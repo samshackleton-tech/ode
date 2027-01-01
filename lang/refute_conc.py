@@ -135,8 +135,8 @@ _B64_ALPHA = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 
 def _extract_num_bounds(contract):
-    """Collect constant bounds and spans of the form offset + width <= length."""
-    lo, hi, spans = {}, {}, []
+    """Collect constant bounds, spans of the form offset + width <= length, and pairs of names that are equal."""
+    lo, hi, spans, equal = {}, {}, [], []
 
     def bound(a, b, gap):
         # a + gap <= b. For integer arguments a < b has gap one.
@@ -164,6 +164,9 @@ def _extract_num_bounds(contract):
         if op == '&&':
             walk(a)
             walk(b)
+        if op == '==' and a[0] == b[0] == 'name':
+            equal.append((a[1], b[1]))
+            return
         if op in ('<=', '<', '=='):
             bound(a, b, int(op == '<'))
         if op in ('>=', '>', '=='):
@@ -171,7 +174,7 @@ def _extract_num_bounds(contract):
 
     for cond in contract.get('asks') or ():
         walk(cond)
-    return lo, hi, spans
+    return lo, hi, spans, equal
 
 
 def _spec_byte_constants_from_spec(spec, spec_text=""):
@@ -222,7 +225,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
         or _expr_mentions(contract.get("returns"), lv["name"])
     }
     len_vars = {k[1] for _, k in kinds if k[0] == "bytes" and isinstance(k[1], str)}
-    lo_b, hi_b, spans = _extract_num_bounds(contract)
+    lo_b, hi_b, spans, equal = _extract_num_bounds(contract)
     num_align = {}
     for aname, al in (contract.get("aligns") or ()):
         if al > num_align.get(aname, 1):
@@ -238,6 +241,9 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
     if byte_consts:
         trio = [f"spec_trio:{v}" for v in byte_consts if v >= 2][:6]
         patterns = trio + ["spec_cycle"] + patterns
+    if sum(k[0] == "bytes" and (name not in out_names or name in inout_names) for name, k in kinds) > 1:
+        both = ["zero", "same_a", "diff_first", "diff_last"]        # (of two arrays first whether they are the same, and then of lengths 1 to 3)
+        patterns = both + [p for p in patterns if p not in both]
     pure_scalar = (
         not any(kk[0] == "bytes" for _, kk in kinds)
         and contract.get("decreases") is None
@@ -325,6 +331,9 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                 env[length] = max(env[length], length_min)
                 last = (env[length] - width) // stride * stride
                 env[start] = min(env[start], last)
+        for one, other in equal:
+            if one in env and other in env:
+                env[other] = env[one]
 
         # 2. Assign the bytes of the arrays
         pat = pat_pre
@@ -865,7 +874,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
     regs = _param_regs(contract, kinds, target)
     if regs is None or any(k[0] == "unsupported" for _, k in kinds):
         return None
-    lo_b, _, _ = _extract_num_bounds(contract)
+    lo_b, *_ = _extract_num_bounds(contract)
 
     def number(name):
         return (numbers or {}).get(name, lo_b.get(name, 64))

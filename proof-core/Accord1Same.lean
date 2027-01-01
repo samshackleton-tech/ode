@@ -10,33 +10,20 @@ makes true what the contract of Accord 1 promises (`SoundAccord1Same.lean`). Whe
 An expression of the restated contract is called `s` here, and one of Accord 1 `e`.
 -/
 namespace Accord
-namespace Same
-
-open Ode (SExpr Def Contract Ensure)
-
-/-- What is known of the names. -/
-structure Known where
-  takes : List Kind                            -- the kinds of the parameters
-  names : List (String × Nat)                  -- a parameter's name in the restated contract, and its place here
-  lens : List (String × Nat) := []             -- the name of a slice's length
-  old : Bool := false                          -- does a name of an array stand for what was there at the call?
-  vars : List (String × Nat) := []             -- the variable of a word that goes through a list
-  lets : List (String × Expr) := []            -- what a `let` of a restated definition stands for
-  here : List Expr := []                       -- what `where` gives
-  result : Option String := none               -- the name of the result
-  last : Option (String × Nat) := none         -- inside the definition that stands for an `every`: `n - 1` is this variable
 
 /-- The number that an expression of numbers alone is. -/
-def _root_.Accord.Expr.const : Expr → Option Nat
+def Expr.const : Expr → Option Nat
   | .num n => some n
   | .op .add a b => do return (← a.const) + (← b.const)
   | .op .mul a b => do return (← a.const) * (← b.const)
   | .op .sub a b => do let x ← a.const; let y ← b.const; if y ≤ x then some (x - y) else none
+  | .op .div a b => do let x ← a.const; let y ← b.const; if 0 < y then some (x / y) else none
+  | .op .mod a b => do let x ← a.const; let y ← b.const; if 0 < y then some (x % y) else none
   | .op .pow a b => do let x ← a.const; let y ← b.const; if y ≤ 256 then some (x ^ y) else none
   | _ => none
 
 /-- An expression with the parameters replaced by what a definition is applied to. Only forms that definitions of words of a cipher need. -/
-def _root_.Accord.Expr.put (args : List Expr) : Expr → Option Expr
+def Expr.put (args : List Expr) : Expr → Option Expr
   | .num n => some (.num n)
   | .truth b => some (.truth b)
   | .param k => args[k]?
@@ -48,38 +35,252 @@ def _root_.Accord.Expr.put (args : List Expr) : Expr → Option Expr
   | .index a i => do return .index (← a.put args) (← i.put args)
   | _ => none
 
-def _root_.Accord.Expr.toList : Expr → Option (List Expr)
+def Expr.toList : Expr → Option (List Expr)
   | .nil => some []
   | .cons a r => r.toList.map (a :: ·)
   | _ => none
 
-/-- How many bytes an element has, where this is an array of unsigned numbers. -/
-def elementBytes : Option Kind → Option Nat
-  | some (.list _ (.unsigned w)) => if w = 0 then none else some w
-  | _ => none
+/-- Does it speak of no variable but the first `n`? Then it has the same value where there are more. -/
+def Expr.fixed (n : Nat) : Expr → Bool
+  | .var k => k < n
+  | .num _ | .truth _ | .param _ | .old _ | .result | .here _ | .nil => true
+  | .not a | .neg a | .len a | .part a _ | .list a | .record _ a | .use _ a => a.fixed n
+  | .op _ a b | .index a b | .cons a b => a.fixed n && b.fixed n
+  | .ite c a b => c.fixed n && a.fixed n && b.fixed n
+  | .through _ _ _ => false
 
-/-- The parameter that an expression names, as it was at the call or, where `old` is false, as it is. -/
-def Known.named? (K : Known) : Expr → Option Nat
-  | .param k => if K.old then none else some k
-  | .old k => if K.old then some k else none
-  | _ => none
+/-- The same of the places in the array `a`, where it was of the elements: `a[v0]` for `v0`. -/
+def Expr.at (e : Expr) (v : Nat) (a : Expr) : Expr :=
+  match e with
+  | .var k => if k = v then .index a (.var v) else .var k
+  | .not e => .not (e.at v a) | .neg e => .neg (e.at v a) | .len e => .len (e.at v a) | .list e => .list (e.at v a)
+  | .op o x y => .op o (x.at v a) (y.at v a) | .index x y => .index (x.at v a) (y.at v a) | .cons x y => .cons (x.at v a) (y.at v a)
+  | .ite c x y => .ite (c.at v a) (x.at v a) (y.at v a) | .through w l e => .through w (l.at v a) (e.at v a)
+  | .part e n => .part (e.at v a) n | .record ns e => .record ns (e.at v a) | .use k e => .use k (e.at v a)
+  | e => e
 
-/-- If `e` is an array and `x` its name in the restated contract: how many bytes an element has. -/
-def Known.array (K : Known) (e : Expr) (x : String) : Option Nat :=
-  match K.named? e with
-  | some k => if K.names.lookup x == some k && (K.vars.lookup x).isNone && (K.lets.lookup x).isNone then elementBytes K.takes[k]? else none
-  | none => none
+/-- What is true where `e` has the value `yes`. -/
+def Expr.known : Bool → Expr → List Expr
+  | yes, .not a => a.known (!yes)
+  | true, .op .and a b => a.known true ++ b.known true
+  | false, .op .or a b => a.known false ++ b.known false
+  | true, e => [e]
+  | false, .op .lt a b => [.op .le b a]
+  | false, .op .le a b => [.op .lt b a]
+  | false, .op .eq a b => [.op .ne a b]
+  | false, .op .ne a b => [.op .eq a b]
+  | false, e => [.not e]
+
+/-- A parameter that is not changed is what it was: `p1` and `old p1` are one value, and it is written `old p1` here. -/
+def Expr.unchanged (changed : List Nat) : Expr → Expr
+  | .param k => if changed.contains k then .param k else .old k
+  | .not a => .not (a.unchanged changed) | .neg a => .neg (a.unchanged changed) | .len a => .len (a.unchanged changed) | .list a => .list (a.unchanged changed)
+  | .op o a b => .op o (a.unchanged changed) (b.unchanged changed) | .index a b => .index (a.unchanged changed) (b.unchanged changed)
+  | .cons a b => .cons (a.unchanged changed) (b.unchanged changed) | .through w a b => .through w (a.unchanged changed) (b.unchanged changed)
+  | .ite c a b => .ite (c.unchanged changed) (a.unchanged changed) (b.unchanged changed)
+  | .part a n => .part (a.unchanged changed) n | .record ns a => .record ns (a.unchanged changed) | .use k a => .use k (a.unchanged changed)
+  | e => e
 
 /-- Are these one kind? (No record is compared here.) -/
-def _root_.Accord.Kind.same : Kind → Kind → Bool
+def Kind.same : Kind → Kind → Bool
   | .int, .int | .bool, .bool => true
   | .unsigned a, .unsigned b | .signed a, .signed b => a == b
   | .list n k, .list m j => n == m && k.same j
   | _, _ => false
 
-/-- Is the kind that is there this one? -/
-def isKind (there : Option Kind) (k : Kind) : Bool :=
-  match there with | some j => j.same k | none => false
+namespace Same
+
+open Ode (SExpr Def Contract Ensure)
+
+/-- What a name of the restated contract stands for. -/
+inductive Means where
+  | array (e : Expr) (w : Nat)                 -- this array, as its bytes: `w` for each element
+  | value (e : Expr)                           -- this number
+  | low (e : Expr) (w : Nat)                   -- a number whose lowest `w` bytes are this one
+  | flag (e : Expr)                            -- a number whose lowest byte is 1 where this is true, and 0 where it is false
+  | bit (e : Expr)                             -- 1 where this is true, and 0 where it is false
+  | above (e : Expr)                           -- the number above this one
+  | other                                      -- nothing that is known here
+  deriving DecidableEq
+
+def Means.fixed (n : Nat) : Means → Bool
+  | .array e _ | .value e | .low e _ | .flag e | .bit e | .above e => e.fixed n
+  | .other => true
+
+/-- What is known where two expressions are compared. -/
+structure Known where
+  takes : List Kind                            -- the kinds of the parameters
+  returns : Option Kind := none                -- and of the result, where there is one
+  names : List (String × Means)
+  here : List Expr := []                       -- what `where` gives
+  given : List Expr := []                      -- what is true
+  vars : Nat := 0                              -- how many variables there are
+  old : Bool := true                           -- is there an `old`? (Inside of a definition there is none.)
+
+/-- The same where these are true too. -/
+def Known.and (K : Known) (more : List Expr) : Known := { K with given := more.filter (·.fixed K.vars) ++ K.given }
+
+/-- The same for an expression that `where` gives: it knows no variable. -/
+def Known.closed (K : Known) : Known :=
+  { K with names := K.names.map fun (x, m) => (x, if m.fixed 0 then m else .other), given := K.given.filter (·.fixed 0), vars := 0 }
+
+/-- If this is an array of numbers without a sign: how long it is, where its kind says that. -/
+def Known.array (K : Known) (e : Expr) : Option (Option Nat) :=
+  match e with
+  | .param k => elements K.takes[k]?
+  | .old k => if K.old then elements K.takes[k]? else none
+  | _ => none
+where
+  elements : Option Kind → Option (Option Nat)
+    | some (.list n (.unsigned _)) => some n
+    | _ => none
+
+/-! ## Expressions that have a value, whatever is passed -/
+
+/-- Is this, where it has a value, not below 0? -/
+def natural (K : Known) : Expr → Bool
+  | .num _ | .len _ | .op .mod _ _ => true
+  | .param k | .old k => number K.takes[k]?
+  | .result => number K.returns
+  | .index (.param k) _ | .index (.old k) _ => match K.takes[k]? with | some (.list _ k) => number (some k) | _ => false
+  | .op .add a b | .op .mul a b | .op .div a b | .ite _ a b => natural K a && natural K b
+  | .var k => K.given.any fun g => match g with | .op .le (.num _) (.var j) => j == k | _ => false
+  | _ => false
+where
+  number : Option Kind → Bool
+    | some (.unsigned _) => true
+    | _ => false
+
+/-- Is `i` a place in the array `a`, by what is given? -/
+def isPlace (K : Known) (a i : Expr) : Bool :=
+  natural K i && match K.array a with
+    | some n => K.given.contains (.op .lt i (.len a)) || n.any fun n => i.const.any (· < n) || K.given.any fun g => match g with
+      | .op .lt x m => x == i && m.const.any (· ≤ n)
+      | .op .le x m => x == i && m.const.any (· < n)
+      | _ => false
+    | none => false
+
+inductive Sure where
+  | number | truth
+  deriving DecidableEq
+
+/-- Has this a value, where all that is given is true, and is it a number, or true or false? -/
+def sure : Nat → Known → Expr → Option Sure
+  | 0, _, _ => none
+  | fuel + 1, K, e => match e with
+    | .num _ => some .number
+    | .truth _ => some .truth
+    | .param k => kind K.takes[k]?
+    | .old k => if K.old then kind K.takes[k]? else none
+    | .result => kind K.returns
+    | .here k => K.here[k]?.bind (sure fuel K.closed)
+    | .len a => if (K.array a).isSome then some .number else none
+    | .index a i => if sure fuel K i == some .number && isPlace K a i then some .number else none
+    | .not a => if sure fuel K a == some .truth then some .truth else none
+    | .ite c a b =>
+      let x := sure fuel (K.and (c.known true)) a
+      if sure fuel K c == some .truth && x == sure fuel (K.and (c.known false)) b then x else none
+    | .op .and a b => if sure fuel K a == some .truth && sure fuel (K.and (a.known true)) b == some .truth then some .truth else none
+    | .op .or a b => if sure fuel K a == some .truth && sure fuel (K.and (a.known false)) b == some .truth then some .truth else none
+    | .op o a b =>
+      if sure fuel K a == some .number && sure fuel K b == some .number then match o with
+        | .add | .sub | .mul => some .number
+        | .div | .mod => if b.const.any (0 < ·) || K.given.contains (.op .lt (.num 0) b) then some .number else none
+        | .pow => if natural K b then some .number else none
+        | .xor | .bitand | .bitor => if natural K a && natural K b then some .number else none
+        | .lt | .le | .eq | .ne => some .truth
+        | _ => none
+      else if (o == .eq || o == .ne) && sure fuel K a == some .truth && sure fuel K b == some .truth then some .truth else none
+    | _ => none
+where
+  kind : Option Kind → Option Sure
+    | some (.unsigned _) => some .number
+    | some .bool => some .truth
+    | _ => none
+
+/-! ## The cases in which a test holds
+
+A test of the restated contract is taken apart into its cases. A `Fact` is a test and the value that it has. -/
+
+abbrev Fact := SExpr × Bool
+
+/-- How many cases there are at most. There may be no more than 64. -/
+def few (s : SExpr) : Bool := ways s ≤ 64
+where
+  ways : SExpr → Nat
+    | .ifx c a b => ways c * (ways a + ways b)
+    | .bin o a b => if o == "||" then ways a + ways b else ways a * ways b
+    | _ => 1
+
+/-- Of two numbers that are written out it is known whether this can be. -/
+def leaf (t : Bool) (s : SExpr) : List (List Fact) :=
+  match s with
+  | .bin o (.num a) (.num b) => match Ode.binop o (.int a) (.int b) with
+    | some (.bool r) => if r == t then [[(s, t)]] else []
+    | _ => [[(s, t)]]
+  | _ => [[(s, t)]]
+
+/-- Each case of the one with each of the other. -/
+def joined (l m : List (List Fact)) : List (List Fact) := l.flatMap fun A => m.map (A ++ ·)
+
+mutual
+/-- The cases in which `s` has the value `t`, and what is so in each of them. -/
+def cases : Bool → SExpr → List (List Fact)
+  | t, .ifx c a b => joined (cases true c) (cases t a) ++ joined (cases false c) (cases t b)
+  | t, .bin o a b =>
+    if t && o == "||" then cases true a ++ cases true b
+    else if t && o == "&&" then joined (cases true a) (cases true b)
+    else
+      let ends := branches a
+      if ends.all fun (_, l) => match l with | .num _ => true | _ => false then ends.flatMap fun (A, l) => (leaf t (.bin o l b)).map (A ++ (.bin o a b, t) :: ·)
+      else [[(.bin o a b, t)]]
+  | t, s => [[(s, t)]]
+/-- The cases in which `s` comes to each of its ends. -/
+def branches : SExpr → List (List Fact × SExpr)
+  | .ifx c a b => (cases true c).flatMap (fun A => (branches a).map fun (B, l) => (A ++ B, l)) ++
+      (cases false c).flatMap (fun A => (branches b).map fun (B, l) => (A ++ B, l))
+  | s => [([], s)]
+end
+
+/-- The comparison that a test is, by `<`, `<=`, `=` or `!=`, and the two that are compared. -/
+def comparison (s : SExpr) : Option (Op × SExpr × SExpr) :=
+  match s with
+  | .bin o a b =>
+    if o == "<" then some (.lt, a, b) else if o == "<=" then some (.le, a, b) else if o == ">" then some (.lt, b, a) else if o == ">=" then some (.le, b, a)
+    else if o == "==" then some (.eq, a, b) else if o == "!=" then some (.ne, a, b) else none
+  | _ => none
+
+/-- The comparison that is true where this one is false. -/
+def opposite : Op × SExpr × SExpr → Op × SExpr × SExpr
+  | (.lt, a, b) => (.le, b, a)
+  | (.le, a, b) => (.lt, b, a)
+  | (.eq, a, b) => (.ne, a, b)
+  | (.ne, a, b) => (.eq, a, b)
+  | c => c
+
+/-- Is this 1 where `e` is true, and 0 where it is false: the lowest byte of what stands for the flag `e`, or a number that stands for it? -/
+def isFlag (K : Known) (e : Expr) (s : SExpr) : Bool :=
+  match s with
+  | .bin o (.name x) (.num m) => o == "%" && m == 256 && K.names.lookup x == some (.flag e)
+  | .name x => K.names.lookup x == some (.bit e)
+  | _ => false
+
+/-- Has `e` the value `yes` where the test `s` has the value `t`? `num` compares two numbers. -/
+def told (num : Expr → SExpr → Bool) (K : Known) (yes : Bool) (e : Expr) : Fact → Bool
+  | (s, t) =>
+    (match e, (comparison s).map fun c => if t == yes then c else opposite c with
+      | .op o x y, some (o', a, b) => o == o' && (num x a && num y b || (o == .eq || o == .ne) && num x b && num y a)
+      | _, _ => false) ||
+    (match e, (comparison s).map fun c => if t then c else opposite c with     -- what is below another is not equal to it
+      | .op .eq x y, some (.lt, a, b) => !yes && (num x a && num y b || num x b && num y a)
+      | _, _ => false) ||
+    (match s with                                                                -- a flag, which is 0 or 1
+      | .bin o (.num n) a => isFlag K e a && (!may o t n 0 || !yes) && (!may o t n 1 || yes)
+      | .bin o a (.num n) => isFlag K e a && (!may o t 0 n || !yes) && (!may o t 1 n || yes)
+      | _ => false)
+where
+  /-- Has `a o b` the value `t`? -/
+  may (o : String) (t : Bool) (a b : Int) : Bool := match Ode.binop o (.int a) (.int b) with | some (.bool r) => r == t | _ => false
 
 /-! ## Numbers
 
@@ -89,31 +290,15 @@ One rule for each form. In each, `same` compares the parts. -/
 def constant (e : Expr) (s : SExpr) : Bool :=
   match s with | .num n => e.const.any fun (m : Nat) => n == (m : Int) | _ => false
 
-/-- A name whose value is a whole register, a length, the result, a variable, or what a `let` gives. -/
+/-- A number that has a name: as it is, in the lowest bytes of what has the name, or as the number below that. -/
 def named (K : Known) (e : Expr) (s : SExpr) : Bool :=
   match s with
-  | .name x =>
-    match K.vars.lookup x, K.lets.lookup x with
-    | some v, _ => e == .var v
-    | none, some d => e == d
-    | none, none =>
-      if K.result == some x then e == .result
-      else match K.lens.lookup x, e with
-        | some k, .len (.param j) | some k, .len (.old j) => j == k
-        | none, .param k | none, .old k => K.names.lookup x == some k && isKind K.takes[k]? (.unsigned 8)
-        | _, _ => false
+  | .name x => K.names.lookup x == some (.value e)
+  | .bin o (.name x) (.num m) => match K.names.lookup x with
+    | some (.low e' w) => o == "%" && m == ((256 ^ w : Nat) : Int) && e == e'
+    | some (.above e') => o == "-" && m == 1 && e == e'
+    | _ => false
   | _ => false
-
-/-- Is `x` the name of this parameter, and hidden by no other? -/
-def Known.register (K : Known) (x : String) (k : Nat) : Bool :=
-  K.names.lookup x == some k && (K.vars.lookup x).isNone && (K.lets.lookup x).isNone && K.result != some x
-
-/-- A narrow number: the lowest bytes of its register. -/
-def narrow (K : Known) (e : Expr) (s : SExpr) : Bool :=
-  match s, e with
-  | .bin o (.name x) (.num m), .param k | .bin o (.name x) (.num m), .old k =>
-    o == "%" && K.register x k && (match K.takes[k]? with | some (.unsigned w) => m == ((256 ^ w : Nat) : Int) | _ => false)
-  | _, _ => false
 
 /-- An operation that is the same on both sides. -/
 def operation (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Bool :=
@@ -122,12 +307,19 @@ def operation (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Bool :=
   | _, _ => false
 where
   sign : Op → Option String
-    | .add => some "+" | .sub => some "-" | .mul => some "*" | .mod => some "%" | .xor => some "^" | .bitand => some "&" | .bitor => some "|" | _ => none
+    | .add => some "+" | .sub => some "-" | .mul => some "*" | .div => some "/" | .mod => some "%"
+    | .xor => some "^" | .bitand => some "&" | .bitor => some "|" | _ => none
 
-/-- `n - 1`, inside the definition that stands for an `every`: the variable. -/
-def lastOne (K : Known) (e : Expr) (s : SExpr) : Bool :=
-  match s, K.last with
-  | .bin o (.name x) (.num m), some (n, v) => o == "-" && m == 1 && x == n && e == .var v
+/-- A word of 32 bits divided by 2**k is there as that word moved to the right. -/
+def moved (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Bool :=
+  match e, s with
+  | .op .div x p, .bin o a (.num k) => o == ">>32" && 0 ≤ k && k < 32 && p.const == some (2 ^ k.toNat) && same x a
+  | _, _ => false
+
+/-- How long an array is, where its kind says that. -/
+def length (K : Known) (e : Expr) (s : SExpr) : Bool :=
+  match e, s with
+  | .len a, .num n => match K.array a with | some (some m) => n == (m : Int) | _ => false
   | _, _ => false
 
 /-- How many numbers a word of 32 bits can be. -/
@@ -141,14 +333,15 @@ def turned (word : Expr → Bool) (same : Expr → SExpr → Bool) (e : Expr) (s
       && q.const == some words && p.const == some (2 ^ (32 - k.toNat)) && r.const == some (2 ^ k.toNat)
   | _, _ => false
 
-/-- An element of an array, which the restated contract has as its bytes. -/
+/-- An element of an array, which the restated contract has as its bytes; and how many there are of one byte each. -/
 def place (K : Known) (same : Expr → SExpr → Bool) (e : Expr) (s : SExpr) : Bool :=
   match e, s with
-  | .index a j, .index (.name x) i => K.array a x == some 1 && same j i
+  | .index a j, .index (.name x) i => K.names.lookup x == some (.array a 1) && same j i
   | .index a j, .call v (.cons (.name x) (.cons i .nil)) =>
-    match K.array a x with
-    | some w => (w == 2 && v == ".u16" || w == 4 && v == ".u32" || w == 8 && v == ".u64") && at_ same w j i
-    | none => false
+    match K.names.lookup x with
+    | some (.array a' w) => a == a' && (w == 2 && v == ".u16" || w == 4 && v == ".u32" || w == 8 && v == ".u64") && at_ same w j i
+    | _ => false
+  | .len a, .call f (.cons (.name x) .nil) => f == "len" && K.names.lookup x == some (.array a 1)
   | _, _ => false
 where
   /-- Is `i` the place of the first byte of element `j`, `w` bytes each? -/
@@ -156,20 +349,23 @@ where
     (match i with | .num n => j.const.any fun (m : Nat) => n == ((w * m : Nat) : Int) | _ => false) ||
     (match i with | .bin o (.num n) i => o == "*" && n == (w : Int) && same j i | _ => false)
 
-/-- Is this, where it has a value, a number below 2**32? -/
-def word (defs : List Definition) (K : Known) : Nat → Expr → Bool
-  | 0, _ => false
-  | fuel + 1, e => match e with
-    | .op .mod _ m => m.const.any fun n => 0 < n && n ≤ 4294967296
-    | .op .xor a b => word defs K fuel a && word defs K fuel b
-    | .index (.param k) _ | .index (.old k) _ => (match K.takes[k]? with | some (.list _ (.unsigned w)) => w ≤ 4 | _ => false)
-    | .here k => match K.here[k]? with | some x => word defs K fuel x | none => false
-    | .use k args => match defs[k]?, args.toList with
-      | some d, some as => match d.body.put as with
-        | some (.op .add (.op .mod (.op .mul x p) q) (.op .div y r)) =>
-          x == y && word defs K fuel x && (match p.const, q.const, r.const with | some p, some q, some r => p * r == 4294967296 && q == 4294967296 | _, _, _ => false)
-        | _ => false
-      | _, _ => false
+/-- Is this, where it has a value, a number of `w` bytes? -/
+def fits (defs : List Definition) (w : Nat) : Nat → Known → Expr → Bool
+  | 0, _, _ => false
+  | fuel + 1, K, e => e.const.any (· < 256 ^ w) || match e with
+    | .param k | .old k => kind K.takes[k]?
+    | .result => kind K.returns
+    | .index (.param k) _ | .index (.old k) _ => match K.takes[k]? with | some (.list _ k) => kind (some k) | _ => false
+    | .op .mod _ m => m.const.any fun n => 0 < n && n ≤ 256 ^ w
+    | .op .xor a b | .op .bitand a b | .op .bitor a b | .ite _ a b => fits defs w fuel K a && fits defs w fuel K b
+    | .op .add (.op .mod (.op .mul x p) q) (.op .div y r) =>           -- (a word of 32 bits turned)
+      w == 4 && x == y && fits defs w fuel K x && match p.const, q.const, r.const with | some p, some q, some r => p * r == words && q == words | _, _, _ => false
+    | .here k => K.here[k]?.any (fits defs w fuel K.closed)
+    | .use k args => match defs[k]?, args.toList with | some d, some as => (d.body.put as).any (fits defs w fuel K) | _, _ => false
+    | _ => false
+where
+  kind : Option Kind → Bool
+    | some (.unsigned u) => u ≤ w
     | _ => false
 
 /-- Does this calculate with parameter `i` whatever the numbers are? Then it has a value only where that has one. -/
@@ -195,237 +391,352 @@ where
     | some (.op .lt a b) => match a.const, b.const with | some x, some y => x < y | _, _ => false
     | _ => false
 
-/-- **Is the value of `s`, where it has one, the number that `e` is?** -/
-def number (defs : List Definition) (K : Known) : Nat → Expr → SExpr → Bool
-  | 0, _, _ => false
-  | fuel + 1, e, s =>
-    let same := number defs K fuel
-    constant e s || named K e s || narrow K e s || lastOne K e s || operation same e s || turned (word defs K fuel) same e s || place K same e s
-      || unfolded defs (word defs K fuel) same e s
-
-/-! ## Conditions -/
-
-/-- Has this a number whatever the arguments are? -/
-def _root_.Accord.Expr.always (takes : List Kind) (returned : Bool) : Expr → Bool
-  | .num _ => true
-  | .param k | .old k => match takes[k]? with | some (.unsigned _) => true | _ => false
-  | .result => returned
-  | .len (.param k) | .len (.old k) => match takes[k]? with | some (.list _ _) => true | _ => false
-  | _ => false
-
-/-- Is the test `s` true only where `e` is true (`yes`), or only where `e` is false? -/
-def condition (defs : List Definition) (K : Known) (fuel : Nat) (yes : Bool) (e : Expr) (s : SExpr) : Bool :=
-  let num := number defs K fuel
-  match s, e with
-  | .bin "<=" a b, .op .le x y => yes && num x a && num y b
-  | .bin "<" a b, .op .lt x y => yes && num x a && num y b
-  | .bin ">=" a b, .op .le x y => yes && num x b && num y a
-  | .bin ">" a b, .op .lt x y => yes && num x b && num y a
-  | .bin "<=" a b, .op .lt x y => !yes && num x b && num y a
-  | .bin "<" a b, .op .le x y => !yes && num x b && num y a
-  | .bin "==" a b, .op .eq x y => yes && num x a && num y b
-  | .bin "!=" a b, .op .ne x y => yes && num x a && num y b
-  | .bin "==" a b, .op .ne x y => !yes && num x a && num y b
-  | .bin "!=" a b, .op .eq x y => !yes && num x a && num y b
-  | _, _ => false
-
-/-- Is the test `s` the flag `e` among the arguments? Its lowest byte is 1 where it is true. -/
-def flag (K : Known) (e : Expr) (s : SExpr) : Bool :=
-  match e, s with
-  | .param k, .bin o (.bin o' (.name x) (.num m)) (.num n) | .old k, .bin o (.bin o' (.name x) (.num m)) (.num n) =>
-    o == "==" && o' == "%" && m == 256 && n == 1 && K.register x k && isKind K.takes[k]? .bool
-  | _, _ => false
+/-! ## Definitions that are there as definitions -/
 
 def args : SExpr → Option (List SExpr)
   | .nil => some []
   | .cons a r => (args r).map (a :: ·)
   | _ => none
 
-/-- The array that has this name, by its place. -/
-def arrayNamed (K : Known) : SExpr → Option Nat
-  | .name x => (List.range K.takes.length).find? fun k => (K.array (.old k) x).isSome
-  | _ => none
+/-- Is `s` 1 where `e` is true, and 0 where it is false? -/
+def isBit (shows : List Fact → Bool → Expr → Bool) (K : Known) (e : Expr) (s : SExpr) : Bool :=
+  isFlag K e s || few s && (branches s).all fun (A, l) => l == .num 1 && shows A true e || l == .num 0 && shows A false e
 
-/-- What an argument of a restated definition is here: an array, by its place, or a number, by what it is equal to. -/
-def binding (defs : List Definition) (K : Known) (fuel : Nat) (s : SExpr) : Option (Nat × Bool) :=
-  match arrayNamed K s with
-  | some k => some (k, true)
-  | none => ((List.range K.takes.length).find? fun k => number defs K fuel (.old k) s).map fun k => (k, false)
+/-- What the parameter `j`, of kind `k`, stands for there, where it is `a` here and `s` there. -/
+def parameter (defs : List Definition) (fuel : Nat) (num : Expr → SExpr → Bool) (shows : List Fact → Bool → Expr → Bool) (K : Known) (j : Nat) (k : Kind) (a : Expr) (s : SExpr) : Option Means :=
+  match k, s with
+  | .bool, s => if isBit shows K a s then some (.bit (.param j)) else none
+  | .int, s => if num a s then some (.value (.param j)) else none
+  | .unsigned w, s => if num a s && fits defs w fuel K a then some (.value (.param j)) else none
+  | .list n (.unsigned u), .name x => match K.names.lookup x, K.array a with
+    | some (.array a' w), some m => if a == a' && (n == none || n == m) && width a == some u then some (.array (.param j) w) else none
+    | _, _ => none
+  | _, _ => none
+where
+  width : Expr → Option Nat
+    | .param k | .old k => match K.takes[k]? with | some (.list _ (.unsigned u)) => some u | _ => none
+    | _ => none
 
-/-- The same for each parameter: the arrays and the numbers. No name is there twice. -/
-def bindings (defs : List Definition) (K : Known) (fuel : Nat) : List String → List SExpr → Option (List (String × Nat) × List (String × Expr))
-  | [], [] => some ([], [])
+def parameters (defs : List Definition) (fuel : Nat) (num : Expr → SExpr → Bool) (shows : List Fact → Bool → Expr → Bool) (K : Known) : Nat → List Kind → List Expr → List String → List SExpr → Option (List (String × Means))
+  | _, [], [], [], [] => some []
+  | j, k :: ks, a :: as, x :: xs, s :: ss =>
+    match parameter defs fuel num shows K j k a s, parameters defs fuel num shows K (j + 1) ks as xs ss with
+    | some m, some names => if xs.contains x then none else some ((x, m) :: names)
+    | _, _ => none
+  | _, _, _, _, _ => none
+
+/-- What is known inside of the definition `k`, applied to `as`, and of the one that it is there, `f`, applied to `s`; and the two bodies. -/
+def inner (defs : List Definition) (olds : List Def) (fuel : Nat) (num : Expr → SExpr → Bool) (shows : List Fact → Bool → Expr → Bool) (K : Known) (k : Nat) (as : Expr) (f : String) (s : SExpr) :
+    Option (Known × Expr × SExpr) :=
+  match defs[k]?, as.toList, Ode.findDef olds f, args s with
+  | some d, some as, some o, some ss =>
+    if !Ode.native f && d.requires.all fun r => unfolded.met (r.put as) then
+      (parameters defs fuel num shows K 0 d.params as o.params ss).map fun names => ({ takes := d.params, names := names, here := d.names, old := false }, d.body, o.body)
+    else none
+  | _, _, _, _ => none
+
+/-! ## Words that go through a list -/
+
+/-- The numbers that an argument of a restated definition may be. -/
+def simple (K : Known) : List Expr :=
+  .result :: ((List.range K.takes.length).map .old ++ (List.range K.takes.length).map (fun k => .len (.old k)) ++ (List.range K.vars).map .var)
+
+/-- What an argument of a restated definition is: what has that name, or one of the numbers above, or true or false where one of those is. -/
+def binding (num : Expr → SExpr → Bool) (shows : List Fact → Bool → Expr → Bool) (K : Known) (s : SExpr) : Option Means :=
+  match s with
+  | .name x => match K.names.lookup x with | some m => if m.fixed K.vars then some m else none | none => none
+  | s => match (simple K).find? fun e => num e s with
+    | some e => some (.value e)
+    | none => ((simple K).find? fun e => isBit shows K e s).map .bit
+
+/-- The same for each parameter. No name is there twice. -/
+def bindings (num : Expr → SExpr → Bool) (shows : List Fact → Bool → Expr → Bool) (K : Known) : List String → List SExpr → Option (List (String × Means))
+  | [], [] => some []
   | p :: ps, s :: ss =>
-    match bindings defs K fuel ps ss, binding defs K fuel s with
-    | some (arrays, numbers), some (k, array) =>
-      if ps.contains p then none else if array then some ((p, k) :: arrays, numbers) else some (arrays, (p, .old k) :: numbers)
+    match bindings num shows K ps ss, binding num shows K s with
+    | some names, some m => if ps.contains p then none else some ((p, m) :: names)
     | _, _ => none
   | _, _ => none
 
-/-- The cases of the definition that stands for an `every`, behind the first. -/
-def steps (defs : List Definition) (fuel : Nat) (inside : Known) (again : SExpr) (body : Expr) : Nat → SExpr → Bool
-  | 0, _ => false
-  | k + 1, .ifx t a b =>
-    (a == .num 0 && steps defs fuel inside again body k b) ||     -- a case in which it does not hold: nothing has to be shown of it
-    (a == again && b == .num 0 && condition defs inside fuel true body t)
-  | _, _ => false
-
-/-- `every v in lo ..< hi has body`, against a definition that takes the last number off: 1 where it holds, and 0 where it does
-not or where a place of an array is not there. `f`: the definition. `s`: what it is applied to. -/
-def everyLast (defs : List Definition) (K : Known) (fuel : Nat) (lo hi body : Expr) (f : Def) (s : List SExpr) : Bool :=
-  match f.params.reverse, s.reverse with
-  | n :: ps, top :: ss =>
-    number defs K fuel hi top && !ps.contains n && K.vars.isEmpty && K.old && K.here.isEmpty &&
-    match bindings defs K fuel ps.reverse ss.reverse, f.body with
-    | some (arrays, numbers), .ifx (.bin o (.name m) low) (.num 1) rest =>
-      let inside : Known := { takes := K.takes, names := arrays, old := true, lets := numbers }
-      o == "<=" && m == n && number defs inside fuel lo low
-        && steps defs fuel { inside with last := some (n, 0) } (.call f.name (applied (ps.reverse.map SExpr.name ++ [.bin "-" (.name n) (.num 1)]))) body 8 rest
-    | _, _ => false
-  | _, _ => false
+/-- The same definition of the number that comes next: below (`down`), or above. -/
+def onwards (f : Def) (ps : List String) (n : String) (down : Bool) : SExpr :=
+  .call f.name (applied (ps.map SExpr.name ++ [.bin (if down then "-" else "+") (.name n) (.num 1)]))
 where
   applied : List SExpr → SExpr
     | [] => .nil
     | a :: as => .cons a (applied as)
 
-/-- Is `e` true wherever the assertion `s` holds? -/
-def promise (defs : List Definition) (olds : List Def) (K : Known) (returned : Bool) (fuel : Nat) : Nat → Expr → SExpr → Bool
-  | 0, _, _ => false
-  | depth + 1, e, s =>
-    condition defs K fuel true e s ||
-    match s, e with
-    | .bin "||" a b, .ite c x (.truth true) =>
-      (match c with | .op _ l r => l.always K.takes returned && r.always K.takes returned | _ => false)
-        && condition defs K fuel false c a && promise defs olds K returned fuel depth x b
-    | .bin "||" a b, .op .or x y => promise defs olds K returned fuel depth x a && promise defs olds K returned fuel depth y b
-    | .bin "&&" a b, .op .and x y => promise defs olds K returned fuel depth x a && promise defs olds K returned fuel depth y b
-    | .bin "==" (.call f as) (.num 1), .through .all (.op .range lo hi) body =>
-      match Ode.findDef olds f, args as with
-      | some d, some as => !Ode.native f && everyLast defs K fuel lo hi body d as
-      | _, _ => false
+/-- What is known of one of the numbers from `lo` to below `hi`, which `n` says: it is below `n`, or it is `n`. -/
+def Known.one (K : Known) (names : List (String × Means)) (n : String) (down : Bool) (lo hi : Expr) : Known :=
+  let v := .var K.vars
+  Known.and { K with names := (n, if down then .above v else .value v) :: names, vars := K.vars + 1 }
+    ((if lo.fixed K.vars then [.op .le lo v] else []) ++ if hi.fixed K.vars then [.op .lt v hi] else [])
+
+/-- `every v in lo ..< hi has body` (`all`), or `some v …`, against a definition that goes through the numbers from the last one down, or from the
+first one up: it is 1 where that holds, and 0 where it does not or where a place of an array is not there. `f`: the definition. `s`: what it is
+applied to. With `yes`, that holds where the definition is 1; else it does not hold where the definition is 0. -/
+def ranged (num : Known → Expr → SExpr → Bool) (shows : Known → List Fact → Bool → Expr → Bool) (yes : Bool) (K : Known) (all : Bool) (lo hi body : Expr) (f : Def) (s : List SExpr) : Bool :=
+  match f.params.reverse, s.reverse with
+  | n :: ps, start :: ss =>
+    !ps.contains n && match bindings (num K) (shows K) K ps.reverse ss.reverse, f.body with
+    | some names, .ifx (.bin o x y) (.num first) rest =>
+      let down := x == .name n
+      let one := K.one names n down lo hi
+      o == "<=" && (if down then x else y) == .name n && first == (if all then 1 else 0) && few rest
+        && num K (if down then hi else lo) start && num { K with names := names } (if down then lo else hi) (if down then y else x)
+        -- Each end is 0, 1, or what it is of the others. Where that settles it, it is known of this one.
+        && (branches rest).all fun (A, l) =>
+          if l == onwards f ps.reverse n down then yes != all || shows one A yes body
+          else if l == .num (if yes then 1 else 0) then yes != all && shows one A yes body || one.given.any (shows one A false)
+          else l == .num (if yes then 0 else 1)
     | _, _ => false
+  | _, _ => false
+
+/-! ## What is shown -/
+
+mutual
+/-- **Is the value of `s`, where it has one, the number that `e` is?** -/
+def number (defs : List Definition) (olds : List Def) : Nat → Known → Expr → SExpr → Bool
+  | 0, _, _, _ => false
+  | fuel + 1, K, e, s =>
+    let same := number defs olds fuel K
+    constant e s || named K e s || length K e s || operation same e s || moved same e s || turned (fits defs 4 fuel K) same e s || place K same e s || unfolded defs (fits defs 4 fuel K) same e s ||
+    match e, s with
+    | .here k, s => K.here[k]?.any fun e => number defs olds fuel K.closed e s
+    | .use k as, .call f ss => (inner defs olds fuel same (shows defs olds fuel K) K k as f ss).any fun (K, e, s) => number defs olds fuel K e s
+    | .ite c x y, .ifx t a b => few t && [(true, a), (false, b)].all fun (v, a) => (cases v t).all fun A =>
+        shows defs olds fuel K A true c && same x a || shows defs olds fuel K A false c && same y a
+    | _, _ => false
+
+/-- **Do these facts show that `e` has the value `yes`?** -/
+def shows (defs : List Definition) (olds : List Def) : Nat → Known → List Fact → Bool → Expr → Bool
+  | 0, _, _, _, _ => false
+  | fuel + 1, K, A, yes, e =>
+    let num := number defs olds fuel
+    let shows := shows defs olds fuel
+    A.any (told (num K) K yes e) || yes && K.given.contains e ||
+    match e with
+    | .truth b => b == yes
+    | .not a => shows K A (!yes) a
+    | .op .and a b => if yes then shows K A true a && shows K A true b else shows K A false a || shows K A false b
+    | .op .or a b => if yes then shows K A true a || shows K A true b else shows K A false a && shows K A false b
+    | .ite c a b => shows K A true c && shows K A yes a || shows K A false c && shows K A yes b ||
+        sure fuel K c == some .truth && shows (K.and (c.known true)) A yes a && shows (K.and (c.known false)) A yes b
+    | .op .ne a b => shows K A (!yes) (.op .eq a b)
+    | .op .eq a b => match K.array a, K.array b with
+      | some n, some m =>                       -- two arrays: as long as each other, and each element the same
+        let all := .through .all (.op .range (.num 0) (.len a)) (.op .eq (.index a (.var K.vars)) (.index b (.var K.vars)))
+        shows K A yes (if n.isSome && n == m then all else .op .and (.op .eq (.len a) (.len b)) all)
+      | _, _ => shows K A yes (.ite a b (.not b))            -- two tests
+    | .here k => K.here[k]?.any (shows K.closed A yes)
+    | .through w (.op .range lo hi) body =>
+      !yes && (match w with                      -- it is not so of every one: of some it is not
+        | .all => shows K A true (.through .any (.op .range lo hi) (.not body))
+        | .any => shows K A true (.through .all (.op .range lo hi) (.not body))
+        | _ => false) ||
+      (w == .all || w == .any) && A.any fun (s, t) => match s with
+        | .bin o (.call f as) (.num n) => !told.may o t (if yes then 0 else 1) n && match Ode.findDef olds f, args as with
+          | some d, some as => !Ode.native f && ranged num shows yes K (w == .all) lo hi body d as
+          | _, _ => false
+        | _ => false
+    | .through w a body => (K.array a).isSome && shows K A yes (.through w (.op .range (.num 0) (.len a)) (body.at K.vars a))
+    | .use k as => A.any fun (s, t) => match s with          -- a definition that is true or false is there one of 1 or 0
+      | .bin o (.call f ss) (.num n) => (inner defs olds fuel (num K) (shows K) K k as f ss).any fun (K, e, s) => few s && (branches s).all fun (B, l) =>
+          match l with | .num v => !told.may o t v n || shows K B yes e | _ => false
+      | _ => false
+    | _ => false
+end
+
+/-- What is so where all these assertions hold, by those of them that have one case. -/
+def together (facts : List SExpr) : List Fact :=
+  facts.flatMap fun s => if few s then match cases true s with | [A] => A | _ => [] else []
+
+/-- Is this true wherever all these assertions hold? It is found in each case of one of them. -/
+def promised (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (facts : List SExpr) (e : Expr) : Bool :=
+  facts.any fun s => few s && (cases true s).all fun A => shows defs olds fuel K (A ++ together facts) true e
+
+/-- Is `s` the number `e`, or does a definition of the restated contract come to it? -/
+def gives (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (e : Expr) (s : SExpr) : Bool :=
+  number defs olds fuel K e s ||
+  match s with
+  | .call f as => match Ode.findDef olds f, args as with
+    | some d, some as => !Ode.native f && match bindings (number defs olds fuel K) (shows defs olds fuel K) K d.params as with
+      | some names => number defs olds fuel { K with names := names } e d.body
+      | none => false
+    | _, _ => false
+  | _ => false
 
 /-! ## Arrays -/
 
 /-- Is `s` element `v0` of the list `e`, of `n` numbers of `w` bytes each? -/
-def elem (defs : List Definition) (K : Known) (fuel n w : Nat) : Nat → Expr → SExpr → Bool
+def elem (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (n w : Nat) : Nat → Expr → SExpr → Bool
   | 0, _, _ => false
-  | depth + 1, e, s => match e with
-    | .ite c a b => match s with
-      | .ifx t x y => flag K c t && elem defs K fuel n w depth a x && elem defs K fuel n w depth b y
-      | _ => false
-    | .through .list (.op .range lo hi) body => lo == .num 0 && hi == .num n && number defs K fuel body s
-    | .param k | .old k => isKind K.takes[k]? (.list (some n) (.unsigned w)) && number defs K fuel (.index e (.var 0)) s
-    | _ => false
+  | depth + 1, e, s => match e, s with
+    | .ite c a b, .ifx t x y => c.fixed 0 && few t && [(true, x), (false, y)].all fun (v, x) => (cases v t).all fun A =>
+        shows defs olds fuel K A true c && elem defs olds fuel K n w depth a x || shows defs olds fuel K A false c && elem defs olds fuel K n w depth b x
+    | .through .list (.op .range lo hi) body, s => lo == .num 0 && hi.const == some n && number defs olds fuel K body s
+    | .param _, s | .old _, s => K.array e == some (some n) && parameter.width K e == some w && number defs olds fuel K (.index e (.var 0)) s
+    | _, _ => false
 
-/-- Numbers written out. -/
-def listed (defs : List Definition) (K : Known) (fuel : Nat) : Expr → SExpr → Bool
-  | .nil, .nil => true
-  | .cons a r, .cons x y => number defs K fuel a x && listed defs K fuel r y
+/-- Is `s` the list `e` of `n` numbers, made one by one, or written out? -/
+def items (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (n w : Nat) (e : Expr) (s : SExpr) : Bool :=
+  match e, s with
+  | e, .each x v (.num lo) (.num m) => lo == 0 && m == (n : Int) && K.vars == 0 && K.names.all (·.2.fixed 0)
+      && elem defs olds fuel { K with names := (v, .value (.var 0)) :: K.names, vars := 1 } n w 8 e x
+  | .list items, .list xs => (items.toList.any fun l => l.length == n) && listed items xs
   | _, _ => false
-
-/-- Is `s` the list `e` of `n` numbers, made one by one? -/
-def made (defs : List Definition) (K : Known) (fuel n w : Nat) (e : Expr) : SExpr → Bool
-  | .each x v (.num lo) (.num m) => lo == 0 && m == (n : Int) && K.vars.isEmpty && K.last.isNone && elem defs { K with vars := [(v, 0)] } fuel n w 8 e x
-  | _ => false
+where
+  listed : Expr → SExpr → Bool
+    | .nil, .nil => true
+    | .cons a r, .cons x y => number defs olds fuel K a x && listed r y
+    | _, _ => false
 
 /-- Are the bytes that `s` is, `w` for each, those of the `n` elements of the list that `e` is? -/
 def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Known → Nat → Nat → Expr → SExpr → Bool
   | 0, _, _, _, _, _ => false
   | depth + 1, K, n, w, e, s =>
-    match s with
-    | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && w != 1 &&
-      (made defs K fuel n w e l || match e, l with | .list items, .list xs => (items.toList.any fun l => l.length == n) && listed defs K fuel items xs | _, _ => false)
-    | .letx x d rest =>                                     -- a name that a `let` gives is one that `where` gives
-      match (List.range K.here.length).find? (fun k => K.here[k]?.any fun e => number defs K fuel e d) with
-      | some k => K.vars.isEmpty && K.last.isNone && bytes defs olds fuel depth { K with lets := (x, .here k) :: K.lets } n w e rest
+    match e, s with
+    | .here k, s => K.here[k]?.any fun e => bytes defs olds fuel depth K.closed n w e s
+    | e, .letx x d rest =>                                  -- a name that a `let` gives is one that `where` gives
+      match (List.range K.here.length).find? (fun k => K.here[k]?.any fun e => number defs olds fuel K.closed e d) with
+      | some k => bytes defs olds fuel depth { K with names := (x, .value (.here k)) :: K.names } n w e rest
       | none => false
-    | .call f (.cons (.name x) .nil) => match e with       -- a definition of one array, restated
-      | .use k (.cons a .nil) => match defs[k]?, Ode.findDef olds f, K.named? a with
-        | some d, some o, some j => !Ode.native f && (K.array a x).isSome && d.params.length == 1 && d.requires.isEmpty && o.params.length == 1
-            && (match K.takes[j]?, d.params[0]? with
-              | some (.list (some m) (.unsigned u)), some q => q.same (.list (some m) (.unsigned u))
-              | _, _ => false)
-            && bytes defs olds fuel depth { takes := d.params, names := o.params.map fun p => (p, 0), here := d.names } n w d.body o.body
-        | _, _, _ => false
-      | _ => false
-    | s => w == 1 && made defs K fuel n w e s
+    | .use k as, .call f ss => (inner defs olds fuel (number defs olds fuel K) (shows defs olds fuel K) K k as f ss).any fun (K, e, s) => bytes defs olds fuel depth K n w e s
+    | e, .name x => K.names.lookup x == some (.array e w) && K.array e == some (some n)
+    | e, s =>
+      if w == 1 then items defs olds fuel K n w e s else match s with
+        | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && items defs olds fuel K n w e l
+        | _ => false
 
 /-! ## The whole contract -/
 
-/-- A parameter that is not changed is what it was: `p1` and `old p1` are one value, and it is written `old p1` here. -/
-def _root_.Accord.Expr.unchanged (changed : List Nat) : Expr → Expr
-  | .param k => if changed.contains k then .param k else .old k
-  | .not a => .not (a.unchanged changed) | .neg a => .neg (a.unchanged changed) | .len a => .len (a.unchanged changed) | .list a => .list (a.unchanged changed)
-  | .op o a b => .op o (a.unchanged changed) (b.unchanged changed) | .index a b => .index (a.unchanged changed) (b.unchanged changed)
-  | .cons a b => .cons (a.unchanged changed) (b.unchanged changed) | .through w a b => .through w (a.unchanged changed) (b.unchanged changed)
-  | .ite c a b => .ite (c.unchanged changed) (a.unchanged changed) (b.unchanged changed)
-  | .part a n => .part (a.unchanged changed) n | .record ns a => .record ns (a.unchanged changed) | .use k a => .use k (a.unchanged changed)
-  | e => e
-
-/-- The arguments of the restated contract that each parameter is given in: its name there and its place here, and the same for the length of a
-slice. -/
-def sameArgs (p : Procedure) : Nat → List Kind → List (String × Ode.Kind) → Option (List (String × Nat) × List (String × Nat))
-  | _, [], [] => some ([], [])
+/-- The arguments of the restated contract that each parameter is given in, and what each of their names stands for. -/
+def sameArgs (p : Procedure) : Nat → List Kind → List (String × Ode.Kind) → Option (List (String × Means))
+  | _, [], [] => some []
   | k, .list none (.unsigned 1) :: ks, (x, .bytes l) :: (l', .number) :: as =>
-    if l == l' && !p.mayChange.contains k then (sameArgs p (k + 1) ks as).map fun (ns, ls) => ((x, k) :: ns, (l, k) :: ls) else none
+    if l == l' && !p.mayChange.contains k then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) 1) :: (l, .value (.len (.old k))) :: ·) else none
   | k, .list (some n) (.unsigned w) :: ks, (x, a) :: as =>
     if 0 < w && 0 < n && (match a with | .bytesConst m => m == n * w && !p.mayChange.contains k | .inout m => m == n * w && p.mayChange.contains k | _ => false)
-    then (sameArgs p (k + 1) ks as).map fun (ns, ls) => ((x, k) :: ns, ls) else none
-  | k, .unsigned _ :: ks, (x, .number) :: as | k, .bool :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map fun (ns, ls) => ((x, k) :: ns, ls)
+    then (sameArgs p (k + 1) ks as).map ((x, .array (.old k) w) :: ·) else none
+  | k, .unsigned w :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map ((x, if w == 8 then .value (.old k) else .low (.old k) w) :: ·)
+  | k, .bool :: ks, (x, .number) :: as => (sameArgs p (k + 1) ks as).map ((x, .flag (.old k)) :: ·)
   | _, _, _ => none
 
-/-- Has this a value whatever the numbers are that are passed? A number that is passed, and what is left of such a one by a number above zero. -/
+/-- What the name of the result stands for. (Where the restated contract gives an equation for it, its name is `result`.) -/
+def resultNames (c : Contract) (k : Option Kind) : List (String × Means) :=
+  match k, c.result.or (if c.returns.isSome then some "result" else none) with
+  | some (.unsigned w), some x => [(x, if w == 8 then .value .result else .low .result w)]
+  | some .bool, some x => [(x, .flag .result)]
+  | _, _ => []
+
+/-- Has this a value whatever the numbers are that are passed? -/
 def hasValue (c : Contract) : SExpr → Bool
+  | .num n => 0 ≤ n
   | .name x => c.args.any fun (y, a) => y == x && match a with | .number => true | _ => false
-  | .bin o a (.num m) => o == "%" && 0 < m && hasValue c a
+  | .bin o a b => hasValue c a && ((o == "+" || o == "*") && hasValue c b || match b with | .num m => o == "%" && 0 < m | _ => false)
   | _ => false
 
-/-- A flag is 0 or 1, which C sees to: the lowest byte of its register. -/
-def asksFlag (p : Procedure) (names : List (String × Nat)) : SExpr → Bool
-  | .bin o (.bin o' (.name x) (.num m)) (.num n) => o == "<=" && o' == "%" && m == 256 && n == 1 && (names.lookup x).any fun k => isKind p.takes[k]? .bool
-  | _ => false
-
-/-- Is it an array? -/
-def _root_.Accord.Procedure.takesArray (p : Procedure) (k : Nat) : Bool := match p.takes[k]? with | some (.list _ _) => true | _ => false
+/-- Does this hold of whatever a caller passes who keeps to what the contract requires? It may say that a flag is 0 or 1, which C sees to. -/
+def asked (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (c : Contract) (s : SExpr) : Bool :=
+  (match s with
+    | .bin o (.bin o' (.name x) (.num m)) (.num n) => o == "<=" && o' == "%" && m == 256 && n == 1 && match K.names.lookup x with | some (.flag _) => true | _ => false
+    | _ => false) ||
+  K.given.any fun e => match e, comparison s with
+    | .op o x (.op .sub y z), some (o', a, .bin "-" b d) =>          -- (what is above a number is not below 0)
+      (o == .lt || o == .le) && o == o' && hasValue c a && hasValue c b && hasValue c d && num x a && num y b && num z d
+    | .op o x y, some (o', a, b) => o == o' && hasValue c a && hasValue c b && num x a && num y b
+    | _, _ => false
+where
+  num := number defs olds fuel K
 
 /-- May the trace depend on no more there than here? What is not named there is named here; and each value that is named there is that of something
-named here. -/
-def reveals (p : Procedure) (defs : List Definition) (fuel : Nat) (K : Known) (c : Contract) (shown : List Expr) : Bool :=
-  K.names.all (fun (x, k) => c.hidden.contains x || shown.contains (.param k) && (p.takesArray k || isKind p.takes[k]? (.unsigned 8)))
-    && c.traceExprs.all fun s => hasValue c s && shown.any fun e => number defs { K with result := none } fuel (e.unchanged p.mayChange) s
+named here. (The length of an array may show.) -/
+def reveals (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (c : Contract) (shown : List Expr) : Bool :=
+  (K.names.all fun (x, m) => c.hidden.contains x || match m with
+      | .array (.old k) _ | .value (.old k) => shown.contains (.param k)
+      | .value (.len _) => true
+      | _ => false)
+    && c.traceExprs.all fun s => hasValue c s && shown.any fun e => number defs olds fuel K (e.unchanged []) s || isFlag K (e.unchanged []) s
 
-/-- Does this promise, `e`, follow from one of the promises there? -/
-def follows (p : Procedure) (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (c : Contract) (e : Expr) : Bool :=
-  c.postFacts.any (promise defs olds K p.returns.isSome fuel 8 (e.unchanged p.mayChange)) ||
-  match e with
-  | .op .eq (.param k) x => p.mayChange.contains k && (match p.takes[k]? with
-    | some (.list (some n) (.unsigned w)) => c.ensures.any fun s =>
-        K.names.lookup s.run == some k && s.lo == .num 0 && s.hi == .num ((n * w : Nat) : Int) && bytes defs olds fuel fuel K n w (x.unchanged p.mayChange) s.value
-    | _ => false)
+/-- Does this promise, `e`, follow from those that are there? `R`: what is known when it has returned. `K`: the same without the name of the result. -/
+def follows (p : Procedure) (defs : List Definition) (olds : List Def) (fuel : Nat) (K R : Known) (c : Contract) : Nat → Expr → Bool
+  | 0, _ => false
+  | depth + 1, e =>
+    let follows := follows p defs olds fuel K R c depth
+    let equation (e : Expr) : Bool := p.returns.any (·.same (.unsigned 8)) && (given e).any fun y => c.returns.any (gives defs olds fuel K y)
+    promised defs olds fuel R c.postFacts e || equation e || match e with
+    | .ite t a b => a != .truth true && b != .truth true && follows (.ite t a (.truth true)) && follows (.ite t (.truth true) b)
+    | .op .and a b => follows a && follows b
+    | .here k => R.here[k]?.any follows
+    | .op .eq x y => written x y || written y x
+    | .through .all (.param k) body => follows (.through .all (.op .range (.num 0) (.len (.param k))) (body.at 0 (.param k)))
+    | .through .all (.op .range (.num 0) hi) (.op .eq (.index (.param k) (.var 0)) x) =>      -- of each element of an array that may change
+      (K.array (.old k)).any fun n => n.any fun n => (hi == .len (.param k) || hi.const == some n) && written (.param k) (.through .list (.op .range (.num 0) (.num n)) x)
+    | _ => false
+where
+  /-- Is `x` an array that may change, and are its bytes there those of `y`? -/
+  written (x y : Expr) : Bool :=
+    match x with
+    | .param k => p.mayChange.contains k && match p.takes[k]? with
+      | some (.list (some n) (.unsigned w)) => c.ensures.any fun s =>
+          K.names.lookup s.run == some (.array (.old k) w) && s.lo == .num 0 && s.hi == .num ((n * w : Nat) : Int) && bytes defs olds fuel fuel K n w y s.value
+      | _ => false
+    | _ => false
+  /-- What this says that the result is. -/
+  given : Expr → Option Expr
+    | .op .eq x y => if x == .result then some y else if y == .result then some x else none
+    | .ite t a b => match given a, given b with | some x, some y => some (.ite t x y) | _, _ => none
+    | _ => none
+
+/-- Is there a result wherever the restated contract is kept? (A flag has to be 0 or 1.) -/
+def resultThere (p : Procedure) (c : Contract) : Bool :=
+  match p.returns with
+  | none | some (.unsigned _) => true
+  | some (.signed w) => 0 < w
+  | some .bool => c.postFacts.any fun s => match s with
+    | .bin o (.bin o' (.name x) (.num m)) (.num n) => o == "<=" && o' == "%" && m == 256 && n == 1 && (resultNames c p.returns).lookup x == some (.flag .result)
+    | _ => false
   | _ => false
+
+/-- What is known when it is called: a parameter and its `old` are one value, and what is required is true. -/
+def atCall (p : Procedure) (names : List (String × Means)) : Known :=
+  { takes := p.takes, names := names, here := p.names.map (·.unchanged []), given := (p.requires.map (·.unchanged [])).filter (·.fixed 0) }
+
+/-- What is known when it has returned. What was required is still so, if `where` gives nothing that may have changed. -/
+def atReturn (p : Procedure) (names : List (String × Means)) : Known :=
+  let here := p.names.map (·.unchanged p.mayChange)
+  let K := atCall p names
+  { K with returns := p.returns, here := here, given := if here == K.here then K.given else [] }
+
+/-- Does the restated contract promise this, which the contract of Accord 1 promises? -/
+def promises (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) (names : List (String × Means)) (e : Expr) : Bool :=
+  follows p defs olds 64 (atReturn p names) { atReturn p names with names := resultNames c p.returns ++ names } c 8 (e.unchanged p.mayChange)
 
 /-- **Does what the restated contract promises make true what the contract of Accord 1 promises, and does it ask for no more?** -/
 def restates (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) : Bool :=
   let fuel := 64
   match sameArgs p 0 p.takes c.args with
   | none => false
-  | some (names, lens) =>
-    let K : Known := { takes := p.takes, names := names, lens := lens, old := true, result := c.result }
+  | some names =>
+    let K := atCall p names
+    let changes (x : String) : Option Bool := match names.lookup x with | some (.array (.old k) _) => some (p.mayChange.contains k) | _ => none
     -- Every argument has a register and a name of its own, and no name of the result hides one.
     p.takes.all Kind.passed && (places p.takes (argRegs c.arm64)).isSome && decide (c.args.map (·.1)).Nodup
     && !(c.args.any fun (x, _) => x == "result" || c.result == some x) && c.places.isEmpty
-    -- Called as C calls, and with no more stack and no other feature than is allowed.
+    -- Called as C calls, and with no more stack than is allowed.
     && c.customArgs.isNone && c.customRet.isNone && c.customKeeps.isNone && c.customKeepsVec.isNone && c.stackBits.isNone
     && p.stack.const.any (c.stack ≤ ·)
-    && p.requires.isEmpty && p.names.isEmpty                     -- (neither is compared yet)
-    -- It asks for nothing of the caller but what C and Accord ask for.
-    && c.asks.all (asksFlag p names)
-    && c.aligns.all (fun (x, a) => (names.lookup x).any fun (k : Nat) => match (p.takes[k]? : Option Kind) with | some (.list _ (.unsigned w)) => a == w | _ => false)
-    && c.disjoint.all (fun (x, y, g) => g == 1 && x != y && [x, y].all (fun x => (names.lookup x).any p.takesArray) && [x, y].any fun x => (names.lookup x).any p.mayChange.contains)
-    && p.mayReveal.all (reveals p defs fuel K c)
-    && (match p.returns with | none => c.result.isNone | some (.unsigned 8) => c.result.isSome && c.returns.isNone | _ => false)
-    && p.ensures.all (follows p defs olds fuel K c)
+    -- It asks for nothing of the caller but what C and Accord ask for, and the contract requires.
+    && c.asks.all (asked defs olds fuel K c)
+    && c.aligns.all (fun (x, a) => match names.lookup x with | some (.array _ w) => a == w | _ => false)
+    && c.disjoint.all (fun (x, y, g) => g == 1 && x != y && match changes x, changes y with | some a, some b => a || b | _, _ => false)
+    && p.mayReveal.all (reveals defs olds fuel K c)
+    && resultThere p c
+    && p.ensures.all (promises p defs olds c names)
+
+/-- The first promise that is missing there, by its number: for a refusal that says so. -/
+def missing (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) : Option Nat :=
+  (sameArgs p 0 p.takes c.args).bind fun names => p.ensures.findIdx? fun e => !promises p defs olds c names e
 
 end Same
 end Accord

@@ -1,0 +1,7 @@
+accord 1
+
+// Is this byte one of the characters 0 to 9?
+procedure spec
+    takes c: u8
+    returns yes: bool
+    ensures yes = (48 <= c <= 57)

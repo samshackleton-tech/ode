@@ -1,0 +1,9 @@
+extern "C" fn sorted(a) = "4tojvkr5fkpsh4hemloitqws5deziwr7ciuqdkv2cczgvnd5cxhq" {
+    if a.len == 0 { return 1 }
+    for i in 1..a.len
+        invariant every k in 1..<i has a[k - 1] <= a[k]
+    {
+        if a[i - 1] > a[i] { return 0 }
+    }
+    return 1
+}

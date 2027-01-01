@@ -16,6 +16,7 @@ mod memory;
 mod outputs;
 mod places;
 mod parser;
+mod restated;
 mod state;
 mod step;
 mod table;

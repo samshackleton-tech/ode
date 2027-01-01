@@ -20,6 +20,12 @@ WRONG = {  # what a wrong implementation has in the place of what the right one 
     "add_into": [("acc[i] +% x[i]", "x[i] +% x[i]"), ("0..8", "0..7")],
     "choose": [("u64(x[i]), u64(y[i])", "u64(y[i]), u64(x[i])"), ("let f = c & 255", "let f = c")],
     "quarter_round": [(">>> 25", ">>> 24"), ("s[3] := d", "s[3] := a")],
+    "small/clamp": [("select(x < lo, lo, x)", "select(x < lo, hi, x)")],
+    "small/digit": [("low <= 57", "low <= 58"), ("c & 255", "c")],
+    "small/equal": [("select(a[i] != b[i], 1, differ)", "select(a[i] != b[i], 1, 0)")],
+    "small/load_be": [("<< 16", "<< 15")],
+    "small/reverse": [("unroll i in 0..4", "unroll i in 0..3")],
+    "small/sorted": [("a[i - 1] > a[i]", "a[i - 1] >= a[i]")],
 }
 
 
@@ -27,14 +33,14 @@ def sample(name):
     with open(os.path.join(SAMPLES, name), encoding="utf-8") as f: return f.read()
 
 
-def check(text, target):
+def check(text, target, store=SAMPLES):
     """The verdict of `ode check` about a source, and all that it says."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "x.ode")
         with open(path, "w", encoding="utf-8") as f: f.write(text)
         # (bounded by the prover's own count of questions, and by no clock)
         r = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", path, "--target", target, "--verifier", "both",
-                            "--store", SAMPLES], capture_output=True, text=True)
+                            "--store", store], capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -63,15 +69,15 @@ class Names(unittest.TestCase):
 class Implements(unittest.TestCase):
     def test_right_and_wrong(self):
         for name, wrong in WRONG.items():
-            text = sample(name + ".ode")
+            text, store = sample(name + ".ode"), os.path.dirname(os.path.join(SAMPLES, name))
             for target in ("x86_64", "arm64"):
                 with self.subTest(name=name, target=target):
-                    code, said = check(text, target)
+                    code, said = check(text, target, store)
                     self.assertEqual(code, 0, said)
-                    self.assertTrue(said.startswith("shown: " + name), said)
+                    self.assertTrue(said.startswith("shown: " + os.path.basename(name)), said)
                     for a, b in wrong:
                         self.assertEqual(text.count(a), 1, a)
-                        code, said = check(text.replace(a, b), target)
+                        code, said = check(text.replace(a, b), target, store)
                         self.assertEqual(code, 1, (a, b, said))
                         self.assertIn("refused", said)
 

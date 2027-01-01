@@ -1,0 +1,4 @@
+extern "C" fn clamp(x, lo, hi) = "k26bjjk2yfdtp3n5o63n6sevsm4lrfrf5y7jpascos634icr23ua" {
+    let y = select(x < lo, lo, x)
+    return select(y > hi, hi, y)
+}

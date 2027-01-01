@@ -102,9 +102,37 @@ refused with a proof: counterexample (find, probe #2):
 
 The tool has found a call on which the contract is broken. There is no 1 in `[65]`, so the answer has to be 1, the length. This code answers 0, and `if index < len(a) then a[index] = b` is not so.
 
+## Write your own
+
+The folder [`small`](small) has six more contracts to start from, each with its source:
+
+| Contract | What the code does | Source |
+|---|---|---|
+| [`clamp.acc`](small/clamp.acc) | brings a number into a range | [`clamp.ode`](small/clamp.ode) |
+| [`digit.acc`](small/digit.acc) | says whether a byte is one of the characters 0 to 9 | [`digit.ode`](small/digit.ode) |
+| [`equal.acc`](small/equal.acc) | compares two arrays, and its timing does not show where they differ | [`equal.ode`](small/equal.ode) |
+| [`load_be.acc`](small/load_be.acc) | reads a 32-bit number, the highest byte first | [`load_be.ode`](small/load_be.ode) |
+| [`reverse.acc`](small/reverse.acc) | turns eight bytes around | [`reverse.ode`](small/reverse.ode) |
+| [`sorted.acc`](small/sorted.acc) | says whether an array is in order | [`sorted.ode`](small/sorted.ode) |
+
+1. Say what you want in a contract. The [Accord report](../../paper/ACCORD-LANGUAGE.pdf) describes the language.
+2. Get its ID with `./accord id`.
+3. Write the code in a file beside the contract. The function names the ID that it is for, as in `extern "C" fn clamp(x, lo, hi) = "…" { … }`. The [Ode report](../../paper/ODE.pdf) describes the language of the code.
+4. Ask for a proof:
+
+```console
+$ ./ode check examples/accord/small/equal.ode --target x86-64 --verifier both
+shown: equal (…)
+…
+```
+
+Where there is no proof yet, the tool shows a call on which the contract is broken, or the step at which the proof stops. A loop needs an `invariant`, which says what is so each time it comes around. [`equal.ode`](small/equal.ode) and [`sorted.ode`](small/sorted.ode) each have one.
+
 ## What the tools read so far
 
-The report describes the whole language. So far the tools read contracts of procedures, with numbers that have no sign, truth values, and arrays of such numbers. Numbers with a sign, records, objects and programs are still to come. A contract with something in it that they do not read yet is refused.
+The report describes the whole language. So far the tools read contracts of procedures that take numbers without a sign, truth values, and arrays of such numbers, and return a number or a truth value. What is promised can be said with `if`, `and`, `or`, `not`, `every`, `some`, `where`, and definitions. For an array that may change, the contract has to say what all of it is afterwards. What is required can compare two numbers, such as `i < len(a)`.
+
+Numbers with a sign, `sum`, records, definitions that use themselves, objects and programs are still to come. A contract with something in it that the tools do not read yet is refused.
 
 ## What `shown` relies on
 

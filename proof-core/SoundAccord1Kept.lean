@@ -11,14 +11,11 @@ open Ode (State Contract SExpr Def)
 open Same
 
 section
-variable {p : Procedure} {defs : List Definition} {olds : List Def} {c : Contract} {names lens : List (String × Nat)} {ms : List Arg}
-
-/-- The names of the restated contract, as `restates` knows them. -/
-def known (p : Procedure) (c : Contract) (names lens : List (String × Nat)) : Known := { takes := p.takes, names := names, lens := lens, old := true, result := c.result }
+variable {p : Procedure} {defs : List Definition} {olds : List Def} {c : Contract} {names : List (String × Means)} {ms : List Arg}
 
 /-- What a yes of `restates` has found. -/
-structure Restated (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) (names lens : List (String × Nat)) (ms : List Arg) : Prop where
-  passed : Passed p c c.arm64 names lens ms
+structure Restated (p : Procedure) (defs : List Definition) (olds : List Def) (c : Contract) (names : List (String × Means)) (ms : List Arg) : Prop where
+  passed : Passed p c c.arm64 names ms
   kinds : p.takes.all Kind.passed = true
   free : ∀ x ∈ c.args.map (·.1), x ≠ "result" ∧ c.result ≠ some x
   places : c.places = []
@@ -28,29 +25,27 @@ structure Restated (p : Procedure) (defs : List Definition) (olds : List Def) (c
   keepsVec : c.customKeepsVec = none
   bits : c.stackBits = none
   stack : ∃ n, p.stack.const = some n ∧ c.stack ≤ n
-  requires : p.requires = []
-  names_ : p.names = []
-  asks : ∀ s ∈ c.asks, asksFlag p names s = true
-  aligns : ∀ x a, (x, a) ∈ c.aligns → ∃ k l, names.lookup x = some k ∧ p.takes[k]? = some (Kind.list l (.unsigned a))
-  disjoint : ∀ x y g, (x, y, g) ∈ c.disjoint → g = 1 ∧ x ≠ y ∧ ((∃ k, names.lookup x = some k ∧ p.mayChange.contains k = true) ∨ ∃ k, names.lookup y = some k ∧ p.mayChange.contains k = true)
-  reveals : ∀ shown, p.mayReveal = some shown → reveals p defs 64 (known p c names lens) c shown = true
-  returns : (p.returns = none ∧ c.result = none) ∨ (p.returns = some (.unsigned 8) ∧ ∃ x, c.result = some x)
-  ensures : ∀ e ∈ p.ensures, follows p defs olds 64 (known p c names lens) c e = true
+  asks : ∀ s ∈ c.asks, asked defs olds 64 (atCall p names) c s = true
+  aligns : ∀ x a, (x, a) ∈ c.aligns → ∃ e, names.lookup x = some (.array e a)
+  disjoint : ∀ x y g, (x, y, g) ∈ c.disjoint → g = 1 ∧ x ≠ y ∧ ∃ k w j u, names.lookup x = some (.array (.old k) w) ∧ names.lookup y = some (.array (.old j) u) ∧ (p.mayChange.contains k || p.mayChange.contains j) = true
+  reveals : ∀ shown, p.mayReveal = some shown → reveals defs olds 64 (atCall p names) c shown = true
+  there : resultThere p c = true
+  ensures : ∀ e ∈ p.ensures, follows p defs olds 64 (atReturn p names) { atReturn p names with names := resultNames c p.returns ++ names } c 8 (e.unchanged p.mayChange) = true
 
-theorem restated (h : restates p defs olds c = true) : ∃ names lens ms, Restated p defs olds c names lens ms := by
+theorem restated (h : restates p defs olds c = true) : ∃ names ms, Restated p defs olds c names ms := by
   unfold restates at h
   dsimp only at h
   split at h
   · cases h
-  · rename_i names lens hs
+  · rename_i names hs
     simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.isEmpty_iff, List.all_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩ := h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩ := h
     obtain ⟨there, hp⟩ := Option.isSome_iff_exists.mp h2
     have regs : c.argRegs = argRegs c.arm64 := by unfold Contract.argRegs argRegs; rw [h6]; cases c.arm64 <;> rfl
-    obtain ⟨ms, rfl, kinds, given, all, hn, hl, fits⟩ := sameArgs_args hs hp
-    refine ⟨names, lens, ms, ?_⟩
+    obtain ⟨ms, rfl, kinds, given, all, hn, fits⟩ := sameArgs_args hs hp
+    refine ⟨names, ms, ?_⟩
     exact {
-      passed := ⟨hp, kinds, by rw [regs]; exact given, by rw [regs]; exact all, h3, hn, hl, fun {k m} h => fits (m, k) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using h))⟩
+      passed := ⟨hp, kinds, by rw [regs]; exact given, by rw [regs]; exact all, h3, hn, fun {k m} h => fits (m, k) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using h))⟩
       kinds := by simpa only [List.all_eq_true] using h1
       free := fun x hx => by
         obtain ⟨⟨y, K⟩, hm, rfl⟩ := List.mem_map.mp hx
@@ -58,36 +53,43 @@ theorem restated (h : restates p defs olds c = true) : ∃ names lens ms, Restat
         simpa using this
       places := h5, args := h6, ret := h7, keeps := h8, keepsVec := h9, bits := h10
       stack := by obtain ⟨n, hn, h⟩ := any_some h11; exact ⟨n, hn, by simpa using h⟩
-      requires := h12, names_ := h13, asks := h14
+      asks := h12
       aligns := fun x a hm => by
-        obtain ⟨k, hk, h⟩ := any_some (h15 _ hm)
-        dsimp only at h
-        split at h
-        · rename_i l w ht; cases eq_of_beq h; exact ⟨k, l, hk, ht⟩
-        · cases h
+        have := h13 _ hm
+        dsimp only at this
+        split at this
+        · rename_i e w hx; cases eq_of_beq this; exact ⟨e, hx⟩
+        · cases this
       disjoint := fun x y g hm => by
-        have := h16 _ hm
-        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true] at this
-        obtain ⟨⟨⟨hg, hne⟩, _⟩, h⟩ := this
-        exact ⟨hg, hne, h.imp any_some any_some⟩
-      reveals := fun shown hs => by rw [hs] at h17; exact h17
-      returns := by
-        split at h18
-        · rename_i e; exact .inl ⟨e, by simpa using h18⟩
-        · rename_i e; simp only [Bool.and_eq_true] at h18; exact .inr ⟨e, Option.isSome_iff_exists.mp h18.1⟩
-        · cases h18
-      ensures := h19 }
+        have := h14 _ hm
+        simp only [beq_iff_eq, bne_iff_ne, ne_eq] at this
+        obtain ⟨⟨hg, hne⟩, h⟩ := this
+        refine ⟨hg, hne, ?_⟩
+        have array {x : String} {b : Bool} (h : (match names.lookup x with | some (.array (.old k) _) => some (p.mayChange.contains k) | _ => none) = some b) :
+            ∃ k w, names.lookup x = some (.array (.old k) w) ∧ p.mayChange.contains k = b := by
+          split at h
+          · rename_i k w e; exact ⟨k, w, e, Option.some.inj h⟩
+          · cases h
+        split at h
+        · rename_i a b ha hb
+          replace ha := array ha; replace hb := array hb
+          obtain ⟨k, w, ha, rfl⟩ := ha
+          obtain ⟨j, u, hb, rfl⟩ := hb
+          exact ⟨k, w, j, u, ha, hb, h⟩
+        · cases h
+      reveals := fun shown hs => by rw [hs] at h15; exact h15
+      there := h16, ensures := h17 }
 
 /-! ## The calling convention -/
 
-theorem Restated.argRegs (T : Restated p defs olds c names lens ms) : c.argRegs = argRegs c.arm64 := by
+theorem Restated.argRegs (T : Restated p defs olds c names ms) : c.argRegs = argRegs c.arm64 := by
   unfold Contract.argRegs Accord.argRegs; rw [T.args]; cases c.arm64 <;> rfl
-theorem Restated.retReg (T : Restated p defs olds c names lens ms) : c.retReg = retReg := by unfold Contract.retReg; rw [T.ret]; rfl
+theorem Restated.retReg (T : Restated p defs olds c names ms) : c.retReg = retReg := by unfold Contract.retReg; rw [T.ret]; rfl
 theorem slot_eq : c.slot = slot c.arm64 := rfl
 theorem backTo_eq (s : State) : c.backTo s = caller c.arm64 s := rfl
-theorem Restated.stackAt (T : Restated p defs olds c names lens ms) (s : State) : c.stackAt s = c.stack := by unfold Contract.stackAt; rw [T.bits]; rfl
+theorem Restated.stackAt (T : Restated p defs olds c names ms) (s : State) : c.stackAt s = c.stack := by unfold Contract.stackAt; rw [T.bits]; rfl
 
-theorem Restated.kept (T : Restated p defs olds c names lens ms) {r : Nat} (h : r ∈ kept c.arm64) : r ∈ c.keeps := by
+theorem Restated.kept (T : Restated p defs olds c names ms) {r : Nat} (h : r ∈ kept c.arm64) : r ∈ c.keeps := by
   have zero : r ≠ 0 := by intro e; subst e; revert h; cases c.arm64 <;> decide
   have raw : r ∈ (if c.arm64 then Ode.calleeSavedArm else Ode.calleeSavedX86) := by
     unfold Accord.kept at h; cases ha : c.arm64 <;> rw [ha] at h <;> exact h
@@ -98,7 +100,7 @@ theorem Restated.kept (T : Restated p defs olds c names lens ms) {r : Nat} (h : 
   · exact List.mem_filter.mpr ⟨raw, by simpa [Accord.retReg] using zero⟩
   · exact raw
 
-theorem Restated.keptVec (T : Restated p defs olds c names lens ms) {r : Nat} (h : r ∈ keptVec c.arm64) : r ∈ c.keepsVec := by
+theorem Restated.keptVec (T : Restated p defs olds c names ms) {r : Nat} (h : r ∈ keptVec c.arm64) : r ∈ c.keepsVec := by
   unfold Contract.keepsVec
   rw [T.keepsVec]
   unfold Accord.keptVec at h
@@ -118,7 +120,7 @@ theorem apart_of_bytes {b n d m : Nat} (h : ∀ a, b ≤ a → a < b + n → ¬ 
   omega
 
 /-- A run that the function is given to read is an array that may not be changed. -/
-theorem Restated.region (T : Restated p defs olds c names lens ms) {r : Nat} {l : Ode.RegionLen} (h : (r, l) ∈ c.regions) :
+theorem Restated.region (T : Restated p defs olds c names ms) {r : Nat} {l : Ode.RegionLen} (h : (r, l) ∈ c.regions) :
     ∃ (k : Nat) (m : Arg), ms[k]? = some m ∧ (∃ K, ((m.name, K), r) ∈ m.given) ∧ p.mayChange.contains k = false ∧ (∀ s, p.array c.arm64 s k = some (s.reg r, l.val s)) ∧
       ∃ n w, m.place.1 = .list n (.unsigned w) ∧ 0 < w ∧ ∀ s, valueAt s s.mem m.place = some (.list ((numbers s.mem (s.reg r) (l.val s / w) w).map fun (n : Nat) => .int n)) ∧ l.val s / w * w = l.val s := by
   have P := T.passed
@@ -151,7 +153,7 @@ theorem Restated.region (T : Restated p defs olds c names lens ms) {r : Nat} {l 
     | _ => simp [Arg.given] at he
 
 /-- And one that it is given to write is an array that may be changed. -/
-theorem Restated.run (T : Restated p defs olds c names lens ms) {x : String} {r n : Nat} (h : ((x, Ode.Kind.out n), r) ∈ c.args.zip c.argRegs ∨ ((x, Ode.Kind.inout n), r) ∈ c.args.zip c.argRegs)
+theorem Restated.run (T : Restated p defs olds c names ms) {x : String} {r n : Nat} (h : ((x, Ode.Kind.out n), r) ∈ c.args.zip c.argRegs ∨ ((x, Ode.Kind.inout n), r) ∈ c.args.zip c.argRegs)
     : ∃ (k n' w : Nat), ms[k]? = some (.fixed x true n' w r) ∧ n = n' * w ∧ 0 < w ∧ 0 < n' ∧ (∀ s, p.array c.arm64 s k = some (s.reg r, n)) ∧ k ∈ p.mayChange := by
   have P := T.passed
   have : ∃ (k n' w : Nat), ms[k]? = some (.fixed x true n' w r) ∧ n = n' * w := by
@@ -163,7 +165,7 @@ theorem Restated.run (T : Restated p defs olds c names lens ms) {x : String} {r 
   exact ⟨k, n', w, hk, rfl, fits.1, fits.2.1, fun s => by rw [P.array s hk]; rfl, by simpa using fits.2.2⟩
 
 /-- The restated contract lets the function read and write only what the contract of Accord 1 does. -/
-theorem Restated.perm (T : Restated p defs olds c names lens ms) {s : State} {n : Nat} (le : c.stack ≤ n) :
+theorem Restated.perm (T : Restated p defs olds c names ms) {s : State} {n : Nat} (le : c.stack ≤ n) :
     (∀ a, (c.perm s).read a = true → p.mayRead c.arm64 n s a) ∧ ∀ a, (c.perm s).write a = true → p.mayWrite c.arm64 n s a := by
   have frame : ∀ {a}, c.inFrame s a = true → inStack n s a := fun {a} h => by
     simp only [Contract.inFrame, T.stackAt, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -188,7 +190,7 @@ theorem Restated.perm (T : Restated p defs olds c names lens ms) {s : State} {n 
 /-! ## What the caller owes -/
 
 /-- The values that are passed. -/
-theorem Passed.before {arm : Bool} (P : Passed p c arm names lens ms) {s : State} {E : Env} (h : p.before arm s = some E) :
+theorem Passed.before {arm : Bool} (P : Passed p c arm names ms) {s : State} {E : Env} (h : p.before arm s = some E) :
     ∃ vs, (ms.map Arg.place).mapM (valueAt s s.mem) = some vs ∧ E = { params := vs, old := vs, names := p.names } := by
   unfold Procedure.before at h
   rw [P.there] at h
@@ -204,8 +206,23 @@ theorem Called.lies {arm : Bool} {entry : Nat} {code : Nat → Prop} {s : State}
   have := C.stack.1
   exact ⟨h1, h2, by unfold Ode.Apart; omega⟩
 
+/-- What compares two numbers of which that is so can be asserted. -/
+theorem comparison_makes {olds : List Def} {env : List (String × Ode.Val)} {s a b : SExpr} {o : Op} {n m : Int} (h : comparison s = some (o, a, b)) (ha : Ode.Value olds env a (.int n)) (hb : Ode.Value olds env b (.int m))
+    (e : o.apply (.int n) (.int m) = some (.bool true)) : Ode.Asserts olds env s := by
+  obtain ⟨o', x, y, rfl, c⟩ := comparison_cases h
+  clear h
+  rcases c with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ <;>
+    simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq, Val.int.injEq, ne_eq] at e <;>
+    simp only [Ode.Asserts, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+  · exact ⟨n, m, ha, hb, by simpa [Ode.binop] using e⟩
+  · exact ⟨n, m, ha, hb, by simpa [Ode.binop] using e⟩
+  · exact ⟨m, n, hb, ha, by simpa [Ode.binop] using e⟩
+  · exact ⟨m, n, hb, ha, by simpa [Ode.binop] using e⟩
+  · subst e; exact ⟨_, ha, hb⟩
+  · exact ⟨n, m, ha, hb, by simpa [Ode.binop] using e⟩
+
 /-- **Whoever sees to what the contract of Accord 1 asks, sees to what the restated contract asks.** -/
-theorem Restated.pre (T : Restated p defs olds c names lens ms) {world : List Ode.Program} {q : Ode.Program} (fits : q.fits) {s : State} {E : Env} {n : Nat}
+theorem Restated.pre (T : Restated p defs olds c names ms) {world : List Ode.Program} {q : Ode.Program} (fits : q.fits) {s : State} {E : Env} {n : Nat}
     (C : p.Called defs c.arm64 q.base (Ode.InCode world) s E n) : c.stack ≤ n ∧ c.pre q s ∧ c.clear world s := by
   have P := T.passed
   obtain ⟨n', hn, le⟩ := T.stack
@@ -236,28 +253,20 @@ theorem Restated.pre (T : Restated p defs olds c names lens ms) {world : List Od
     unfold slot at this
     cases ha : c.arm64 <;> rw [ha] at this <;> simp at this ⊢ <;> omega
   · -- alignment
-    obtain ⟨k, l, hx, ht⟩ := T.aligns x al h
-    obtain ⟨m, hm, hn⟩ := P.name hx
-    have kd := (P.kind hm).symm.trans ht
-    have at_ {r' : Nat} {K : Ode.Kind} (he : ((x, K), r') ∈ m.given) : r = r' := by
+    obtain ⟨e, hx⟩ := T.aligns x al h
+    obtain ⟨k, m, hm, rfl, _, l, kd⟩ := P.named hx
+    have at_ {r' : Nat} {K : Ode.Kind} (he : ((m.name, K), r') ∈ m.given) : r = r' := by
       have := Ode.regOfIn_of_mem P.once (P.zipped hm he)
       exact Option.some.inj (hr.symm.trans this)
     cases m with
-    | slice x' l' r' rl =>
-      cases kd
-      have hn : x' = x := hn
-      subst hn
-      cases at_ List.mem_cons_self
-      exact Nat.mod_one _
+    | slice x' l' r' rl => cases kd; exact Nat.mod_one _
     | fixed x' ch n' w' r' =>
       cases kd
-      have hn : x' = x := hn
-      subst hn
       cases at_ List.mem_cons_self
-      exact (C.arrays k _ _ _ _ ht (by rw [P.array s hm]; rfl)).2.1
+      exact (C.arrays k _ _ _ _ (P.kind hm) (by rw [P.array s hm]; rfl)).2.1
     | _ => cases kd
   · -- arrays that have to be apart
-    obtain ⟨rfl, ne, one⟩ := T.disjoint x y g h
+    obtain ⟨rfl, ne, kx, wx, ky, wy, namedx, namedy, one⟩ := T.disjoint x y g h
     have arr : ∀ {z : String} {bz lz : Nat}, c.bufSpan s z = some (bz, lz) → ∃ (k : Nat) (m : Arg), ms[k]? = some m ∧ m.name = z ∧ p.array c.arm64 s k = some (bz, lz) := fun {z bz lz} hz => by
       obtain ⟨K, r, hm, rfl, h⟩ := Ode.mem_of_bufSpanIn hz
       obtain ⟨k, m, hk, he⟩ := P.of_zip hm
@@ -280,8 +289,9 @@ theorem Restated.pre (T : Restated p defs olds c names lens ms) {world : List Od
       · have h : K = .out lz ∨ K = .inout lz := h
         obtain ⟨k', _, _, hk', _, _, _, arr, _⟩ := T.run (x := z) (r := r) (n := lz) (by rcases h with rfl | rfl <;> simp [hm])
         exact ⟨k', _, hk', rfl, arr s⟩
-    have index : ∀ {z : String} {k j : Nat} {m : Arg}, ms[k]? = some m → m.name = z → names.lookup z = some j → j = k := fun {z k j m} hk hn hj => by
-      obtain ⟨m', hm', hn'⟩ := P.name hj
+    have index : ∀ {z : String} {k j w : Nat} {m : Arg}, ms[k]? = some m → m.name = z → names.lookup z = some (.array (.old j) w) → j = k := fun {z k j w m} hk hn hj => by
+      obtain ⟨j', m', hm', hn', e, _⟩ := P.named hj
+      cases e
       obtain ⟨K, r, h⟩ := m.name_given
       obtain ⟨K', r', h'⟩ := m'.name_given
       exact P.one hm' hk h' (by rw [hn', ← hn]; exact h)
@@ -292,32 +302,58 @@ theorem Restated.pre (T : Restated p defs olds c names lens ms) {world : List Od
     intro e
     have inx : p.holds c.arm64 s k (bx + i) := ⟨_, _, ax, by omega, by omega⟩
     have iny : p.holds c.arm64 s k' (bx + i) := ⟨_, _, ay, by omega, by omega⟩
-    rcases one with ⟨j, hj, ch⟩ | ⟨j, hj, ch⟩
-    · cases index hk nx hj; exact C.apart k (by simpa using ch) k' (Ne.symm other) _ inx iny
-    · cases index hk' ny hj; exact C.apart k' (by simpa using ch) k other _ iny inx
-  · -- a flag is 0 or 1
-    have := T.asks e he
-    unfold asksFlag at this
-    split at this
-    · rename_i o o' x m n
-      simp only [Bool.and_eq_true, beq_iff_eq] at this
-      obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hf⟩ := this
-      obtain ⟨k, hx, hk⟩ := any_some hf
-      obtain ⟨a, ha, hn⟩ := P.name hx
-      have kd := (P.kind ha).symm.trans (isKind_eq hk)
-      cases a with
-      | flag x' r =>
-        have hn : x' = x := hn
-        subst hn
-        obtain ⟨vs, olds, _⟩ := P.before C.values
-        obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (mapM_all olds _ (List.mem_map_of_mem (List.mem_of_getElem? ha)))
-        have small := (valueAt_flag hv).2
-        have look : (c.env s).lookup x' = some (.int (s.reg r)) := Ode.envIn_lookup P.once (P.zipped ha (e := ((x', .number), r)) (by simp [Arg.given])) rfl
-        have val : Ode.Value c.defs (c.env s) (.bin "%" (.name x') (.num 256)) (.int ((s.reg r : Int) % 256)) :=
-          Ode.Value.bin (Ode.Value.name look) (Ode.Value.num (by decide)) (by simp [Ode.binop])
-        exact ⟨_, 1, val, Ode.Value.num (by decide), by simp [Ode.binop]; omega⟩
-      | _ => cases kd
-    · cases this
+    cases index hk nx namedx; cases index hk' ny namedy
+    rcases Bool.or_eq_true_iff.mp one with ch | ch
+    · exact C.apart _ (by simpa using ch) _ (Ne.symm other) _ inx iny
+    · exact C.apart _ (by simpa using ch) _ other _ iny inx
+  · -- what it asks of the numbers
+    obtain ⟨vs, was, env⟩ := P.before C.values
+    have rel : Related (atCall p names) defs _ (c.env s) := P.atCall (r := none) C.registers was (fun _ h => h) (by rw [← env]; exact C.requires)
+    have h := T.asks e he
+    unfold asked at h
+    replace h := Bool.or_eq_true_iff.mp h
+    rcases h with h | h
+    · -- a flag is 0 or 1
+      split at h
+      · rename_i o o' x m n
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hf⟩ := h
+        split at hf
+        · rename_i f hx
+          obtain ⟨v, there, n, rfl, le, _⟩ := rel.names hx
+          have val : Ode.Value c.defs (c.env s) (.bin "%" (.name x) (.num 256)) (.int ((n : Int) % 256)) :=
+            Ode.Value.bin (Ode.Value.name there) (Ode.Value.num (by decide)) (by simp [Ode.binop])
+          exact ⟨_, 1, val, Ode.Value.num (by decide), by simp [Ode.binop]; omega⟩
+        · cases hf
+      · cases h
+    · -- what the contract requires
+      obtain ⟨g, hg, h⟩ := List.any_eq_true.mp h
+      have true_ := (rel.given hg).2
+      have num {e : Expr} {s' : SExpr} (h : asked.num defs olds 64 (atCall p names) e s' = true) {n : Int} (i : Ode.Value olds (c.env s) s' (.int n)) : Has defs (Env.unchanged [] { params := vs, old := vs, names := p.names }) e (.int n) := by
+        obtain ⟨_, e1, h⟩ := number_right rel 64 h i; cases e1; exact h
+      split at h
+      · -- what is above a number is not below 0
+        rename_i o x y z o' a b d hs
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨⟨⟨⟨ho, rfl⟩, ha⟩, hb⟩, hd⟩, h1⟩, h2⟩, h3⟩ := h
+        obtain ⟨n, n0, hn⟩ := P.hasValue s ha; obtain ⟨m, _, hm⟩ := P.hasValue s hb; obtain ⟨k, _, hk⟩ := P.hasValue s hd
+        obtain ⟨u, v, hu, hv, e⟩ := true_.op_inv (by rcases ho with rfl | rfl <;> decide) (by rcases ho with rfl | rfl <;> decide)
+        obtain ⟨m', k', hm', hk', e'⟩ := hv.op_inv (by decide) (by decide)
+        cases hu.unique (num h1 (hn _)); cases hm'.unique (num h2 (hm _)); cases hk'.unique (num h3 (hk _))
+        cases e'
+        have le : k ≤ m := by rcases ho with rfl | rfl <;> simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e <;> omega
+        exact comparison_makes hs (hn _) (Ode.Value.bin (hm _) (hk _) (by simp [Ode.binop, le])) e
+      · rename_i o x y o' a b _ hs
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨rfl, ha⟩, hb⟩, h1⟩, h2⟩ := h
+        obtain ⟨n, _, hn⟩ := P.hasValue s ha; obtain ⟨m, _, hm⟩ := P.hasValue s hb
+        have plain : o ≠ .and ∧ o ≠ .or := by
+          obtain ⟨_, _, _, _, c⟩ := comparison_cases hs
+          rcases c with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ <;> decide
+        obtain ⟨u, v, hu, hv, e⟩ := true_.op_inv plain.1 plain.2
+        cases hu.unique (num h1 (hn _)); cases hv.unique (num h2 (hm _))
+        exact comparison_makes hs (hn _) (hm _) e
+      · cases h
   · -- no instruction is where the function may write
     obtain ⟨no, back⟩ := C.code a ha
     have w := (T.perm (s := s) le).2 a
@@ -329,34 +365,13 @@ theorem Restated.pre (T : Restated p defs olds c names lens ms) {world : List Od
 /-! ## The return -/
 
 /-- The function has returned to its caller, and memory that it may not write is as it was. -/
-theorem Restated.returned (T : Restated p defs olds c names lens ms) {s s' : State} {n : Nat} (le : c.stack ≤ n) (post : c.post olds s s') : p.Returned c.arm64 n s s' := by
+theorem Restated.returned (T : Restated p defs olds c names ms) {s s' : State} {n : Nat} (le : c.stack ≤ n) (post : c.post olds s s') : p.Returned c.arm64 n s s' := by
   obtain ⟨h1, h2, h3, h4, _, _, _, h8, _, _⟩ := post
   refine ⟨h1, h2, fun r hr => h3 r (T.kept hr), fun r hr lane _ => by rw [h8 r (T.keptVec hr)], fun a ha => ?_⟩
   have : (c.perm s).write a = false := by
     cases h : (c.perm s).write a with | false => rfl | true => exact absurd ((T.perm le).2 a h) ha
   simp only [Contract.perm, Bool.or_eq_false_iff] at this
   exact h4 a this.1 this.2
-
-/-- An expression in which what does not change is written as what it was is what it is. -/
-theorem unchanged_eval {ch : List Nat} : ∀ (n : Nat) (E : Env) (e : Expr), (∀ k, ch.contains k = false → E.params[k]? = E.old[k]?) → eval defs n E (e.unchanged ch) = eval defs n E e
-  | 0, _, _, _ => rfl
-  | n + 1, E, e, h => by
-    have ih (e : Expr) := unchanged_eval n E e h
-    cases e with
-    | param k =>
-      unfold Expr.unchanged
-      split
-      · rfl
-      · rename_i c; simp only [eval]; exact (h k (by simpa using c)).symm
-    | op o a b => cases o <;> simp only [Expr.unchanged, eval, ih]
-    | through w l body =>
-      simp only [Expr.unchanged, eval, ih]
-      have inside (v : Val) : eval defs n { E with vars := E.vars ++ [v] } (body.unchanged ch) = eval defs n { E with vars := E.vars ++ [v] } body := unchanged_eval n _ body h
-      simp only [inside]
-    | _ => simp only [Expr.unchanged, eval, ih]
-
-theorem unchanged_has {ch : List Nat} {E : Env} {e : Expr} {v : Val} (h : ∀ k, ch.contains k = false → E.params[k]? = E.old[k]?) : Has defs E (e.unchanged ch) v ↔ Has defs E e v := by
-  constructor <;> rintro ⟨n, hn⟩ <;> exact ⟨n, by rw [unchanged_eval n E e h] at *; exact hn⟩
 
 theorem numbers_same {mem mem' : Nat → Ode.Byte} {b n w : Nat} (h : ∀ a, b ≤ a → a < b + n * w → mem a = mem' a) : numbers mem b n w = numbers mem' b n w := by
   apply List.map_congr_left
@@ -366,7 +381,7 @@ theorem numbers_same {mem mem' : Nat → Ode.Byte} {b n w : Nat} (h : ∀ a, b �
   exact Ode.load_same _ _ _ _ fun x h1 h2 => h x (by omega) (by omega)
 
 /-- A parameter that may not be changed is at the return what it was. -/
-theorem Restated.same (T : Restated p defs olds c names lens ms) {world : List Ode.Program} {entry : Nat} {s s' : State} {E : Env} {n : Nat} (C : p.Called defs c.arm64 entry (Ode.InCode world) s E n)
+theorem Restated.same (T : Restated p defs olds c names ms) {world : List Ode.Program} {entry : Nat} {s s' : State} {E : Env} {n : Nat} (C : p.Called defs c.arm64 entry (Ode.InCode world) s E n)
     (R : p.Returned c.arm64 n s s') {k : Nat} {m : Arg} (hk : ms[k]? = some m) (un : p.mayChange.contains k = false) : valueAt s s'.mem m.place = valueAt s s.mem m.place := by
   have P := T.passed
   -- no byte of it is where the function may write
@@ -385,7 +400,7 @@ theorem Restated.same (T : Restated p defs olds c names lens ms) {world : List O
 /-! ## The promises -/
 
 /-- The names of what is promised: of what was passed, and of the result. -/
-theorem Restated.look (T : Restated p defs olds c names lens ms) (s s' : State) {x : String} (h : x ∈ c.args.map (·.1)) {v : Ode.Val} (there : (c.env s).lookup x = some v) :
+theorem Restated.look (T : Restated p defs olds c names ms) (s s' : State) {x : String} (h : x ∈ c.args.map (·.1)) {v : Ode.Val} (there : (c.env s).lookup x = some v) :
     (c.postEnv s s').lookup x = some v ∧ (c.envAfter s s').lookup x = some v := by
   obtain ⟨h1, h2⟩ := T.free x h
   have n1 : (x == "result") = false := by simpa using h1
@@ -412,65 +427,198 @@ theorem Restated.look (T : Restated p defs olds c names lens ms) (s s' : State) 
       simp only [List.lookup_cons, n2]; exact there
     · exact there
 
-theorem result_look {s s' : State} {x : String} (h : c.result = some x) :
-    (c.postEnv s s').lookup x = some (.int (s'.reg c.retReg)) ∧ (c.envAfter s s').lookup x = some (.int (s'.reg c.retReg)) := by
-  constructor
-  · unfold Contract.postEnv Contract.withResult
-    have g : c.givesNumber = true := by simp [Contract.givesNumber, h]
+/-- The number in the register of the result has each name that `resultNames` gives it. -/
+theorem result_look {s s' : State} {x : String} {m : Means} {k : Option Kind} (h : (resultNames c k).lookup x = some m) : (c.postEnv s s').lookup x = some (.int (s'.reg c.retReg)) := by
+  have named : c.result = some x ∨ c.result = none ∧ c.returns.isSome = true ∧ x = "result" := by
+    have key {y : String} (hy : c.result.or (if c.returns.isSome then some "result" else none) = some y) (e : x = y) : c.result = some x ∨ c.result = none ∧ c.returns.isSome = true ∧ x = "result" := by
+      cases hr : c.result with
+      | some z => rw [hr] at hy; cases hy; exact .inl (by rw [e])
+      | none =>
+        rw [hr] at hy
+        simp only [Option.none_or] at hy
+        split at hy <;> cases hy
+        exact .inr ⟨rfl, by assumption, e⟩
+    have := lookup_mem h
+    unfold resultNames at this
+    split at this
+    · rename_i hy; cases List.mem_singleton.mp this; exact key hy rfl
+    · rename_i hy; cases List.mem_singleton.mp this; exact key hy rfl
+    · cases this
+  clear h
+  unfold Contract.postEnv Contract.withResult
+  rcases named with h | ⟨h, hr, rfl⟩
+  · have g : c.givesNumber = true := by simp [Contract.givesNumber, h]
     simp only [h, g, ite_true]
     split
     · rename_i e; simp [List.lookup_cons, e]
     · simp
-  · simp [Contract.envAfter, h]
+  · have g : c.givesNumber = true := by simp [Contract.givesNumber, hr]
+    simp only [h, g, ite_true]
+    simp
+
+/-- The number in so many bytes, with its sign, is of that kind. -/
+theorem signed_has {w n : Nat} (pos : 0 < w) (lt : n < 256 ^ w) : (Kind.signed w).has (.int (signedOf w n)) = true := by
+  obtain ⟨h, e, h0⟩ : ∃ h, 256 ^ w = 2 * h ∧ 0 < h := by
+    obtain ⟨v, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt pos)
+    exact ⟨128 * 256 ^ v, by rw [Nat.pow_succ]; omega, Nat.mul_pos (by decide) (Nat.pow_pos (by decide))⟩
+  have e' : (256 : Int) ^ w = ((2 * h : Nat) : Int) := by rw [← e, Int.natCast_pow]; rfl
+  have half : 256 ^ w / 2 = h := by omega
+  have half' : (256 : Int) ^ w / 2 = h := by rw [e']; omega
+  rw [e] at lt
+  unfold Kind.has signedOf
+  rw [half, half', e']
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  split <;> omega
+
+/-- Where the restated contract is kept there is a result, and its names stand for it. -/
+theorem Restated.result (T : Restated p defs olds c names ms) {s s' : State} (post : c.post olds s s') : ∃ r, p.returned s' = some r ∧ (∀ {κ}, p.returns = some κ → ∃ v, r = some v ∧ κ.has v = true) ∧
+    (∀ {w : Nat}, p.returns = some (Kind.unsigned w) → r = some (.int (s'.reg c.retReg % 256 ^ w : Nat))) ∧
+    (p.returns = some Kind.bool → s'.reg c.retReg % 256 ≤ 1 ∧ r = some (.bool (decide (s'.reg c.retReg % 256 = 1)))) := by
+  have h := T.there
+  unfold resultThere at h
+  unfold Procedure.returned
+  rw [T.retReg]
+  split at h
+  · rename_i e; rw [e]; exact ⟨_, rfl, by simp, by simp, by simp⟩
+  · rename_i w e; rw [e]
+    have lt := Int.ofNat_lt.mpr (Nat.mod_lt (s'.reg Accord.retReg) (Nat.pow_pos (n := w) (show 0 < 256 by decide)))
+    rw [Int.natCast_pow] at lt
+    exact ⟨_, rfl, fun h => by cases h; exact ⟨_, rfl, unsigned_has (Int.natCast_nonneg _) lt⟩, fun h => by cases h; rfl, by simp⟩
+  · rename_i w e; rw [e]
+    exact ⟨_, rfl, fun h => by cases h; exact ⟨_, rfl, signed_has (by simpa using h) (Nat.mod_lt _ (Nat.pow_pos (by decide)))⟩, by simp, by simp⟩
+  · rename_i e
+    obtain ⟨f, hf, h⟩ := List.any_eq_true.mp h
+    have low : s'.reg Accord.retReg % 256 ≤ 1 := by
+      have h' := post.2.2.2.2.2.2.2.2.2 f hf
+      split at h
+      · rename_i o o' x m n
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hx⟩ := h
+        have look := result_look (s := s) (s' := s') hx
+        obtain ⟨u, v, hu, hv, e⟩ : ∃ u v : Int, Ode.Value olds (c.postEnv s s') (.bin "%" (.name x) (.num 256)) (.int u) ∧ Ode.Value olds (c.postEnv s s') (.num 1) (.int v) ∧ u ≤ v := by
+          simpa [Ode.Asserts, Ode.binop] using h'
+        cases (Is.num hv).1
+        obtain ⟨y, z, hy, hz, e1⟩ := Is.bin hu
+        cases (Is.name hy).symm.trans look
+        cases (Is.num hz).1
+        obtain ⟨_, e1⟩ := binop_mod e1
+        cases e1
+        rw [T.retReg] at e; omega
+      · cases h
+    rw [e]
+    refine ⟨some (.bool (decide (s'.reg Accord.retReg % 256 = 1))), ?_, fun h => by cases h; exact ⟨_, rfl, by unfold Kind.has; rfl⟩, by simp, fun _ => ⟨low, rfl⟩⟩
+    have : s'.reg Accord.retReg % 256 = 0 ∨ s'.reg Accord.retReg % 256 = 1 := by omega
+    rcases this with e | e <;> simp [Kind.ofRegister, e]
+  · cases h
+
+/-- What a clause says that the result is, it is where that has the value of the result. -/
+theorem given_right {E : Env} {v : Val} (hr : Has defs E .result v) : ∀ {e y : Expr}, follows.given e = some y → Has defs E y v → Has defs E e (.bool true) := by
+  intro e
+  induction e with
+  | op o a b _ _ =>
+    intro y h hy
+    cases o <;> simp only [follows.given, reduceCtorEq] at h
+    split at h
+    · rename_i e; cases h; rw [eq_of_beq e]; exact hr.op hy (by simp [Op.apply])
+    · split at h
+      · rename_i e; cases h; rw [eq_of_beq e]; exact hy.op hr (by simp [Op.apply])
+      · cases h
+  | ite t a b _ iha ihb =>
+    intro y h hy
+    simp only [follows.given] at h
+    split at h
+    · rename_i x z hx hz
+      cases h
+      obtain ⟨tv, ht, hy⟩ := hy.ite_inv
+      cases tv
+      · exact ht.ite (by simpa using ihb hz (by simpa using hy))
+      · exact ht.ite (by simpa using iha hx (by simpa using hy))
+    · cases h
+  | _ => intro y h; simp [follows.given] at h
+
+/-- What is in a list that is made one by one. -/
+theorem Has.each_inv {E : Env} {l body : Expr} {xs ys : List Val} (hl : Has defs E l (.list xs)) (h : Has defs E (.through .list l body) (.list ys)) :
+    Each (fun x y => Has defs { E with vars := E.vars ++ [x] } body y) xs ys := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i l' hl'
+    cases hl.unique ⟨n, hl'⟩
+    clear hl hl'
+    simp only [Through.apply, List.mapM_map] at hn
+    obtain ⟨zs, hz, e⟩ := Option.map_eq_some_iff.mp hn
+    cases e
+    clear hn
+    induction xs generalizing ys with
+    | nil => cases hz; exact .nil
+    | cons x xs ih =>
+      simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at hz
+      obtain ⟨y, hy, ys, hys, e⟩ := hz
+      cases e
+      exact .cons ⟨n, hy⟩ (ih hys)
+  · cases hn
+
+theorem Each.get {α β : Type} {R : α → β → Prop} : ∀ {as : List α} {bs : List β}, Each R as bs → ∀ {i : Nat} {a : α}, as[i]? = some a → ∃ b, bs[i]? = some b ∧ R a b
+  | _, _, .nil, _, _, h => by simp at h
+  | _, _, .cons h t, i, a, hi => by
+    cases i with
+    | zero => cases hi; exact ⟨_, rfl, h⟩
+    | succ i => exact t.get (by simpa using hi)
 
 /-- **Every promise of the contract of Accord 1 holds**, where those of the restated contract do. -/
-theorem Restated.ensured (T : Restated p defs olds c names lens ms) {world : List Ode.Program} {entry : Nat} {s s' : State} {E : Env} {n : Nat}
+theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode.Program} {entry : Nat} {s s' : State} {E : Env} {n : Nat}
     (C : p.Called defs c.arm64 entry (Ode.InCode world) s E n) (post : c.post olds s s') (R : p.Returned c.arm64 n s s') : p.Ensured defs c.arm64 s s' := by
   have P := T.passed
-  obtain ⟨vs, was, _⟩ := P.before C.values
+  obtain ⟨vs, was, env⟩ := P.before C.values
   obtain ⟨vs', is⟩ := mapM_some (f := valueAt s s'.mem) (l := ms.map Arg.place) fun x hx => by
     obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hx
     exact valueAt_isSome (mapM_all was _ (List.mem_map_of_mem hm))
-  have back : s'.reg Accord.retReg < 256 ^ 8 := post.2.2.2.2.2.1 0
-  obtain ⟨res, hres, named, some_⟩ : ∃ res, p.returned s' = some res ∧ (∀ x, c.result = some x → res = some (.int (s'.reg c.retReg))) ∧ (p.returns.isSome = true → ∃ i : Int, res = some (.int i)) := by
-    rw [T.retReg]
-    rcases T.returns with ⟨h, h'⟩ | ⟨h, x, h'⟩
-    · exact ⟨none, by unfold Procedure.returned; rw [h], by simp [h'], by simp [h]⟩
-    · refine ⟨some (.int (s'.reg Accord.retReg)), ?_, fun _ _ => rfl, fun _ => ⟨_, rfl⟩⟩
-      unfold Procedure.returned
-      rw [h]
-      simp only [Kind.ofRegister, Nat.mod_eq_of_lt back, Option.map_some]
+  have back : s'.reg c.retReg < 256 ^ 8 := post.2.2.2.2.2.1 _
+  obtain ⟨res, hres, kinds, number, truth⟩ := T.result post
   have val (k : Nat) : vs'[k]? = (ms[k]?).bind (fun m => valueAt s s'.mem m.place) ∧ vs[k]? = (ms[k]?).bind fun m => valueAt s s.mem m.place := by
     rw [mapM_get is, mapM_get was, List.getElem?_map]; cases ms[k]? <;> exact ⟨rfl, rfl⟩
-  refine ⟨{ params := vs', old := vs, result := res }, by unfold Procedure.after; rw [P.there]; simp [is, was, hres, T.names_], fun e he => ?_⟩
+  refine ⟨{ params := vs', old := vs, result := res, names := p.names }, by unfold Procedure.after; rw [P.there]; simp [is, was, hres], fun e he => ?_⟩
   have un : ∀ k, p.mayChange.contains k = false → vs'[k]? = vs[k]? := fun k hk => by
     rw [(val k).1, (val k).2]
     cases hm : ms[k]? with | none => rfl | some m => simp only [Option.bind_some]; exact T.same C R hm hk
-  have there : There p.takes p.returns.isSome { params := vs', old := vs, result := res } := by
-    refine ⟨fun {k w} h => ?_, fun {k l el} h => ?_, some_⟩
-    · obtain ⟨m, hm, kd⟩ := P.at_ h
-      rw [(val k).1, (val k).2, hm]
-      cases m with
-      | number x w r => exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩
-      | _ => cases kd
-    · obtain ⟨m, hm, kd⟩ := P.at_ h
-      rw [(val k).1, (val k).2, hm]
-      cases m with
-      | slice x l r rl => exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩
-      | fixed x ch n w r => exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩
-      | _ => cases kd
+  refine (unchanged_has un).mp ?_
   have h := T.ensures e he
-  unfold follows at h
-  replace h := Bool.or_eq_true_iff.mp h
-  rcases h with h | h
-  · obtain ⟨f, hf, h⟩ := List.any_eq_true.mp h
-    have rel : Related (known p c names lens) defs { params := vs', old := vs, result := res } (c.postEnv s s') :=
-      P.related C.registers was is (fun hx hv => (T.look s s' hx hv).1) fun hx => ⟨_, (result_look hx).1, named _ hx⟩
-    exact (unchanged_has un).mp (promise_right rel rfl rfl there h (post.2.2.2.2.2.2.2.2.2 f hf))
-  · split at h
-    · rename_i k x
-      simp only [Bool.and_eq_true] at h
-      obtain ⟨_, h⟩ := h
+  generalize e.unchanged p.mayChange = e at h
+  let E1 : Env := Env.unchanged p.mayChange { params := vs', old := vs, result := res, names := p.names }
+  have req := C.requires
+  rw [env] at req
+  -- what the names stand for in a promise, and with those of the result
+  have rel {env : List (String × Ode.Val)} (look : ∀ {x v}, x ∈ c.args.map (·.1) → (c.env s).lookup x = some v → env.lookup x = some v) : Related (atReturn p names) defs E1 env :=
+    P.atReturn C.registers was is look kinds req
+  have relR : Related { atReturn p names with names := resultNames c p.returns ++ names } defs E1 (c.postEnv s s') := by
+    have base := rel (env := c.postEnv s s') fun hx hv => (T.look s s' hx hv).1
+    refine base.rename fun {x m} h => ?_
+    rw [List.lookup_append] at h
+    cases hr : (resultNames c p.returns).lookup x with
+    | none => rw [hr] at h; exact base.names h
+    | some m' =>
+      rw [hr] at h; cases h
+      refine ⟨_, result_look hr, ?_⟩
+      have mem := lookup_mem hr
+      unfold resultNames at mem
+      split at mem
+      · rename_i w _ hk _
+        cases List.mem_singleton.mp mem
+        have has := Has.result (defs := defs) (E := E1) (number hk)
+        by_cases w8 : w = 8
+        · subst w8; rw [Nat.mod_eq_of_lt back] at has; exact ⟨_, rfl, has⟩
+        · rw [ite_eq_right (by simpa using w8)]; exact ⟨_, rfl, has⟩
+      · rename_i hk _
+        cases List.mem_singleton.mp mem
+        exact ⟨_, rfl, (truth hk).1, Has.result (truth hk).2⟩
+      · cases mem
+  -- an array that may change, and what it is
+  have written {x y : Expr} (h : follows.written p defs olds 64 (atReturn p names) c x y = true) : ∃ ds : List Nat, Has defs E1 x (.list (ds.map fun (n : Nat) => .int n)) ∧ Has defs E1 y (.list (ds.map fun (n : Nat) => .int n)) := by
+    unfold follows.written at h
+    split at h
+    · rename_i k
+      obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
       split at h
       · rename_i n' w ht
         obtain ⟨en, hen, h⟩ := List.any_eq_true.mp h
@@ -481,24 +629,85 @@ theorem Restated.ensured (T : Restated p defs olds c names lens ms) {world : Lis
         cases (Is.num vlo).1; cases (Is.num vhi).1
         -- the run is this parameter
         obtain ⟨j, n1, w1, hj, rfl, w0, n0, _, _⟩ := T.run (Ode.mem_of_outsIn hout)
-        obtain ⟨m', hm', hn'⟩ := P.name hrun
+        obtain ⟨k', m', hm', hn', e, _⟩ := P.named hrun
+        cases e
         obtain ⟨K, r', hg⟩ := m'.name_given
         have same : j = k := P.one hj hm' List.mem_cons_self (by rw [hn'] at hg; exact hg)
         subst same
         cases hj.symm.trans hm'
         cases (P.kind hj).symm.trans ht
-        have rel : Related (known p c names lens) defs { params := vs', old := vs, result := res } (c.envAfter s s') :=
-          P.related C.registers was is (fun hx hv => (T.look s s' hx hv).2) fun hx => ⟨_, (result_look hx).2, named _ hx⟩
-        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb rel rfl n0 value
+        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (rel (env := c.envAfter s s') fun hx hv => (T.look s s' hx hv).2) n0 value
         have loaded : numbers s'.mem (s.reg r) n' w = ds := by
           refine List.ext_getElem (by simp [numbers, dlen]) fun i h1 h2 => ?_
           simp only [numbers, List.getElem_map, List.getElem_range]
           exact stands.load (fun k h => by have := there k h; simpa using this) i h2
-        have param : Has defs { params := vs', old := vs, result := res } (.param j) (.list (ds.map fun (n : Nat) => .int n)) :=
-          Has.param (by rw [(val j).1, hj]; simp only [Option.bind_some]; rw [valueAt_fixed, loaded])
-        exact param.op ((unchanged_has un).mp hds) (by simp [Op.apply])
+        exact ⟨ds, Has.param (show vs'[j]? = _ by rw [(val j).1, hj]; simp only [Option.bind_some]; rw [valueAt_fixed, loaded]), hds⟩
       · cases h
     · cases h
+  have main : ∀ (depth : Nat) (e : Expr), follows p defs olds 64 (atReturn p names) { atReturn p names with names := resultNames c p.returns ++ names } c depth e = true → True' defs E1 e := by
+    intro depth
+    induction depth with
+    | zero => intro e h; simp [follows] at h
+    | succ depth ih =>
+      intro e h
+      unfold follows at h
+      dsimp only at h
+      replace h := Bool.or_eq_true_iff.mp h
+      rcases h with h | h
+      · replace h := Bool.or_eq_true_iff.mp h
+        rcases h with h | h
+        · exact promised_right relR h post.2.2.2.2.2.2.2.2.2
+        · -- the number that is returned
+          obtain ⟨hk, h⟩ := Bool.and_eq_true_iff.mp h
+          obtain ⟨k, hk, same⟩ := any_some hk
+          cases Kind.same_eq same
+          obtain ⟨y, hy, h⟩ := any_some h
+          obtain ⟨g, hg, h⟩ := any_some h
+          have has := Has.result (defs := defs) (E := E1) (number hk)
+          rw [Nat.mod_eq_of_lt back] at has
+          obtain ⟨_, e1, hn⟩ := gives_right (rel (env := c.env s) fun _ h => h) h (post.2.2.2.2.1 g hg)
+          cases e1
+          exact given_right has hy hn
+      · split at h
+        · -- an `if`, by its two sides
+          simp only [Bool.and_eq_true] at h
+          obtain ⟨tv, ht, ha⟩ := (ih _ h.1.2).ite_inv
+          obtain ⟨tv', ht', hb⟩ := (ih _ h.2).ite_inv
+          cases ht.unique ht'
+          cases tv
+          · exact ht.ite (by simpa using hb)
+          · exact ht.ite (by simpa using ha)
+        · obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+          exact (ih _ h1).and_ fun _ => ih _ h2
+        · obtain ⟨x, hx, h⟩ := any_some h
+          exact Has.here (E := E1) hx (ih x h)
+        · -- an array
+          replace h := Bool.or_eq_true_iff.mp h
+          rcases h with h | h
+          · obtain ⟨ds, h1, h2⟩ := written h; exact h1.op h2 (by simp [Op.apply])
+          · obtain ⟨ds, h1, h2⟩ := written h; exact h2.op h1 (by simp [Op.apply])
+        · exact at_right (E := E1) rfl (ih _ h)
+        · -- each element of an array
+          rename_i hi k x
+          obtain ⟨_, _, h⟩ := any_some h
+          obtain ⟨n, _, h⟩ := any_some h
+          obtain ⟨hhi, h⟩ := Bool.and_eq_true_iff.mp h
+          obtain ⟨ds, h1, h2⟩ := written h
+          have range := (Has.num (defs := defs) (E := E1) 0).op (Has.num n) (o := .range) rfl
+          have each := Has.each_inv range h2
+          have len : ds.length = n := by simpa using each.length.symm
+          have top : Has defs E1 hi (.int n) := by
+            rcases Bool.or_eq_true_iff.mp hhi with e | e
+            · rw [eq_of_beq e, ← len]; simpa using h1.len
+            · exact Expr.const_has (eq_of_beq e)
+          refine Has.all ((Has.num 0).op top (o := .range) rfl) fun v hv => ?_
+          obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hv
+          obtain ⟨b, hb, hx⟩ := each.get (i := i) (a := .int (0 + i)) (by have := List.mem_range.mp hi; simp at this ⊢; exact ⟨i, by simp [this], rfl⟩)
+          have at_ : Has defs { E1 with vars := E1.vars ++ [.int (0 + i)] } (.index (.param k) (.var 0)) b :=
+            (show Has defs { E1 with vars := E1.vars ++ [.int (0 + i)] } (.param k) _ from Has.param h1.param_inv).index (Has.var rfl) (by simpa [element] using hb)
+          exact at_.op hx (by simp [Op.apply])
+        · cases h
+  exact main 8 e h
 
 /-! ## The timing rule -/
 
@@ -513,41 +722,18 @@ theorem bytes_same {mem mem' : Nat → Ode.Byte} {b n w : Nat} (w0 : 0 < w) (h :
   apply Fin.ext
   rw [← at_, ← Ode.load_byteAt_gen w _ _ mem o, ← Ode.load_byteAt_gen w _ _ mem' o, word]
 
-/-- What the trace may depend on there has a value. -/
-theorem Passed.hasValue {arm : Bool} (P : Passed p c arm names lens ms) (s : State) : ∀ {e : SExpr}, hasValue c e = true → ∃ n : Int, Ode.Value olds (c.env s) e (.int n)
-  | .name x, h => by
-    replace h := List.any_eq_true.mp h
-    obtain ⟨⟨y, K⟩, hm, h⟩ := h
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨rfl, h⟩ := h
-    split at h
-    · obtain ⟨r, hr⟩ := P.of_args hm
-      exact ⟨s.reg r, Ode.Value.name (Ode.envIn_lookup P.once hr rfl)⟩
-    · cases h
-  | .bin o a (.num m), h => by
-    simp only [Same.hasValue, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨⟨rfl, pos⟩, h⟩ := h
-    obtain ⟨n, hn⟩ := P.hasValue s h
-    exact ⟨n % m, Ode.Value.bin hn (Ode.Value.num (Int.le_of_lt pos)) (by simp [Ode.binop, pos])⟩
-  | .num _, h | .bin _ _ (.name _), h | .bin _ _ (.bin ..), h | .bin _ _ (.ifx ..), h | .bin _ _ (.index ..), h | .bin _ _ (.call ..), h | .bin _ _ (.list _), h | .bin _ _ .nil, h
-  | .bin _ _ (.cons ..), h | .bin _ _ (.letx ..), h | .bin _ _ (.each ..), h | .bin _ _ (.slice ..), h | .bin _ _ (.withx ..), h
-  | .ifx .., h | .index .., h | .call .., h | .list _, h | .nil, h | .cons .., h | .letx .., h | .each .., h | .slice .., h | .withx .., h => by simp [Same.hasValue] at h
-
 /-- **Two calls that are alike in what the contract of Accord 1 lets show are alike in what the restated contract lets show.** -/
-theorem Restated.alike (T : Restated p defs olds c names lens ms) {world : List Ode.Program} {entry : Nat} {a b a' b' : State} {Ea Eb : Env} {n m : Nat} {shown : List Expr}
+theorem Restated.alike (T : Restated p defs olds c names ms) {world : List Ode.Program} {entry : Nat} {a b a' b' : State} {Ea Eb : Env} {n m : Nat} {shown : List Expr}
     (Ca : p.Called defs c.arm64 entry (Ode.InCode world) a Ea n) (Cb : p.Called defs c.arm64 entry (Ode.InCode world) b Eb m) (hs : p.mayReveal = some shown)
-    (trace : a.trace = b.trace) (sp : a.reg Ode.RSP = b.reg Ode.RSP) (back : caller c.arm64 a = caller c.arm64 b) (arrays : ∀ k, p.array c.arm64 a k = p.array c.arm64 b k)
+    (resa : ∃ r, p.returned a' = some r) (resb : ∃ r, p.returned b' = some r) (trace : a.trace = b.trace) (sp : a.reg Ode.RSP = b.reg Ode.RSP) (back : caller c.arm64 a = caller c.arm64 b) (arrays : ∀ k, p.array c.arm64 a k = p.array c.arm64 b k)
     (values : ∀ e ∈ shown, ∀ Ea Eb, p.seen c.arm64 a a' = some Ea → p.seen c.arm64 b b' = some Eb → ∀ v, Has defs Ea e v ↔ Has defs Eb e v) : c.traceAgree olds a b := by
   have P := T.passed
   obtain ⟨va, wa, ea⟩ := P.before Ca.values
   obtain ⟨vb, wb, eb⟩ := P.before Cb.values
-  have result (s' : State) : ∃ r, p.returned s' = some r := by
-    unfold Procedure.returned
-    rcases T.returns with ⟨h, _⟩ | ⟨h, _⟩ <;> rw [h] <;> exact ⟨_, rfl⟩
-  obtain ⟨ra, hra⟩ := result a'; obtain ⟨rb, hrb⟩ := result b'
-  have sa : p.seen c.arm64 a a' = some { params := va, old := va, result := ra } := by unfold Procedure.seen; rw [Ca.values, ea]; simp [hra, T.names_]
-  have sb : p.seen c.arm64 b b' = some { params := vb, old := vb, result := rb } := by unfold Procedure.seen; rw [Cb.values, eb]; simp [hrb, T.names_]
-  have same : ∀ e ∈ shown, ∀ v, Has defs { params := va, old := va, result := ra } e v ↔ Has defs { params := vb, old := vb, result := rb } e v := fun e he => values e he _ _ sa sb
+  obtain ⟨ra, hra⟩ := resa; obtain ⟨rb, hrb⟩ := resb
+  have sa : p.seen c.arm64 a a' = some { params := va, old := va, result := ra, names := p.names } := by unfold Procedure.seen; rw [Ca.values, ea]; simp [hra]
+  have sb : p.seen c.arm64 b b' = some { params := vb, old := vb, result := rb, names := p.names } := by unfold Procedure.seen; rw [Cb.values, eb]; simp [hrb]
+  have same : ∀ e ∈ shown, ∀ v, Has defs { params := va, old := va, result := ra, names := p.names } e v ↔ Has defs { params := vb, old := vb, result := rb, names := p.names } e v := fun e he => values e he _ _ sa sb
   have rev := T.reveals shown hs
   unfold Same.reveals at rev
   simp only [Bool.and_eq_true, List.all_eq_true] at rev
@@ -555,11 +741,20 @@ theorem Restated.alike (T : Restated p defs olds c names lens ms) {world : List 
   -- a parameter that is not hidden there is named here, and has one value in both calls
   have one {k : Nat} {x : Arg} (hk : ms[k]? = some x) (hid : c.hidden.contains x.name = false) :
       valueAt a a.mem x.place = valueAt b b.mem x.place ∧ ((∃ l el, x.place.1 = .list l el) ∨ x.place.1 = .unsigned 8) := by
-    have hm : (x.name, k) ∈ (known p c names lens).names := by
-      show _ ∈ names
-      rw [P.names_eq]; exact List.mem_map.mpr ⟨(x, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk), rfl⟩
-    have := open_ _ hm
-    simp only [hid, Bool.false_or, Bool.and_eq_true, Bool.or_eq_true] at this
+    have mem {y : String} {m : Means} (h : (y, m) ∈ x.means k) : (y, m) ∈ names := by
+      rw [P.names_eq]; exact List.mem_flatMap.mpr ⟨(x, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk), h⟩
+    have : shown.contains (.param k) = true ∧ ((∃ l el, x.place.1 = .list l el) ∨ x.place.1 = .unsigned 8) := by
+      cases x with
+      | slice y l r rl => have := open_ _ (mem (y := y) (m := .array (.old k) 1) (by simp [Arg.means])); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
+      | fixed y ch n w r => have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl)); simp only [Arg.name] at hid; rw [hid] at this; exact ⟨this, .inl ⟨_, _, rfl⟩⟩
+      | number y w r =>
+        have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl))
+        simp only [Arg.name] at hid
+        rw [hid] at this
+        by_cases w8 : w = 8
+        · subst w8; exact ⟨this, .inr rfl⟩
+        · simp [w8] at this
+      | flag y r => have := open_ _ (mem (y := y) (by simp [Arg.means]; rfl)); simp only [Arg.name] at hid; rw [hid] at this; cases this
     obtain ⟨hs, kd⟩ := this
     obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (mapM_all wa _ (List.mem_map_of_mem (List.mem_of_getElem? hk)))
     have h1 : va[k]? = some v := by rw [mapM_get wa, List.getElem?_map, hk]; exact hv
@@ -568,13 +763,7 @@ theorem Restated.alike (T : Restated p defs olds c names lens ms) {world : List 
       obtain ⟨g, hg⟩ := h2
       cases g with | zero => simp [eval] at hg | succ g => simpa only [eval] using hg
     have h3 : valueAt b b.mem x.place = some v := by rw [mapM_get wb, List.getElem?_map, hk] at h2; exact h2
-    refine ⟨hv.trans h3.symm, kd.imp (fun h => ?_) fun h => ?_⟩
-    · unfold Procedure.takesArray at h
-      rw [P.kind hk] at h
-      split at h
-      · rename_i l el e; exact ⟨l, el, Option.some.inj e⟩
-      · cases h
-    · have := isKind_eq h; rw [P.kind hk] at this; exact Option.some.inj this
+    exact ⟨hv.trans h3.symm, kd⟩
   refine ⟨Ca.here.trans Cb.here.symm, trace, sp, back, fun r hr => ?_, fun r l h hid => ?_, fun x r n h hid k hk => ?_, fun e he => ?_⟩
   · -- the registers that are not hidden
     rcases List.mem_cons.mp hr with rfl | hr
@@ -669,32 +858,44 @@ theorem Restated.alike (T : Restated p defs olds c names lens ms) {world : List 
     have h := exprs e he
     obtain ⟨hv, h⟩ := h
     obtain ⟨e0, he0, h⟩ := List.any_eq_true.mp h
-    have rel {s : State} {vs : List Val} {r : Option Val} (reg : ∀ r, s.reg r < 2 ^ 64) (was : (ms.map Arg.place).mapM (valueAt s s.mem) = some vs) :
-        Related { known p c names lens with result := none } defs { params := vs, old := vs, result := r } (c.env s) :=
-      P.related reg was was (fun _ h => h) (by intro x h; cases h)
-    have dir {s t : State} {vs vt : List Val} {rs rt : Option Val} (Rs : Related { known p c names lens with result := none } defs { params := vs, old := vs, result := rs } (c.env s))
-        (Rt : Related { known p c names lens with result := none } defs { params := vt, old := vt, result := rt } (c.env t))
-        (to : ∀ v, Has defs { params := vs, old := vs, result := rs } e0 v → Has defs { params := vt, old := vt, result := rt } e0 v) (v : Ode.Val) (i : Ode.Value olds (c.env s) e v) : Ode.Value olds (c.env t) e v := by
-      obtain ⟨n, rfl, hn⟩ := number_right Rs 64 h i
-      have hn := to _ ((unchanged_has fun _ _ => rfl).mp hn)
-      obtain ⟨m, hm⟩ := P.hasValue (olds := olds) t hv
-      obtain ⟨m', e1, hm'⟩ := number_right Rt 64 h hm
-      cases e1
-      cases hn.unique ((unchanged_has fun _ _ => rfl).mp hm')
-      exact hm
-    exact fun v => ⟨dir (rel Ca.registers wa) (rel Cb.registers wb) (fun v => (same e0 he0 v).mp) v, dir (rel Cb.registers wb) (rel Ca.registers wa) (fun v => (same e0 he0 v).mpr) v⟩
+    have reqa := Ca.requires; have reqb := Cb.requires
+    rw [ea] at reqa; rw [eb] at reqb
+    have rela : Related (atCall p names) defs (Env.unchanged [] { params := va, old := va, result := ra, names := p.names }) (c.env a) := P.atCall Ca.registers wa (fun _ h => h) reqa
+    have relb : Related (atCall p names) defs (Env.unchanged [] { params := vb, old := vb, result := rb, names := p.names }) (c.env b) := P.atCall Cb.registers wb (fun _ h => h) reqb
+    obtain ⟨n, _, hn⟩ := P.hasValue a hv; obtain ⟨m, _, hm⟩ := P.hasValue b hv
+    have as_ {vs : List Val} {r : Option Val} {v : Val} : Has defs (Env.unchanged [] { params := vs, old := vs, result := r, names := p.names }) (e0.unchanged []) v ↔
+        Has defs { params := vs, old := vs, result := r, names := p.names } e0 v := unchanged_has fun _ _ => rfl
+    suffices e : n = m by
+      subst e
+      exact fun v => ⟨fun i => by rw [← (hn olds).unique i]; exact hm olds, fun i => by rw [← (hm olds).unique i]; exact hn olds⟩
+    rcases Bool.or_eq_true_iff.mp h with h | h
+    · -- a number
+      obtain ⟨_, e1, h1⟩ := number_right rela 64 h (hn olds)
+      obtain ⟨_, e2, h2⟩ := number_right relb 64 h (hm olds)
+      cases e1; cases e2
+      cases ((same e0 he0 _).mp (as_.mp h1)).unique (as_.mp h2)
+      rfl
+    · -- a flag
+      obtain ⟨⟨ta, h1, e1⟩, _⟩ := isFlag_right (olds := olds) rela h
+      obtain ⟨⟨tb, h2, e2⟩, _⟩ := isFlag_right (olds := olds) relb h
+      cases ((same e0 he0 _).mp (as_.mp h1)).unique (as_.mp h2)
+      exact Ode.Val.int.inj ((e1 _ (hn olds)).trans (e2 _ (hm olds)).symm)
 
 /-- **Whoever keeps the restated contract keeps the contract of Accord 1**, where `restates` says yes. -/
 theorem restates_kept (yes : restates p defs olds c = true) {world : List Ode.Program} {q : Ode.Program} (fits : q.fits) (meets : Ode.Meets world c olds q)
     (trace : Ode.TraceOk world c olds q) : p.Kept defs c.arm64 world q := by
-  obtain ⟨names, lens, ms, T⟩ := restated yes
+  obtain ⟨names, ms, T⟩ := restated yes
   refine ⟨⟨T.kinds, by rw [T.passed.there]; rfl⟩, fun s E n C => ?_, fun a Ea n b Eb m Ca Cb a' b' ra rb shown hs tr sp back arrays values => ?_⟩
   · obtain ⟨le, pre, clear⟩ := T.pre fits C
     have perm := T.perm (s := s) le
     exact ⟨c.perm s, perm.1, perm.2, Ode.SoundFn.RunsPlain.weaken (meets s clear pre) fun s' post => ⟨T.returned le post, T.ensured C post (T.returned le post)⟩⟩
   · obtain ⟨_, prea, cleara⟩ := T.pre fits Ca
     obtain ⟨_, preb, clearb⟩ := T.pre fits Cb
-    exact (trace a b cleara prea clearb preb (T.alike Ca Cb hs tr sp back arrays values) a' b' ra rb).1
+    have there {s s' : State} (clear : c.clear world s) (pre : c.pre q s) (ends : Ode.EndsP world q s.plain s') : ∃ r, p.returned s' = some r := by
+      obtain ⟨t, post, rfl⟩ := Ode.runsPlain_endsP (meets s clear pre) ends
+      obtain ⟨r, h, _⟩ := T.result post
+      exact ⟨r, h⟩
+    exact (trace a b cleara prea clearb preb (T.alike Ca Cb hs (there cleara prea ra) (there clearb preb rb) tr sp back arrays values) a' b' ra rb).1
 
 end
 end Accord

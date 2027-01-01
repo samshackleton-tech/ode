@@ -101,6 +101,18 @@ theorem Expr.const_has : ∀ {e : Expr} {n : Nat}, e.const = some n → Has defs
       obtain ⟨x, hx, y, hy, e⟩ := h
       split at e <;> cases e
       exact (Expr.const_has hx).op (Expr.const_has hy) (by simp [Op.apply]; omega)
+    case div =>
+      obtain ⟨x, hx, y, hy, e⟩ := h
+      split at e <;> cases e
+      rename_i pos
+      have pos : (0 : Int) < (y : Int) := by omega
+      exact (Expr.const_has hx).op (Expr.const_has hy) (by simp only [Op.apply, pos, ite_true]; rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt pos)]; rfl)
+    case mod =>
+      obtain ⟨x, hx, y, hy, e⟩ := h
+      split at e <;> cases e
+      rename_i pos
+      have pos : (0 : Int) < (y : Int) := by omega
+      exact (Expr.const_has hx).op (Expr.const_has hy) (by simp only [Op.apply, pos, ite_true]; rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]; rfl)
     case pow =>
       obtain ⟨x, hx, y, hy, e⟩ := h
       split at e <;> cases e
@@ -329,40 +341,205 @@ theorem Kind.same_eq : ∀ {a b : Kind}, a.same b = true → a = b
     cases b <;> simp only [Kind.same, Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at h
     rw [h.1, Kind.same_eq h.2]
 
-theorem isKind_eq {there : Option Kind} {k : Kind} (h : Same.isKind there k = true) : there = some k := by
-  unfold Same.isKind at h
-  split at h
-  · rw [Kind.same_eq h]
-  · cases h
-
 /-! ## What the names have to do with each other -/
 
+/-- A number without a sign. -/
+theorem Kind.number {w : Nat} {v : Val} (h : (Kind.unsigned w).has v = true) : ∃ n : Nat, v = .int n ∧ n < 256 ^ w := by
+  cases v with
+  | int n =>
+    unfold Kind.has at h
+    obtain ⟨h0, h1⟩ := Bool.and_eq_true_iff.mp h
+    obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le (of_decide_eq_true h0)
+    exact ⟨n, rfl, Int.ofNat_lt.mp (by rw [Int.natCast_pow]; exact of_decide_eq_true h1)⟩
+  | _ => unfold Kind.has at h; cases h
+
+/-- An array of numbers without a sign is a list of numbers of so many bytes. -/
+theorem Kind.numbers {l : Option Nat} {w : Nat} {v : Val} (h : (Kind.list l (.unsigned w)).has v = true) :
+    ∃ vs : List Nat, v = .list (vs.map fun (n : Nat) => .int n) ∧ (∀ x ∈ vs, x < 256 ^ w) ∧ ∀ m, l = some m → vs.length = m := by
+  have all : ∀ {vs : List Val}, (Kind.unsigned w).hasAll vs = true → ∃ ns : List Nat, vs = ns.map (fun (n : Nat) => .int n) ∧ ∀ x ∈ ns, x < 256 ^ w := by
+    intro vs
+    induction vs with
+    | nil => intro _; exact ⟨[], rfl, by simp⟩
+    | cons v vs ih =>
+      intro h
+      unfold Kind.hasAll at h
+      obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+      obtain ⟨ns, rfl, small⟩ := ih h2
+      obtain ⟨n, rfl, lt⟩ := Kind.number h1
+      exact ⟨n :: ns, rfl, fun x hx => by rcases List.mem_cons.mp hx with rfl | hx; exact lt; exact small x hx⟩
+  cases v with
+  | list vs =>
+    cases l with
+    | none => unfold Kind.has at h; obtain ⟨ns, rfl, small⟩ := all h; exact ⟨ns, rfl, small, by simp⟩
+    | some n =>
+      unfold Kind.has at h
+      obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+      obtain ⟨ns, rfl, small⟩ := all h2
+      exact ⟨ns, rfl, small, fun m e => by cases e; simpa using eq_of_beq h1⟩
+  | _ => cases l <;> (unfold Kind.has at h; cases h)
+
+theorem Kind.truth {v : Val} (h : Kind.bool.has v = true) : ∃ b, v = .bool b := by
+  cases v <;> first | exact ⟨_, rfl⟩ | (unfold Kind.has at h; cases h)
+
 open Same in
-/-- The names of the restated contract (`env`) and those of Accord 1 (`E`) stand for the same things. -/
+/-- What a name stands for: `v` is its value in the restated contract. -/
+def _root_.Accord.Same.Means.Stands (defs : List Definition) (E : Env) : Means → Ode.Val → Prop
+  | .array e w, v => ∃ (bs : List Ode.Val) (vs : List Nat), v = .list bs ∧ 0 < w ∧ Has defs E e (.list (vs.map fun (n : Nat) => .int n)) ∧ bs.length = w * vs.length ∧
+      ∀ i (h : i < vs.length), Ode.digits bs w (w * i) = some (vs[i] : Int)
+  | .value e, v => ∃ n : Int, v = .int n ∧ Has defs E e (.int n)
+  | .low e w, v => ∃ n : Nat, v = .int n ∧ Has defs E e (.int (n % 256 ^ w : Nat))
+  | .flag e, v => ∃ n : Nat, v = .int n ∧ n % 256 ≤ 1 ∧ Has defs E e (.bool (decide (n % 256 = 1)))
+  | .bit e, v => ∃ b : Bool, v = .int (if b then 1 else 0) ∧ Has defs E e (.bool b)
+  | .above e, v => ∃ n : Int, v = .int n ∧ (1 ≤ n → Has defs E e (.int (n - 1)))
+  | .other, _ => True
+
+open Same in
+/-- The names of the restated contract (`env`) and those of Accord 1 (`E`) stand for the same things, and all that `K` says is so. -/
 structure Related (K : Known) (defs : List Definition) (E : Env) (env : List (String × Ode.Val)) : Prop where
-  /-- An array: the one side has its bytes, the other its elements. -/
-  array : ∀ {e x w}, K.array e x = some w → ∃ (bs : List Ode.Val) (vs : List Nat), env.lookup x = some (.list bs) ∧
-    Has defs E e (.list (vs.map fun (n : Nat) => .int n)) ∧ bs.length = w * vs.length ∧ ∀ i (h : i < vs.length), Ode.digits bs w (w * i) = some (vs[i] : Int)
-  var : ∀ {x v}, K.vars.lookup x = some v → ∃ n : Int, env.lookup x = some (.int n) ∧ E.vars[v]? = some (.int n)
-  lets : ∀ {x d}, K.vars.lookup x = none → K.lets.lookup x = some d → ∃ n : Int, env.lookup x = some (.int n) ∧ ∀ vs, Has defs { E with vars := vs } d (.int n)
-  result : ∀ {x}, K.vars.lookup x = none → K.lets.lookup x = none → K.result = some x → ∃ n : Int, env.lookup x = some (.int n) ∧ E.result = some (.int n)
-  len : ∀ {x k}, K.vars.lookup x = none → K.lets.lookup x = none → K.result ≠ some x → K.lens.lookup x = some k → ∃ n : Int, env.lookup x = some (.int n) ∧
-    Has defs E (.len (.param k)) (.int n) ∧ Has defs E (.len (.old k)) (.int n)
-  /-- A number: the whole register on the one side, and its lowest bytes on the other. -/
-  register : ∀ {x k w}, K.register x k = true → K.takes[k]? = some (.unsigned w) → ∃ n : Nat, env.lookup x = some (.int n) ∧ n < 2 ^ 64 ∧
-    E.params[k]? = some (.int (n % 256 ^ w : Nat)) ∧ E.old[k]? = some (.int (n % 256 ^ w : Nat))
-  /-- A flag: 0 or 1 in the lowest byte of the register. -/
-  flag : ∀ {x k}, K.register x k = true → K.takes[k]? = some .bool → ∃ n : Nat, env.lookup x = some (.int n) ∧
-    E.params[k]? = some (.bool (decide (n % 256 = 1))) ∧ E.old[k]? = some (.bool (decide (n % 256 = 1)))
-  last : ∀ {x v}, K.last = some (x, v) → ∃ n : Int, env.lookup x = some (.int n) ∧ (1 ≤ n → E.vars[v]? = some (.int (n - 1)))
+  names : ∀ {x m}, K.names.lookup x = some m → ∃ v, env.lookup x = some v ∧ m.Stands defs E v
   here : E.names = K.here
-  /-- An element of an array is a number of its kind. -/
-  small : ∀ {k : Nat} {l : Option Nat} {w : Nat}, K.takes[k]? = some (Kind.list l (.unsigned w)) → ∀ v : Val, E.params[k]? = some v ∨ E.old[k]? = some v →
-    ∃ vs : List Nat, v = .list (vs.map fun (n : Nat) => .int n) ∧ (∀ x ∈ vs, x < 256 ^ w) ∧ ∀ m, l = some m → vs.length = m
+  vars : E.vars.length = K.vars
+  kinds : ∀ {k : Nat} {κ : Kind} {v : Val}, K.takes[k]? = some κ → E.params[k]? = some v ∨ E.old[k]? = some v → κ.has v = true
+  there : ∀ {k : Nat} {κ : Kind}, K.takes[k]? = some κ → (∃ v, E.params[k]? = some v) ∧ (K.old = true → ∃ v, E.old[k]? = some v)
+  result : ∀ {κ : Kind}, K.returns = some κ → ∃ v, E.result = some v ∧ κ.has v = true
+  given : ∀ {e : Expr}, e ∈ K.given → e.fixed K.vars = true ∧ Has defs E e (.bool true)
 
 open Same
 section
 variable {defs : List Definition} {K : Known} {E : Env} {olds : List Def} {env : List (String × Ode.Val)}
+
+/-- An element of an array is a number of its kind. -/
+theorem Related.small (R : Related K defs E env) {k : Nat} {l : Option Nat} {w : Nat} (h : K.takes[k]? = some (Kind.list l (.unsigned w))) (v : Val) (hv : E.params[k]? = some v ∨ E.old[k]? = some v) :
+    ∃ vs : List Nat, v = .list (vs.map fun (n : Nat) => .int n) ∧ (∀ x ∈ vs, x < 256 ^ w) ∧ ∀ m, l = some m → vs.length = m := Kind.numbers (R.kinds h hv)
+
+theorem Has.param_inv {k : Nat} {v : Val} (h : Has defs E (.param k) v) : E.params[k]? = some v := by
+  obtain ⟨n, hn⟩ := h; cases n with | zero => simp [eval] at hn | succ n => simpa only [eval] using hn
+theorem Has.old_inv {k : Nat} {v : Val} (h : Has defs E (.old k) v) : E.old[k]? = some v := by
+  obtain ⟨n, hn⟩ := h; cases n with | zero => simp [eval] at hn | succ n => simpa only [eval] using hn
+theorem Has.result_inv {v : Val} (h : Has defs E .result v) : E.result = some v := by
+  obtain ⟨n, hn⟩ := h; cases n with | zero => simp [eval] at hn | succ n => simpa only [eval] using hn
+theorem Has.var_inv {k : Nat} {v : Val} (h : Has defs E (.var k) v) : E.vars[k]? = some v := by
+  obtain ⟨n, hn⟩ := h; cases n with | zero => simp [eval] at hn | succ n => simpa only [eval] using hn
+
+/-- Another setting, which has all but the variables in common with this one, and of those the first `n`. -/
+structure Alike (n : Nat) (E E' : Env) : Prop where
+  params : E'.params = E.params
+  old : E'.old = E.old
+  result : E'.result = E.result
+  names : E'.names = E.names
+  vars : ∀ k, k < n → E'.vars[k]? = E.vars[k]?
+
+theorem Alike.more (E : Env) (v : Val) : Alike E.vars.length E { E with vars := E.vars ++ [v] } :=
+  ⟨rfl, rfl, rfl, rfl, fun k h => by simp [List.getElem?_append_left h]⟩
+theorem Alike.none (E : Env) (vs : List Val) : Alike 0 E { E with vars := vs } := ⟨rfl, rfl, rfl, rfl, fun k h => by omega⟩
+theorem Alike.back {n : Nat} {E E' : Env} (A : Alike n E E') : Alike n E' E := ⟨A.params.symm, A.old.symm, A.result.symm, A.names.symm, fun k h => (A.vars k h).symm⟩
+
+/-- An expression that speaks of no other variable has the same value there. -/
+theorem Alike.eval {m : Nat} {E E' : Env} (A : Alike m E E') : ∀ (n : Nat) {e : Expr}, e.fixed m = true → Accord.eval defs n E' e = Accord.eval defs n E e
+  | 0, _, _ => rfl
+  | n + 1, e, h => by
+    have ih := fun {e : Expr} => A.eval n (e := e)
+    have closed : ({ E' with vars := [] } : Env) = { E with vars := [] } := by
+      obtain ⟨_, _, _, _, _⟩ := E; obtain ⟨_, _, _, _, _⟩ := E'; obtain ⟨rfl, rfl, rfl, rfl, _⟩ := A; rfl
+    cases e <;> simp only [Expr.fixed, Bool.and_eq_true, decide_eq_true_eq, Bool.false_eq_true] at h
+    case num | truth | nil => simp only [Accord.eval]
+    case param => simp only [Accord.eval, A.params]
+    case old => simp only [Accord.eval, A.old]
+    case result => simp only [Accord.eval, A.result]
+    case var k => simp only [Accord.eval, A.vars k h]
+    case here k => simp only [Accord.eval]; rw [closed, A.names]
+    case op o a b => cases o <;> simp only [Accord.eval, ih h.1, ih h.2]
+    case index | cons => simp only [Accord.eval, ih h.1, ih h.2]
+    case ite => simp only [Accord.eval, ih h.1.1, ih h.1.2, ih h.2]
+    all_goals simp only [Accord.eval, ih h]
+
+theorem Alike.to {m : Nat} {E E' : Env} (A : Alike m E E') {e : Expr} (h : e.fixed m = true) : To defs E E' e e := fun _ ⟨n, hn⟩ => ⟨n, by rw [A.eval n h]; exact hn⟩
+
+theorem Alike.stands {n : Nat} {E E' : Env} (A : Alike n E E') {m : Means} (h : m.fixed n = true) {v : Ode.Val} (s : m.Stands defs E v) : m.Stands defs E' v := by
+  cases m with
+  | array e w => obtain ⟨bs, vs, rfl, w0, has, rest⟩ := s; exact ⟨bs, vs, rfl, w0, A.to h _ has, rest⟩
+  | value e => obtain ⟨n, rfl, has⟩ := s; exact ⟨n, rfl, A.to h _ has⟩
+  | low e w => obtain ⟨n, rfl, has⟩ := s; exact ⟨n, rfl, A.to h _ has⟩
+  | flag e => obtain ⟨n, rfl, le, has⟩ := s; exact ⟨n, rfl, le, A.to h _ has⟩
+  | bit e => obtain ⟨b, rfl, has⟩ := s; exact ⟨b, rfl, A.to h _ has⟩
+  | above e => obtain ⟨n, rfl, has⟩ := s; exact ⟨n, rfl, fun h1 => A.to h _ (has h1)⟩
+  | other => trivial
+
+theorem lookup_map {α β : Type} {f : α → β} {x : String} : ∀ {l : List (String × α)}, (l.map fun (y, m) => (y, f m)).lookup x = (l.lookup x).map f
+  | [] => rfl
+  | (y, m) :: l => by
+    simp only [List.map_cons, List.lookup_cons]
+    split <;> simp_all [lookup_map (l := l)]
+
+/-- What is known of an expression that `where` gives. -/
+theorem Related.closed (R : Related K defs E env) : Related K.closed defs { E with vars := [] } env where
+  names := fun {x m} h => by
+    have h : (K.names.map fun (x, m) => (x, if m.fixed 0 then m else .other)).lookup x = some m := h
+    rw [lookup_map (f := fun m : Means => if m.fixed 0 then m else .other)] at h
+    obtain ⟨m', hm, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨v, there, s⟩ := R.names hm
+    refine ⟨v, there, ?_⟩
+    split
+    · exact (Alike.none E []).stands (by assumption) s
+    · trivial
+  here := R.here
+  vars := rfl
+  kinds := R.kinds
+  there := R.there
+  result := R.result
+  given := fun {e} h => by
+    obtain ⟨h, f⟩ := List.mem_filter.mp h
+    exact ⟨f, (Alike.none E []).to f _ (R.given h).2⟩
+
+/-- And where these are true too. -/
+theorem Related.and (R : Related K defs E env) {more : List Expr} (h : ∀ e ∈ more, e.fixed K.vars = true → Has defs E e (.bool true)) : Related (K.and more) defs E env where
+  names := R.names
+  here := R.here
+  vars := R.vars
+  kinds := R.kinds
+  there := R.there
+  result := R.result
+  given := fun {e} m => by
+    rcases List.mem_append.mp m with m | m
+    · obtain ⟨m, f⟩ := List.mem_filter.mp m; exact ⟨f, h e m f⟩
+    · exact R.given m
+
+/-- With other names, and the same of all the rest. -/
+theorem Related.rename (R : Related K defs E env) {ns : List (String × Means)} {env' : List (String × Ode.Val)} (h : ∀ {x m}, ns.lookup x = some m → ∃ v, env'.lookup x = some v ∧ m.Stands defs E v) :
+    Related { K with names := ns } defs E env' := ⟨h, R.here, R.vars, R.kinds, R.there, R.result, R.given⟩
+
+/-- And with one variable more. -/
+theorem Related.var (R : Related K defs E env) (x : Val) {ns : List (String × Means)} {env' : List (String × Ode.Val)}
+    (h : ∀ {y m}, ns.lookup y = some m → ∃ v, env'.lookup y = some v ∧ m.Stands defs { E with vars := E.vars ++ [x] } v) :
+    Related { K with names := ns, vars := K.vars + 1 } defs { E with vars := E.vars ++ [x] } env' where
+  names := h
+  here := R.here
+  vars := by simp [R.vars]
+  kinds := R.kinds
+  there := R.there
+  result := R.result
+  given := fun {e} h => by
+    obtain ⟨f, has⟩ := R.given h
+    refine ⟨fixed_more (Nat.le_succ _) f, ?_⟩
+    have A := Alike.more E x
+    rw [R.vars] at A
+    exact A.to f _ has
+where
+  fixed_more {a b : Nat} (le : a ≤ b) : ∀ {e : Expr}, e.fixed a = true → e.fixed b = true := by
+    intro e
+    induction e <;> intro h <;> simp_all [Expr.fixed]
+    omega
+
+/-- With one name more, or with another meaning for a name. -/
+theorem Related.name (R : Related K defs E env) {x : String} {m : Means} {v : Ode.Val} {env' : List (String × Ode.Val)} (there : env'.lookup x = some v) (s : m.Stands defs E v)
+    (rest : ∀ y u, (y == x) = false → env.lookup y = some u → env'.lookup y = some u) : Related { K with names := (x, m) :: K.names } defs E env' :=
+  R.rename fun {y m'} h => by
+    simp only [List.lookup_cons] at h
+    split at h
+    · rename_i e; cases h; cases eq_of_beq e; exact ⟨v, there, s⟩
+    · rename_i e; obtain ⟨u, hu, su⟩ := R.names h; exact ⟨u, rest y u e hu, su⟩
+
+/-! ## Numbers -/
 
 /-- What a rule has to do: the value on the one side is a number, and the other side has it too. -/
 def Right (defs : List Definition) (E : Env) (olds : List Def) (env : List (String × Ode.Val)) (same : Expr → SExpr → Bool) : Prop :=
@@ -380,88 +557,36 @@ theorem constant_right : Right defs E olds env constant := by
       exact ⟨m, i.num.1, Expr.const_has hm⟩
   · cases h
 
+theorem binop_mod {a b : Int} {v : Ode.Val} (h : Ode.binop "%" (.int a) (.int b) = some v) : 0 < b ∧ v = .int (a % b) := by
+  simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at h
+  split at h <;> cases h
+  exact ⟨by assumption, rfl⟩
+
 theorem named_right (R : Related K defs E env) : Right defs E olds env (named K) := by
   intro e s v h i
   unfold named at h
   split at h
-  · rename_i x
-    have look := i.name
-    split at h
-    · rename_i v' _ hv
-      obtain ⟨n, a, b⟩ := R.var hv
-      cases eq_of_beq h
-      exact ⟨n, Option.some.inj (look.symm.trans a), Has.var b⟩
-    · rename_i d hv hd
-      obtain ⟨n, a, b⟩ := R.lets hv hd
-      cases eq_of_beq h
-      exact ⟨n, Option.some.inj (look.symm.trans a), b E.vars⟩
-    · rename_i hv hd
-      split at h
-      · rename_i hr
-        obtain ⟨n, a, b⟩ := R.result hv hd (by simpa using hr)
-        cases eq_of_beq h
-        exact ⟨n, Option.some.inj (look.symm.trans a), Has.result b⟩
-      · rename_i hr
-        have hr : K.result ≠ some x := by simpa using hr
-        have num {k : Nat} (h : (K.names.lookup x == some k && isKind K.takes[k]? (.unsigned 8)) = true) :
-            ∃ n : Nat, v = .int n ∧ E.params[k]? = some (.int n) ∧ E.old[k]? = some (.int n) := by
-          simp only [Bool.and_eq_true, beq_iff_eq] at h
-          obtain ⟨n, a, lt, b, c⟩ := R.register (x := x) (k := k) (w := 8) (by simp [Known.register, h.1, hv, hd, hr]) (isKind_eq h.2)
-          rw [Nat.mod_eq_of_lt (by simpa using lt)] at b c
-          exact ⟨n, Option.some.inj (look.symm.trans a), b, c⟩
-        split at h
-        · rename_i k j hl
-          obtain ⟨n, a, b, c⟩ := R.len hv hd hr hl
-          cases eq_of_beq h
-          exact ⟨n, Option.some.inj (look.symm.trans a), b⟩
-        · rename_i k j hl
-          obtain ⟨n, a, b, c⟩ := R.len hv hd hr hl
-          cases eq_of_beq h
-          exact ⟨n, Option.some.inj (look.symm.trans a), c⟩
-        · obtain ⟨n, a, b, _⟩ := num h; exact ⟨n, a, Has.param b⟩
-        · obtain ⟨n, a, _, c⟩ := num h; exact ⟨n, a, Has.old c⟩
-        · cases h
-  · cases h
-
-theorem narrow_right (R : Related K defs E env) : Right defs E olds env (narrow K) := by
-  intro e s v h i
-  have main {o : String} {x : String} {m : Int} {k : Nat} (h : (o == "%" && K.register x k && (match K.takes[k]? with | some (.unsigned w) => m == ((256 ^ w : Nat) : Int) | _ => false)) = true)
-      (i : Is olds env (.bin o (.name x) (.num m)) v) : ∃ n : Nat, v = .int n ∧ E.params[k]? = some (.int n) ∧ E.old[k]? = some (.int n) := by
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨rfl, hr⟩, hm⟩ := h
-    split at hm
-    · rename_i w hw
-      have hm := eq_of_beq hm
-      obtain ⟨n, a, _, b, c⟩ := R.register hr hw
-      obtain ⟨y, z, hy, hz, hv⟩ := i.bin
-      cases hy.name.symm.trans a
-      cases hz.num.1
-      subst hm
-      refine ⟨n % 256 ^ w, ?_, b, c⟩
-      have pos : (0 : Int) < ((256 ^ w : Nat) : Int) := by exact_mod_cast Nat.pos_of_ne_zero (by simp)
-      simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, pos] at hv
-      rw [← Option.some.inj hv]; norm_cast
-    · cases hm
-  unfold narrow at h
-  split at h
-  · obtain ⟨n, a, b, _⟩ := main h i; exact ⟨n, a, Has.param b⟩
-  · obtain ⟨n, a, _, c⟩ := main h i; exact ⟨n, a, Has.old c⟩
-  · cases h
-
-theorem lastOne_right (R : Related K defs E env) : Right defs E olds env (lastOne K) := by
-  intro e s v h i
-  unfold lastOne at h
-  split at h
-  · rename_i o x m n u hl
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := h
-    obtain ⟨n, a, b⟩ := R.last hl
-    obtain ⟨y, z, hy, hz, hv⟩ := i.bin
-    cases hy.name.symm.trans a
+  · obtain ⟨_, there, n, rfl, hn⟩ := R.names (eq_of_beq h)
+    exact ⟨n, Option.some.inj (i.name.symm.trans there), hn⟩
+  · obtain ⟨y, z, hy, hz, hv⟩ := i.bin
     cases hz.num.1
-    simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at hv
-    split at hv <;> cases hv
-    exact ⟨n - 1, rfl, Has.var (b (by assumption))⟩
+    split at h
+    · rename_i hx
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+      obtain ⟨_, there, n, rfl, hn⟩ := R.names hx
+      cases hy.name.symm.trans there
+      obtain ⟨_, rfl⟩ := binop_mod hv
+      exact ⟨_, rfl, hn⟩
+    · rename_i hx
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+      obtain ⟨_, there, n, rfl, hn⟩ := R.names hx
+      cases hy.name.symm.trans there
+      simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at hv
+      split at hv <;> cases hv
+      exact ⟨_, rfl, hn (by assumption)⟩
+    · cases h
   · cases h
 
 theorem operation_right {same : Expr → SExpr → Bool} (S : Right defs E olds env same) : Right defs E olds env (operation same) := by
@@ -482,13 +607,377 @@ theorem operation_right {same : Expr → SExpr → Bool} (S : Right defs E olds 
       split at hv <;> cases hv
       rename_i pos
       exact ⟨_, rfl, hn.op hm (by simp only [Op.apply, pos, ite_true]; rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)])⟩
+    case div =>
+      split at hv <;> cases hv
+      rename_i pos
+      exact ⟨_, rfl, hn.op hm (by simp only [Op.apply, pos, ite_true]; rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt pos)])⟩
     all_goals
       split at hv <;> cases hv
       rename_i pos
       exact ⟨_, rfl, hn.op hm (by simp only [Op.apply, pos, and_self, ite_true])⟩
   · cases h
 
-/-! ### Words -/
+/-! ## The cases of a test -/
+
+/-- A test of the restated contract is true: as an assertion, or as the condition of an `if`. -/
+def Holds (olds : List Def) (env : List (String × Ode.Val)) (s : SExpr) : Prop := Ode.Asserts olds env s ∨ Is olds env s (.bool true)
+
+/-- A fact is so. -/
+def Told (olds : List Def) (env : List (String × Ode.Val)) : Fact → Prop
+  | (s, true) => Holds olds env s
+  | (s, false) => Is olds env s (.bool false)
+
+theorem Told.of_value {s : SExpr} : ∀ {t : Bool}, Is olds env s (.bool t) → Told olds env (s, t)
+  | true, h => .inr h
+  | false, h => h
+
+theorem Is.ifx {c a b : SExpr} {v : Ode.Val} (h : Is olds env (.ifx c a b) v) : (Is olds env c (.bool true) ∧ Is olds env a v) ∨ (Is olds env c (.bool false) ∧ Is olds env b v) := by
+  obtain ⟨f, hf⟩ := h
+  cases f with | zero => simp [Ode.evalSpec] at hf | succ f =>
+  simp only [Ode.evalSpec] at hf
+  split at hf
+  · rename_i hc; exact .inl ⟨⟨f, hc⟩, ⟨f, hf⟩⟩
+  · rename_i hc; exact .inr ⟨⟨f, hc⟩, ⟨f, hf⟩⟩
+  · cases hf
+
+theorem binop_ints {o : String} {x y v : Ode.Val} (h : Ode.binop o x y = some v) : ∃ a b : Int, x = .int a ∧ y = .int b := by
+  cases x <;> cases y <;> first | exact ⟨_, _, rfl, rfl⟩ | simp [Ode.binop] at h
+
+/-- An assertion that is neither `&&` nor `||` compares two values. -/
+theorem asserts_sides {o : String} {a b : SExpr} (h : Ode.Asserts olds env (.bin o a b)) (ha : (o == "&&") = false) (ho : (o == "||") = false) :
+    (o = "==" ∧ ∃ v, Is olds env a v ∧ Is olds env b v) ∨ ((o == "==") = false ∧ ∃ x y : Int, Is olds env a (.int x) ∧ Is olds env b (.int y) ∧ Ode.binop o (.int x) (.int y) = some (.bool true)) := by
+  unfold Ode.Asserts at h
+  simp only [ha, ho, Bool.false_eq_true, ite_false] at h
+  by_cases e : o = "=="
+  · simp only [e, beq_self_eq_true, ite_true] at h; exact .inl ⟨e, h⟩
+  · have e : (o == "==") = false := by simpa using e
+    simp only [e, Bool.false_eq_true, ite_false] at h; exact .inr ⟨e, h⟩
+
+theorem asserts_make {o : String} {a b : SExpr} (ha : (o == "&&") = false) (ho : (o == "||") = false)
+    (h : (o = "==" ∧ ∃ v, Is olds env a v ∧ Is olds env b v) ∨ ((o == "==") = false ∧ ∃ x y : Int, Is olds env a (.int x) ∧ Is olds env b (.int y) ∧ Ode.binop o (.int x) (.int y) = some (.bool true))) :
+    Ode.Asserts olds env (.bin o a b) := by
+  unfold Ode.Asserts
+  simp only [ha, ho, Bool.false_eq_true, ite_false]
+  rcases h with ⟨rfl, h⟩ | ⟨e, h⟩
+  · simpa using h
+  · simpa only [e, Bool.false_eq_true, ite_false] using h
+
+/-- A test that is neither of the two says something of two values, and the same of whatever has these values. -/
+theorem Told.sides {o : String} {a b : SExpr} {t : Bool} (h : Told olds env (.bin o a b, t)) (no : t = true → (o == "&&") = false ∧ (o == "||") = false) :
+    ∃ u v, Is olds env a u ∧ Is olds env b v ∧ ∀ {l m : SExpr}, Is olds env l u → Is olds env m v → Told olds env (.bin o l m, t) := by
+  have value {t : Bool} (h : Is olds env (.bin o a b) (.bool t)) : ∃ u v, Is olds env a u ∧ Is olds env b v ∧ ∀ {l m : SExpr}, Is olds env l u → Is olds env m v → Told olds env (.bin o l m, t) := by
+    obtain ⟨u, v, hu, hv, e⟩ := h.bin
+    exact ⟨u, v, hu, hv, fun hl hm => .of_value (Ode.Value.bin hl hm e)⟩
+  cases t with
+  | false => exact value h
+  | true =>
+    rcases h with h | h
+    · obtain ⟨na, no⟩ := no rfl
+      rcases asserts_sides h na no with ⟨rfl, v, h1, h2⟩ | ⟨e, x, y, h1, h2, h3⟩
+      · exact ⟨v, v, h1, h2, fun hl hm => .inl (asserts_make na no (.inl ⟨rfl, v, hl, hm⟩))⟩
+      · exact ⟨_, _, h1, h2, fun hl hm => .inl (asserts_make na no (.inr ⟨e, x, y, hl, hm, h3⟩))⟩
+    · exact value h
+
+/-- Of two numbers that are written out, a test has the value that it has. -/
+theorem Told.literal {o : String} {a b : Int} {t r : Bool} (h : Told olds env (.bin o (.num a) (.num b), t)) (e : Ode.binop o (.int a) (.int b) = some (.bool r)) : r = t := by
+  have value {t : Bool} (h : Is olds env (.bin o (.num a) (.num b)) (.bool t)) : r = t := by
+    obtain ⟨u, v, hu, hv, e'⟩ := h.bin
+    cases hu.num.1; cases hv.num.1
+    rw [e] at e'; cases e'; rfl
+  cases t with
+  | false => exact value h
+  | true =>
+    rcases h with h | h
+    · by_cases na : (o == "&&") = true
+      · rw [eq_of_beq na] at h; simp [Ode.Asserts] at h
+      by_cases no : (o == "||") = true
+      · rw [eq_of_beq no] at h; simp [Ode.Asserts] at h
+      rcases asserts_sides h (by simpa using na) (by simpa using no) with ⟨rfl, v, h1, h2⟩ | ⟨_, x, y, h1, h2, h3⟩
+      · cases h1.num.1; cases h2.num.1; simp [Ode.binop] at e; exact e
+      · cases h1.num.1; cases h2.num.1; rw [e] at h3; cases h3; rfl
+    · exact value h
+
+theorem leaf_right {s : SExpr} {t : Bool} (h : Told olds env (s, t)) : ∃ A ∈ leaf t s, ∀ f ∈ A, Told olds env f := by
+  have one : ∃ A ∈ [[(s, t)]], ∀ f ∈ A, Told olds env f := ⟨_, List.mem_singleton.mpr rfl, fun f m => by rw [List.mem_singleton.mp m]; exact h⟩
+  unfold leaf
+  split
+  · split
+    · rename_i r e
+      rw [h.literal e, beq_self_eq_true, ite_eq_left rfl]; exact one
+    · exact one
+  · exact one
+
+theorem mem_joined {l m : List (List Fact)} {A B : List Fact} (ha : A ∈ l) (hb : B ∈ m) : A ++ B ∈ joined l m :=
+  List.mem_flatMap.mpr ⟨A, ha, List.mem_map.mpr ⟨B, hb, rfl⟩⟩
+
+theorem told_append {A B : List Fact} (ha : ∀ f ∈ A, Told olds env f) (hb : ∀ f ∈ B, Told olds env f) : ∀ f ∈ A ++ B, Told olds env f :=
+  fun f m => (List.mem_append.mp m).elim (ha f) (hb f)
+
+mutual
+/-- **Where a test has a value, it is one of its cases, and all that is so there.** -/
+theorem cases_right : ∀ (t : Bool) (s : SExpr), Told olds env (s, t) → ∃ A ∈ cases t s, ∀ f ∈ A, Told olds env f
+  | t, .ifx c a b, h => by
+    have h : Is olds env (.ifx c a b) (.bool t) := by
+      cases t with
+      | false => exact h
+      | true => exact h.resolve_left (by simp [Ode.Asserts])
+    unfold cases
+    rcases h.ifx with ⟨hc, h⟩ | ⟨hc, h⟩
+    · obtain ⟨A, ma, ha⟩ := cases_right true c (.of_value hc)
+      obtain ⟨B, mb, hb⟩ := cases_right t a (.of_value h)
+      exact ⟨A ++ B, List.mem_append.mpr (.inl (mem_joined ma mb)), told_append ha hb⟩
+    · obtain ⟨A, ma, ha⟩ := cases_right false c (.of_value hc)
+      obtain ⟨B, mb, hb⟩ := cases_right t b (.of_value h)
+      exact ⟨A ++ B, List.mem_append.mpr (.inr (mem_joined ma mb)), told_append ha hb⟩
+  | t, .bin o a b, h => by
+    have no {x : Bool} (e : o = "||" ∨ o = "&&") (h : Is olds env (.bin o a b) (.bool x)) : False := by
+      obtain ⟨u, v, _, _, e'⟩ := h.bin
+      obtain ⟨_, _, rfl, rfl⟩ := binop_ints e'
+      rcases e with rfl | rfl <;> simp [Ode.binop] at e'
+    unfold cases
+    split
+    · rename_i c
+      obtain ⟨rfl, c⟩ := Bool.and_eq_true_iff.mp c
+      cases eq_of_beq c
+      rcases h with h | h
+      · have h : Ode.Asserts olds env a ∨ Ode.Asserts olds env b := by simpa [Ode.Asserts] using h
+        rcases h with h | h
+        · obtain ⟨A, ma, ha⟩ := cases_right true a (.inl h); exact ⟨A, List.mem_append.mpr (.inl ma), ha⟩
+        · obtain ⟨A, ma, ha⟩ := cases_right true b (.inl h); exact ⟨A, List.mem_append.mpr (.inr ma), ha⟩
+      · exact (no (.inl rfl) h).elim
+    · rename_i nor
+      split
+      · rename_i c
+        obtain ⟨rfl, c⟩ := Bool.and_eq_true_iff.mp c
+        cases eq_of_beq c
+        rcases h with h | h
+        · have h : Ode.Asserts olds env a ∧ Ode.Asserts olds env b := by simpa [Ode.Asserts] using h
+          obtain ⟨A, ma, ha⟩ := cases_right true a (.inl h.1)
+          obtain ⟨B, mb, hb⟩ := cases_right true b (.inl h.2)
+          exact ⟨A ++ B, mem_joined ma mb, told_append ha hb⟩
+        · exact (no (.inr rfl) h).elim
+      · rename_i nand
+        dsimp only
+        split
+        · obtain ⟨u, v, hu, hv, same⟩ := h.sides fun e => by subst e; simpa using And.intro nand nor
+          obtain ⟨⟨A, l⟩, m, ha, hl⟩ := branches_right a u hu
+          obtain ⟨B, mb, hb⟩ := leaf_right (same hl hv)
+          refine ⟨A ++ (.bin o a b, t) :: B, List.mem_flatMap.mpr ⟨(A, l), m, List.mem_map.mpr ⟨B, mb, rfl⟩⟩, told_append ha fun f m => ?_⟩
+          rcases List.mem_cons.mp m with rfl | m
+          · exact h
+          · exact hb f m
+        · exact ⟨_, List.mem_singleton.mpr rfl, fun f m => by rw [List.mem_singleton.mp m]; exact h⟩
+  | t, .num _, h | t, .name _, h | t, .index .., h | t, .call .., h | t, .nil, h | t, .cons .., h | t, .list _, h | t, .letx .., h | t, .each .., h | t, .slice .., h | t, .withx .., h => by
+    unfold cases; exact ⟨_, List.mem_singleton.mpr rfl, fun f m => by rw [List.mem_singleton.mp m]; exact h⟩
+/-- And what has a value comes to one of its ends. -/
+theorem branches_right : ∀ (s : SExpr) (v : Ode.Val), Is olds env s v → ∃ p ∈ branches s, (∀ f ∈ p.1, Told olds env f) ∧ Is olds env p.2 v
+  | .ifx c a b, v, h => by
+    unfold branches
+    rcases h.ifx with ⟨hc, h⟩ | ⟨hc, h⟩
+    · obtain ⟨A, ma, ha⟩ := cases_right true c (.of_value hc)
+      obtain ⟨⟨B, l⟩, mb, hb, hl⟩ := branches_right a v h
+      exact ⟨(A ++ B, l), List.mem_append.mpr (.inl (List.mem_flatMap.mpr ⟨A, ma, List.mem_map.mpr ⟨(B, l), mb, rfl⟩⟩)), told_append ha hb, hl⟩
+    · obtain ⟨A, ma, ha⟩ := cases_right false c (.of_value hc)
+      obtain ⟨⟨B, l⟩, mb, hb, hl⟩ := branches_right b v h
+      exact ⟨(A ++ B, l), List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨A, ma, List.mem_map.mpr ⟨(B, l), mb, rfl⟩⟩)), told_append ha hb, hl⟩
+  | .num _, v, h | .name _, v, h | .bin .., v, h | .index .., v, h | .call .., v, h | .nil, v, h | .cons .., v, h | .list _, v, h | .letx .., v, h | .each .., v, h | .slice .., v, h | .withx .., v, h => by
+    unfold branches; exact ⟨_, List.mem_singleton.mpr rfl, by simp, h⟩
+end
+
+/-! ## What one fact shows -/
+
+theorem Has.not {e : Expr} {b : Bool} (h : Has defs E e (.bool b)) : Has defs E (.not e) (.bool !b) := by
+  obtain ⟨n, hn⟩ := h; exact ⟨n + 1, by simp only [eval, hn]⟩
+
+theorem Has.not_inv {e : Expr} {v : Val} (h : Has defs E (.not e) v) : ∃ b, v = .bool !b ∧ Has defs E e (.bool b) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn <;> cases hn
+  exact ⟨_, rfl, n, by assumption⟩
+
+theorem isFlag_right (R : Related K defs E env) {e : Expr} {s : SExpr} (h : isFlag K e s = true) :
+    (∃ b : Bool, Has defs E e (.bool b) ∧ ∀ v, Is olds env s v → v = .int (if b then 1 else 0)) ∧ ¬ Ode.Asserts olds env s := by
+  unfold isFlag at h
+  split at h
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨rfl, rfl⟩, hx⟩ := h
+    obtain ⟨_, there, n, rfl, le, has⟩ := R.names hx
+    refine ⟨⟨_, has, fun v i => ?_⟩, fun i => ?_⟩
+    · obtain ⟨y, z, hy, hz, e⟩ := i.bin
+      cases hz.num.1; cases hy.name.symm.trans there
+      obtain ⟨_, rfl⟩ := binop_mod e
+      congr 1
+      by_cases one : n % 256 = 1 <;> simp [one] <;> omega
+    · rcases asserts_sides i rfl rfl with ⟨e, _⟩ | ⟨_, x, y, _, _, e⟩
+      · exact absurd e (by decide)
+      · cases (binop_mod e).2
+  · obtain ⟨_, there, b, rfl, has⟩ := R.names (eq_of_beq h)
+    exact ⟨⟨b, has, fun v i => Option.some.inj (i.name.symm.trans there)⟩, by simp [Ode.Asserts]⟩
+  · cases h
+
+/-- The forms of a comparison. -/
+theorem comparison_cases {s a b : SExpr} {o : Op} (h : comparison s = some (o, a, b)) :
+    ∃ o' x y, s = .bin o' x y ∧ (o' = "<" ∧ o = .lt ∧ a = x ∧ b = y ∨ o' = "<=" ∧ o = .le ∧ a = x ∧ b = y ∨ o' = ">" ∧ o = .lt ∧ a = y ∧ b = x ∨ o' = ">=" ∧ o = .le ∧ a = y ∧ b = x ∨
+      o' = "==" ∧ o = .eq ∧ a = x ∧ b = y ∨ o' = "!=" ∧ o = .ne ∧ a = x ∧ b = y) := by
+  unfold comparison at h
+  split at h
+  · rename_i o' x y
+    simp only [beq_iff_eq] at h
+    by_cases e : o' = "<"
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inl ⟨e, rfl, rfl, rfl⟩⟩
+    rw [ite_eq_right e] at h; clear e
+    by_cases e : o' = "<="
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inr (.inl ⟨e, rfl, rfl, rfl⟩)⟩
+    rw [ite_eq_right e] at h; clear e
+    by_cases e : o' = ">"
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inr (.inr (.inl ⟨e, rfl, rfl, rfl⟩))⟩
+    rw [ite_eq_right e] at h; clear e
+    by_cases e : o' = ">="
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inr (.inr (.inr (.inl ⟨e, rfl, rfl, rfl⟩)))⟩
+    rw [ite_eq_right e] at h; clear e
+    by_cases e : o' = "=="
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inr (.inr (.inr (.inr (.inl ⟨e, rfl, rfl, rfl⟩))))⟩
+    rw [ite_eq_right e] at h; clear e
+    by_cases e : o' = "!="
+    · rw [ite_eq_left e] at h; cases h; exact ⟨_, _, _, rfl, .inr (.inr (.inr (.inr (.inr ⟨e, rfl, rfl, rfl⟩))))⟩
+    · rw [ite_eq_right e] at h; cases h
+  · cases h
+
+/-- What a fact says of two numbers, where it is a comparison. -/
+theorem Told.says {o : String} {a b : SExpr} {t : Bool} {n m : Int} (h : Told olds env (.bin o a b, t)) (no : t = true → (o == "&&") = false ∧ (o == "||") = false)
+    (ha : Is olds env a (.int n)) (hb : Is olds env b (.int m)) : Ode.binop o (.int n) (.int m) = some (.bool t) := by
+  have value {t : Bool} (h : Is olds env (.bin o a b) (.bool t)) : Ode.binop o (.int n) (.int m) = some (.bool t) := by
+    obtain ⟨u, v, hu, hv, e⟩ := h.bin
+    cases ha.unique hu; cases hb.unique hv; exact e
+  cases t with
+  | false => exact value h
+  | true =>
+    rcases h with h | h
+    · obtain ⟨na, no⟩ := no rfl
+      rcases asserts_sides h na no with ⟨rfl, v, h1, h2⟩ | ⟨_, x, y, h1, h2, h3⟩
+      · cases h1.unique ha; cases h2.unique hb; simp [Ode.binop]
+      · cases h1.unique ha; cases h2.unique hb; exact h3
+    · exact value h
+
+theorem comparison_told {s a b : SExpr} {o : Op} {t : Bool} (h : comparison s = some (o, a, b)) (i : Told olds env (s, t)) :
+    ∃ u v, Is olds env a u ∧ Is olds env b v ∧ ∀ n m : Int, u = .int n → v = .int m → o.apply (.int n) (.int m) = some (.bool t) := by
+  obtain ⟨o', x, y, rfl, c⟩ := comparison_cases h
+  have no : t = true → (o' == "&&") = false ∧ (o' == "||") = false := by rcases c with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> exact fun _ => ⟨rfl, rfl⟩
+  obtain ⟨u, v, hu, hv, _⟩ := i.sides no
+  have says (n m : Int) (h1 : u = .int n) (h2 : v = .int m) := i.says no (h1 ▸ hu) (h2 ▸ hv)
+  rcases c with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩
+  all_goals
+    simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, Option.some.injEq, Ode.Val.bool.injEq] at says
+    first
+      | exact ⟨_, _, hu, hv, fun n m h1 h2 => by simp only [Op.apply, Option.some.injEq, Val.bool.injEq, Val.int.injEq]; rw [← says n m h1 h2]; try (rw [Bool.eq_iff_iff]; simp)⟩
+      | exact ⟨_, _, hv, hu, fun n m h1 h2 => by simp only [Op.apply, Option.some.injEq, Val.bool.injEq]; rw [← says m n h2 h1]; try (rw [Bool.eq_iff_iff]; simp)⟩
+
+/-- Where a test is false, its opposite is true; and the other way round. -/
+theorem comparison_so {s a b : SExpr} {o : Op} {t yes : Bool} (h : (comparison s).map (fun c => if t == yes then c else opposite c) = some (o, a, b)) (i : Told olds env (s, t)) :
+    ∃ u v, Is olds env a u ∧ Is olds env b v ∧ ∀ n m : Int, u = .int n → v = .int m → o.apply (.int n) (.int m) = some (.bool yes) := by
+  obtain ⟨⟨o', a', b'⟩, hc, e⟩ := Option.map_eq_some_iff.mp h
+  obtain ⟨u, v, hu, hv, says⟩ := comparison_told hc i
+  split at e
+  · rename_i c; cases e; rw [eq_of_beq c] at says; exact ⟨u, v, hu, hv, says⟩
+  · rename_i c
+    have c : yes = !t := by cases t <;> cases yes <;> simp at c ⊢
+    subst c
+    obtain ⟨_, _, _, _, c⟩ := comparison_cases hc
+    rcases c with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ <;> simp only [opposite, Prod.mk.injEq] at e <;> obtain ⟨rfl, rfl, rfl⟩ := e
+    all_goals
+      first
+        | (refine ⟨u, v, hu, hv, fun n m h1 h2 => ?_⟩
+           have := says n m h1 h2
+           simp only [Op.apply, Option.some.injEq, Val.bool.injEq, ne_eq] at this ⊢
+           rw [← this, Bool.eq_iff_iff]; simp; done)
+        | (refine ⟨v, u, hv, hu, fun n m h1 h2 => ?_⟩
+           have := says m n h2 h1
+           simp only [Op.apply, Option.some.injEq, Val.bool.injEq] at this ⊢
+           rw [← this, Bool.eq_iff_iff]; simp; try omega)
+
+/-- **What a fact tells is so.** -/
+theorem told_right (R : Related K defs E env) {num : Expr → SExpr → Bool} (S : Right defs E olds env num) {yes : Bool} {e : Expr} :
+    ∀ {f : Fact}, told num K yes e f = true → Told olds env f → Has defs E e (.bool yes)
+  | (s, t), h, i => by
+    unfold told at h
+    simp only [Bool.or_eq_true] at h
+    rcases h with (h | h) | h
+    · split at h
+      · rename_i o x y o' a b hs
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨rfl, h⟩ := h
+        obtain ⟨u, v, hu, hv, says⟩ := comparison_so hs i
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+        rcases h with ⟨h1, h2⟩ | ⟨⟨ho, h1⟩, h2⟩
+        · obtain ⟨n, rfl, hn⟩ := S h1 hu; obtain ⟨m, rfl, hm⟩ := S h2 hv
+          exact hn.op hm (says _ _ rfl rfl)
+        · obtain ⟨m, rfl, hm⟩ := S h1 hv; obtain ⟨n, rfl, hn⟩ := S h2 hu
+          have e := says _ _ rfl rfl
+          refine hm.op hn ?_
+          rcases ho with rfl | rfl <;> simp only [Op.apply, Option.some.injEq, Val.bool.injEq, Val.int.injEq] at e ⊢ <;> rw [← e, Bool.eq_iff_iff] <;> simp only [decide_eq_true_eq]
+          · exact ⟨Eq.symm, Eq.symm⟩
+          · exact ⟨Ne.symm, Ne.symm⟩
+      · cases h
+    · split at h
+      · rename_i x y a b hs
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+        obtain ⟨rfl, h⟩ := h
+        obtain ⟨u, v, hu, hv, says⟩ := comparison_so (yes := true) (by simpa using hs) i
+        rcases Bool.or_eq_true_iff.mp h with h | h
+        · obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+          obtain ⟨n, rfl, hn⟩ := S h1 hu; obtain ⟨m, rfl, hm⟩ := S h2 hv
+          have e := says _ _ rfl rfl
+          simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+          exact hn.op hm (by simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_false_iff_not, Val.int.injEq]; omega)
+        · obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+          obtain ⟨m, rfl, hm⟩ := S h1 hv; obtain ⟨n, rfl, hn⟩ := S h2 hu
+          have e := says _ _ rfl rfl
+          simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+          exact hm.op hn (by simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_false_iff_not, Val.int.injEq]; omega)
+      · cases h
+    · have may {o : String} {n m : Int} (e : Ode.binop o (.int n) (.int m) = some (.bool t)) : told.may o t n m = true := by unfold told.may; rw [e]; simp
+      have no {o : String} {a b : SExpr} (i : Told olds env (.bin o a b, t)) (ha : ¬ Ode.Asserts olds env a) (hb : ¬ Ode.Asserts olds env b) : t = true → (o == "&&") = false ∧ (o == "||") = false := by
+        rintro rfl
+        refine ⟨Bool.eq_false_iff.mpr fun e => ?_, Bool.eq_false_iff.mpr fun e => ?_⟩ <;> cases eq_of_beq e <;> rcases i with i | i
+        · exact ha (by simpa [Ode.Asserts] using i : _ ∧ _).1
+        · obtain ⟨_, _, _, _, e⟩ := i.bin; obtain ⟨_, _, rfl, rfl⟩ := binop_ints e; simp [Ode.binop] at e
+        · exact (by simpa [Ode.Asserts] using i : Ode.Asserts olds env a ∨ Ode.Asserts olds env b).elim ha hb
+        · obtain ⟨_, _, _, _, e⟩ := i.bin; obtain ⟨_, _, rfl, rfl⟩ := binop_ints e; simp [Ode.binop] at e
+      split at h
+      · rename_i o n a
+        simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+        obtain ⟨⟨hf, h0⟩, h1⟩ := h
+        obtain ⟨⟨b, has, only⟩, not⟩ := isFlag_right (olds := olds) R hf
+        have no := no i (by simp [Ode.Asserts]) not
+        obtain ⟨u, v, hu, hv, _⟩ := i.sides no
+        cases only _ hv; cases hu.num.1
+        have m := may (i.says no hu hv)
+        cases b <;> simp only [Bool.false_eq_true, ite_false, ite_true] at m
+        · rcases h0 with h0 | rfl
+          · rw [h0] at m; cases m
+          · exact has
+        · rcases h1 with h1 | rfl
+          · rw [h1] at m; cases m
+          · exact has
+      · rename_i o a n _
+        simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+        obtain ⟨⟨hf, h0⟩, h1⟩ := h
+        obtain ⟨⟨b, has, only⟩, not⟩ := isFlag_right (olds := olds) R hf
+        have no := no i not (by simp [Ode.Asserts])
+        obtain ⟨u, v, hu, hv, _⟩ := i.sides no
+        cases only _ hu; cases hv.num.1
+        have m := may (i.says no hu hv)
+        cases b <;> simp only [Bool.false_eq_true, ite_false, ite_true] at m
+        · rcases h0 with h0 | rfl
+          · rw [h0] at m; cases m
+          · exact has
+        · rcases h1 with h1 | rfl
+          · rw [h1] at m; cases m
+          · exact has
+      · cases h
+
+/-! ## Numbers, by their forms -/
 
 theorem apply_mod {a b : Nat} (h : 0 < b) : Op.mod.apply (.int a) (.int b) = some (.int ((a % b : Nat) : Int)) := by
   have p : (0 : Int) < (b : Int) := by exact_mod_cast h
@@ -500,11 +989,6 @@ theorem apply_div {a b : Nat} (h : 0 < b) : Op.div.apply (.int a) (.int b) = som
 
 theorem apply_mul {a b : Nat} : Op.mul.apply (.int a) (.int b) = some (.int ((a * b : Nat) : Int)) := rfl
 theorem apply_add {a b : Nat} : Op.add.apply (.int a) (.int b) = some (.int ((a + b : Nat) : Int)) := rfl
-
-theorem binop_mod {a b : Int} {v : Ode.Val} (h : Ode.binop "%" (.int a) (.int b) = some v) : 0 < b ∧ v = .int (a % b) := by
-  simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at h
-  split at h <;> cases h
-  exact ⟨by assumption, rfl⟩
 
 theorem binop_turn {a b : Int} {v : Ode.Val} (h : Ode.binop ">>>32" (.int a) (.int b) = some v) : v = .int (Ode.rotr a.toNat b.toNat : Nat) := by
   simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at h
@@ -597,6 +1081,15 @@ theorem Has.here_inv {k : Nat} {v : Val} (h : Has defs E (.here k) v) : ∃ e, E
   · rename_i x hx; exact ⟨x, hx, ⟨n, hn⟩⟩
   · cases hn
 
+theorem Has.ite_inv {c a b : Expr} {v : Val} (h : Has defs E (.ite c a b) v) : ∃ t, Has defs E c (.bool t) ∧ Has defs E (if t then a else b) v := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i hc; exact ⟨true, ⟨n, hc⟩, ⟨n, hn⟩⟩
+  · rename_i hc; exact ⟨false, ⟨n, hc⟩, ⟨n, hn⟩⟩
+  · cases hn
+
 theorem Has.index_inv {a i : Expr} {v : Val} (h : Has defs E (.index a i) v) : ∃ l k, Has defs E a (.list l) ∧ Has defs E i k ∧ element l k = some v := by
   obtain ⟨n, hn⟩ := h
   cases n with | zero => simp [eval] at hn | succ n =>
@@ -605,88 +1098,173 @@ theorem Has.index_inv {a i : Expr} {v : Val} (h : Has defs E (.index a i) v) : �
   · rename_i l k hl hk; exact ⟨l, k, ⟨n, hl⟩, ⟨n, hk⟩, hn⟩
   · cases hn
 
-theorem xor_small {a b : Nat} (ha : a < 4294967296) (hb : b < 4294967296) : a ^^^ b < 4294967296 := Nat.xor_lt_two_pow (n := 32) ha hb
+/-- What is an array is a list of numbers, as long as its kind says. -/
+theorem Related.array (R : Related K defs E env) {a : Expr} {n : Option Nat} (h : K.array a = some n) :
+    ∃ vs : List Nat, Has defs E a (.list (vs.map fun (n : Nat) => .int n)) ∧ ∀ m, n = some m → vs.length = m := by
+  have elements {κ : Option Kind} (h : Known.array.elements κ = some n) : ∃ w, κ = some (.list n (.unsigned w)) := by
+    unfold Known.array.elements at h
+    split at h <;> cases h
+    exact ⟨_, rfl⟩
+  unfold Known.array at h
+  split at h
+  · obtain ⟨w, hk⟩ := elements h
+    obtain ⟨⟨v, hv⟩, _⟩ := R.there hk
+    obtain ⟨vs, rfl, _, len⟩ := R.small hk v (.inl hv)
+    exact ⟨vs, Has.param hv, len⟩
+  · split at h
+    · rename_i o
+      obtain ⟨w, hk⟩ := elements h
+      obtain ⟨v, hv⟩ := (R.there hk).2 o
+      obtain ⟨vs, rfl, _, len⟩ := R.small hk v (.inr hv)
+      exact ⟨vs, Has.old hv, len⟩
+    · cases h
+  · cases h
 
+theorem length_right (R : Related K defs E env) : Right defs E olds env (length K) := by
+  intro e s v h i
+  unfold length at h
+  split at h
+  · rename_i a n
+    split at h
+    · rename_i m ha
+      cases eq_of_beq h
+      obtain ⟨vs, hl, len⟩ := R.array ha
+      refine ⟨_, i.num.1, ?_⟩
+      rw [← len m rfl]; simpa using hl.len
+    · cases h
+  · cases h
 
-theorem word_right (R : Related K defs E env) : ∀ {fuel : Nat} {E' : Env} {e : Expr} {n : Int}, E'.params = E.params → E'.old = E.old → E'.names = E.names →
-    word defs K fuel e = true → Has defs E' e (.int n) → 0 ≤ n ∧ n < 4294967296 := by
+theorem moved_right {same : Expr → SExpr → Bool} (S : Right defs E olds env same) : Right defs E olds env (moved same) := by
+  intro e s v h i
+  unfold moved at h
+  split at h
+  · rename_i x p o a k
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨rfl, k0⟩, k1⟩, hp⟩, hs⟩ := h
+    obtain ⟨u, t, hu, ht, hv⟩ := i.bin
+    cases ht.num.1
+    obtain ⟨n, rfl, hn⟩ := S hs hu
+    simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at hv
+    split at hv <;> cases hv
+    rename_i c
+    obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le c.1
+    refine ⟨_, rfl, hn.op (Expr.const_has hp) ?_⟩
+    rw [Int.toNat_natCast, Nat.shiftRight_eq_div_pow]
+    exact apply_div (Nat.pos_of_ne_zero (by simp))
+  · cases h
+
+theorem pow_le {a b : Nat} (h : a ≤ b) : 256 ^ a ≤ 256 ^ b := Nat.pow_le_pow_right (by decide) h
+
+/-- **What `fits` is a number of so many bytes.** -/
+theorem fits_right {w : Nat} : ∀ {fuel : Nat} {K : Known} {E : Env} {e : Expr} {n : Int}, Related K defs E env → fits defs w fuel K e = true → Has defs E e (.int n) → 0 ≤ n ∧ n < (256 ^ w : Nat) := by
   intro fuel
   induction fuel with
-  | zero => intro E' e n _ _ _ h; simp [word] at h
+  | zero => intro K E e n _ h; simp [fits] at h
   | succ fuel ih =>
-    intro E' e n hp ho hn h x
-    unfold word at h
-    split at h
-    · rename_i a m
-      cases hm : m.const with
-      | none => simp [hm] at h
-      | some c =>
-        simp only [hm, Option.any_some, Bool.and_eq_true, decide_eq_true_eq] at h
-        obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
-        cases hv.unique (Expr.const_has hm)
-        cases u <;> simp only [Op.apply, reduceCtorEq] at e
-        split at e <;> cases e
-        rename_i u pos
-        rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]
-        have := Int.emod_nonneg u (Int.ne_of_gt pos); have := Int.emod_lt_of_pos u pos
+    intro K E e n R h x
+    have of_kind {κ : Option Kind} (h : fits.kind w κ = true) {v : Val} (there : ∀ k, κ = some k → k.has v = true) (e : v = .int n) : 0 ≤ n ∧ n < (256 ^ w : Nat) := by
+      unfold fits.kind at h
+      split at h
+      · rename_i u
+        obtain ⟨m, rfl, lt⟩ := Kind.number (there _ rfl)
+        cases e
+        have := pow_le (of_decide_eq_true h)
         omega
-    · rename_i a b
-      simp only [Bool.and_eq_true] at h
-      obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
-      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
-      split at e <;> cases e
-      rename_i u v c
-      have a1 := (ih hp ho hn h.1 hu).2; have b1 := (ih hp ho hn h.2 hv).2
-      have := xor_small (a := u.toNat) (b := v.toNat) (by omega) (by omega)
-      omega
-    all_goals try (
-      rename_i k i
-      split at h
-      · rename_i l w hk
-        obtain ⟨a, j, ha, _, e⟩ := x.index_inv
-        have there : E.params[k]? = some (.list a) ∨ E.old[k]? = some (.list a) := by
-          obtain ⟨m, hm⟩ := ha
-          cases m with | zero => simp [eval] at hm | succ m => simp only [eval] at hm; first | exact .inl (hp ▸ hm) | exact .inr (ho ▸ hm)
-        obtain ⟨vs, same, lt, _⟩ := R.small hk _ there
-        cases same
-        cases j with
-        | int j =>
-          simp only [element] at e
-          split at e
-          · obtain ⟨y, hy, ey⟩ := List.mem_map.mp (List.mem_of_getElem? e)
-            cases ey
-            have le : 256 ^ w ≤ 256 ^ 4 := Nat.pow_le_pow_right (by decide) (of_decide_eq_true h)
-            have := lt y hy
-            omega
-          · cases e
-        | list js =>
-          simp only [element, Option.map_eq_some_iff, reduceCtorEq, and_false, exists_false] at e
-        | _ => simp [element] at e
-      · cases h)
-    · rename_i k
-      split at h
-      · rename_i x' hk
-        obtain ⟨e, he, hv⟩ := x.here_inv
-        rw [hn, R.here, hk] at he; cases he
-        exact ih (E' := { E' with vars := [] }) hp ho hn h hv
       · cases h
-    · rename_i k args
+    have element_ {k : Nat} {a i : Expr} (ha : ∀ l, Has defs E a (.list l) → E.params[k]? = some (.list l) ∨ E.old[k]? = some (.list l)) (x : Has defs E (.index a i) (.int n))
+        (h : (match K.takes[k]? with | some (.list _ k) => fits.kind w (some k) | _ => false) = true) : 0 ≤ n ∧ n < (256 ^ w : Nat) := by
       split at h
-      · rename_i d as hd has
+      · rename_i l κ hk
+        unfold fits.kind at h
         split at h
-        · rename_i a p q b r hb
-          simp only [Bool.and_eq_true, beq_iff_eq] at h
-          obtain ⟨⟨rfl, hw⟩, hc⟩ := h
-          split at hc
-          · rename_i p' q' r' hp' hq' hr'
-            simp only [Bool.and_eq_true, beq_iff_eq] at hc
-            obtain ⟨d', vs, hd', hargs, hbody⟩ := x.use_inv
-            cases hd.symm.trans hd'
-            exact turned_small hp' hq' hr' hc.1 hc.2 (fun m hm => ih hp ho hn hw hm) ((Expr.put_iff (Expr.toList_inv has hargs) hb).2 _ hbody)
-          · cases hc
+        · rename_i u e; cases e
+          obtain ⟨l', j, ha', _, e⟩ := x.index_inv
+          obtain ⟨vs, same, lt, _⟩ := R.small hk _ (ha _ ha')
+          cases same
+          cases j with
+          | int j =>
+            simp only [element] at e
+            split at e
+            · obtain ⟨y, hy, ey⟩ := List.mem_map.mp (List.mem_of_getElem? e)
+              cases ey
+              have := pow_le (of_decide_eq_true h); have := lt y hy
+              omega
+            · cases e
+          | list js => simp only [element, Option.map_eq_some_iff, reduceCtorEq, and_false, exists_false] at e
+          | _ => simp [element] at e
         · cases h
       · cases h
-    · cases h
+    have bits {a b : Expr} {o : Op} (ho : o = .xor ∨ o = .bitand ∨ o = .bitor) (h : (fits defs w fuel K a && fits defs w fuel K b) = true) (x : Has defs E (.op o a b) (.int n)) : 0 ≤ n ∧ n < (256 ^ w : Nat) := by
+      obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+      obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by rcases ho with rfl | rfl | rfl <;> decide) (by rcases ho with rfl | rfl | rfl <;> decide)
+      have two : 256 ^ w = 2 ^ (8 * w) := by rw [Nat.pow_mul]
+      rcases ho with rfl | rfl | rfl <;> cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e <;> split at e <;> cases e <;> rename_i u v c <;>
+        (have a1 := (ih R h1 hu).2; have b1 := (ih R h2 hv).2; refine ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr ?_⟩; rw [two] at a1 b1 ⊢)
+      · exact Nat.xor_lt_two_pow (by omega) (by omega)
+      · exact Nat.and_lt_two_pow _ (by omega)
+      · exact Nat.or_lt_two_pow (by omega) (by omega)
+    unfold fits at h
+    replace h := Bool.or_eq_true_iff.mp h
+    rcases h with h | h
+    · cases hc : e.const with
+      | none => simp [hc] at h
+      | some c =>
+        simp only [hc, Option.any_some, decide_eq_true_eq] at h
+        cases x.unique (Expr.const_has hc)
+        exact ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr h⟩
+    · split at h
+      · exact of_kind h (fun k hk => R.kinds hk (.inl x.param_inv)) rfl
+      · exact of_kind h (fun k hk => R.kinds hk (.inr x.old_inv)) rfl
+      · exact of_kind h (fun k hk => by obtain ⟨v, hv, kv⟩ := R.result hk; cases hv.symm.trans x.result_inv; exact kv) rfl
+      · exact element_ (fun l hl => .inl hl.param_inv) x h
+      · exact element_ (fun l hl => .inr hl.old_inv) x h
+      · rename_i a m
+        cases hm : m.const with
+        | none => simp [hm] at h
+        | some c =>
+          simp only [hm, Option.any_some, Bool.and_eq_true, decide_eq_true_eq] at h
+          obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
+          cases hv.unique (Expr.const_has hm)
+          cases u <;> simp only [Op.apply, reduceCtorEq] at e
+          split at e <;> cases e
+          rename_i u pos
+          rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]
+          have := Int.emod_nonneg u (Int.ne_of_gt pos); have := Int.emod_lt_of_pos u pos
+          omega
+      · exact bits (.inl rfl) h x
+      · exact bits (.inr (.inl rfl)) h x
+      · exact bits (.inr (.inr rfl)) h x
+      · rename_i c a b
+        obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨t, _, x⟩ := x.ite_inv
+        cases t
+        · exact ih R h2 (by simpa using x)
+        · exact ih R h1 (by simpa using x)
+      · rename_i a p q b r
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨rfl, rfl⟩, hw⟩, hc⟩ := h
+        split at hc
+        · rename_i p' q' r' hp' hq' hr'
+          simp only [Bool.and_eq_true, beq_iff_eq] at hc
+          exact turned_small hp' hq' hr' hc.1 hc.2 (fun m hm => ih R hw hm) x
+        · cases hc
+      · rename_i k
+        obtain ⟨e, he, hv⟩ := x.here_inv
+        rw [R.here] at he
+        simp only [he, Option.any_some] at h
+        exact ih R.closed h hv
+      · rename_i k args
+        split at h
+        · rename_i d as hd has
+          obtain ⟨b, hb, h⟩ : ∃ b, d.body.put as = some b ∧ fits defs w fuel K b = true := by
+            cases hb : d.body.put as with
+            | none => simp [hb] at h
+            | some b => exact ⟨b, rfl, by simpa [hb] using h⟩
+          obtain ⟨d', vs, hd', hargs, hbody⟩ := x.use_inv
+          cases hd.symm.trans hd'
+          exact ih R h ((Expr.put_iff (Expr.toList_inv has hargs) hb).2 _ hbody)
+        · cases h
+      · cases h
 
 theorem turned_right {same : Expr → SExpr → Bool} (S : Right defs E olds env same) {word : Expr → Bool} (W : ∀ {e : Expr} {n : Int}, word e = true → Has defs E e (.int n) → 0 ≤ n ∧ n < 4294967296) :
     Right defs E olds env (turned word same) := by
@@ -723,6 +1301,17 @@ theorem turned_right {same : Expr → SExpr → Bool} (S : Right defs E olds env
     exact step1.op step2 apply_add
   · cases h
 
+theorem Is.len {a : SExpr} {v : Ode.Val} (h : Is olds env (.call "len" (.cons a .nil)) v) : ∃ l, Is olds env a (.list l) ∧ v = .int l.length := by
+  obtain ⟨f, hf⟩ := h
+  cases f with | zero => simp [Ode.evalSpec] at hf | succ f =>
+  simp only [Ode.evalSpec, Ode.evalList] at hf
+  cases hx : Ode.evalSpec olds f env a with
+  | none => simp [hx] at hf
+  | some x =>
+    simp only [hx, beq_self_eq_true, ite_true] at hf
+    cases x with
+    | list l => exact ⟨l, ⟨f, hx⟩, by simpa using hf.symm⟩
+    | _ => simp at hf
 
 theorem place_right (R : Related K defs E env) {same : Expr → SExpr → Bool} (S : Right defs E olds env same) : Right defs E olds env (place K same) := by
   intro e s v h i
@@ -730,7 +1319,7 @@ theorem place_right (R : Related K defs E env) {same : Expr → SExpr → Bool} 
   split at h
   · rename_i a j x i'
     simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨bs, vs, there, ha, len, dig⟩ := R.array h.1
+    obtain ⟨_, there, bs, vs, rfl, _, ha, len, dig⟩ := R.names h.1
     obtain ⟨l, k, hl, hk, k0, e⟩ := i.index
     cases hl.name.symm.trans there
     obtain ⟨n, same, hn⟩ := S h.2 hk
@@ -747,14 +1336,15 @@ theorem place_right (R : Related K defs E env) {same : Expr → SExpr → Bool} 
     · cases d
   · rename_i a j f x i'
     split at h
-    · rename_i w hw
+    · rename_i a' w hw
       simp only [Bool.and_eq_true] at h
-      obtain ⟨hf, at_⟩ := h
+      obtain ⟨⟨ea, hf⟩, at_⟩ := h
+      cases eq_of_beq ea
       have view : Ode.own.contains f = true ∧ Ode.viewWidth f = w ∧ 0 < w := by
         simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hf
         rcases hf with (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) | ⟨rfl, rfl⟩ <;> decide
       obtain ⟨own, width, pos⟩ := view
-      obtain ⟨bs, vs, there, ha, len, dig⟩ := R.array hw
+      obtain ⟨_, there, bs, vs, rfl, _, ha, len, dig⟩ := R.names hw
       obtain ⟨l, k, d, hl, hk, k0, e, rfl⟩ := i.view own (by omega)
       cases hl.name.symm.trans there
       rw [width] at e
@@ -796,6 +1386,12 @@ theorem place_right (R : Related K defs E env) {same : Expr → SExpr → Bool} 
       cases (dig m lt).symm.trans e
       exact ⟨_, rfl, ha.index hm (by simp [element, lt])⟩
     · cases h
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, hx⟩ := h
+    obtain ⟨_, there, bs, vs, rfl, _, ha, len, _⟩ := R.names hx
+    obtain ⟨l, hl, rfl⟩ := i.len
+    cases hl.name.symm.trans there
+    exact ⟨_, rfl, by rw [len, Nat.one_mul]; simpa using ha.len⟩
   · cases h
 
 theorem met_true {as : List Expr} {vs : List Val} {names : List Expr} (f : Each (fun a v => Has defs E a v) as vs) {r : Expr} (h : unfolded.met (r.put as) = true) :
@@ -818,7 +1414,6 @@ theorem met_true {as : List Expr} {vs : List Val} {names : List Expr} (f : Each 
         exact (Expr.const_has hx).op (Expr.const_has hy) (by simp only [Op.apply]; have := of_decide_eq_true h; simp [this])
       · cases h
     · cases h
-
 
 /-- A number that is not below zero and below 256 ** w is an unsigned number of w bytes. -/
 theorem unsigned_has {w : Nat} {n : Int} (h0 : 0 ≤ n) (h1 : n < 256 ^ w) : (Kind.unsigned w).has (.int n) = true := by
@@ -906,80 +1501,351 @@ theorem unfolded_right {same : Expr → SExpr → Bool} (S : Right defs E olds e
     · cases h
   · cases h
 
-/-- **Where `number` says yes, the two are one number.** -/
-theorem number_right (R : Related K defs E env) (fuel : Nat) : Right defs E olds env (number defs K fuel) := by
-  induction fuel with
-  | zero => intro e s v h; simp [number] at h
-  | succ fuel S =>
-    intro e s v h i
-    have W : ∀ {e : Expr} {n : Int}, word defs K fuel e = true → Has defs E e (.int n) → 0 ≤ n ∧ n < 4294967296 := fun h x => word_right R rfl rfl rfl h x
-    unfold number at h
-    simp only [Bool.or_eq_true] at h
-    rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-    · exact constant_right h i
-    · exact named_right R h i
-    · exact narrow_right R h i
-    · exact lastOne_right R h i
-    · exact operation_right S h i
-    · exact turned_right S W h i
-    · exact place_right R S h i
-    · exact unfolded_right S W h i
+/-! ## What has a value -/
 
+theorem Has.and_ {a b : Expr} {x y : Bool} (ha : Has defs E a (.bool x)) (hb : x = true → Has defs E b (.bool y)) : Has defs E (.op .and a b) (.bool (x && y)) := by
+  cases x with
+  | false => obtain ⟨n, hn⟩ := ha; exact ⟨n + 1, by simp only [eval, hn, both, Bool.false_and]⟩
+  | true =>
+    obtain ⟨n, h1, h2⟩ := ha.together (hb rfl)
+    exact ⟨n + 1, by simp only [eval, h1, h2, Bool.true_and]; cases y <;> rfl⟩
 
-/-! ## Conditions -/
+theorem Has.or_ {a b : Expr} {x y : Bool} (ha : Has defs E a (.bool x)) (hb : x = false → Has defs E b (.bool y)) : Has defs E (.op .or a b) (.bool (x || y)) := by
+  cases x with
+  | true => obtain ⟨n, hn⟩ := ha; exact ⟨n + 1, by simp only [eval, hn, either, Bool.true_or]⟩
+  | false =>
+    obtain ⟨n, h1, h2⟩ := ha.together (hb rfl)
+    exact ⟨n + 1, by simp only [eval, h1, h2, Bool.false_or]; cases y <;> rfl⟩
 
-/-- A test of the restated contract is true: as an assertion, or as the condition of an `if`. -/
-def Holds (olds : List Def) (env : List (String × Ode.Val)) (s : SExpr) : Prop := Ode.Asserts olds env s ∨ Is olds env s (.bool true)
+/-- One side settles it, whatever the other side is. -/
+theorem Has.and_false {a b : Expr} (h : Has defs E a (.bool false) ∨ Has defs E b (.bool false)) : Has defs E (.op .and a b) (.bool false) := by
+  rcases h with ⟨n, hn⟩ | ⟨n, hn⟩
+  · exact ⟨n + 1, by simp only [eval, hn, both]⟩
+  · exact ⟨n + 1, by simp only [eval, hn]; unfold both; split <;> simp_all⟩
 
-/-- A comparison that is true compares two numbers, which the other side has too. -/
-theorem Holds.two {same : Expr → SExpr → Bool} (S : Right defs E olds env same) {o : String} {a b : SExpr} (h1 : o ≠ "&&") (h2 : o ≠ "||")
-    (h : Holds olds env (.bin o a b)) {x y : Expr} (hx : same x a = true) (hy : same y b = true) :
-    ∃ n m : Int, Has defs E x (.int n) ∧ Has defs E y (.int m) ∧ Ode.binop o (.int n) (.int m) = some (.bool true) := by
-  rcases h with h | h
-  · unfold Ode.Asserts at h
-    simp only [beq_iff_eq, h1, h2, ite_false] at h
+theorem Has.or_true {a b : Expr} (h : Has defs E a (.bool true) ∨ Has defs E b (.bool true)) : Has defs E (.op .or a b) (.bool true) := by
+  rcases h with ⟨n, hn⟩ | ⟨n, hn⟩
+  · exact ⟨n + 1, by simp only [eval, hn, either]⟩
+  · exact ⟨n + 1, by simp only [eval, hn]; unfold either; split <;> simp_all⟩
+
+theorem Has.and_inv {a b : Expr} (h : Has defs E (.op .and a b) (.bool true)) : Has defs E a (.bool true) ∧ Has defs E b (.bool true) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  unfold both at hn
+  split at hn <;> first | cases hn; done | exact ⟨⟨n, by assumption⟩, ⟨n, by assumption⟩⟩ | cases hn
+
+theorem Has.or_inv {a b : Expr} (h : Has defs E (.op .or a b) (.bool false)) : Has defs E a (.bool false) ∧ Has defs E b (.bool false) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  unfold either at hn
+  split at hn <;> first | cases hn; done | exact ⟨⟨n, by assumption⟩, ⟨n, by assumption⟩⟩ | cases hn
+
+/-- What `known` lists is true. -/
+theorem known_right : ∀ {e : Expr} {yes : Bool}, Has defs E e (.bool yes) → ∀ g ∈ e.known yes, Has defs E g (.bool true) := by
+  have self {e : Expr} (h : Has defs E e (.bool true)) : ∀ g ∈ [e], Has defs E g (.bool true) := fun g m => by rw [List.mem_singleton.mp m]; exact h
+  intro e
+  induction e with
+  | not a ih =>
+    intro yes h
+    obtain ⟨b, e, h'⟩ := h.not_inv
+    cases e
+    simpa [Expr.known] using ih h'
+  | op o a b iha ihb =>
+    intro yes h
+    cases yes with
+    | true =>
+      cases o
+      case and =>
+        obtain ⟨h1, h2⟩ := h.and_inv
+        intro g m
+        simp only [Expr.known, List.mem_append] at m
+        exact m.elim (iha h1 g) (ihb h2 g)
+      all_goals simp only [Expr.known]; exact self h
+    | false =>
+      have lt {a b : Expr} {o o' : Op} (h : Has defs E (.op o a b) (.bool false)) (ho : o = .lt ∧ o' = .le ∨ o = .le ∧ o' = .lt) : Has defs E (.op o' b a) (.bool true) := by
+        obtain ⟨u, v, hu, hv, e⟩ := h.op_inv (by rcases ho with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide) (by rcases ho with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide)
+        refine hv.op hu ?_
+        rcases ho with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq, Option.some.injEq, Val.bool.injEq, decide_eq_false_iff_not, decide_eq_true_eq] at e ⊢ <;> omega
+      have eq {a b : Expr} {o o' : Op} (h : Has defs E (.op o a b) (.bool false)) (ho : o = .eq ∧ o' = .ne ∨ o = .ne ∧ o' = .eq) : Has defs E (.op o' a b) (.bool true) := by
+        obtain ⟨u, v, hu, hv, e⟩ := h.op_inv (by rcases ho with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide) (by rcases ho with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide)
+        refine hu.op hv ?_
+        rcases ho with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simpa [Op.apply] using e
+      cases o
+      case or =>
+        obtain ⟨h1, h2⟩ := h.or_inv
+        intro g m
+        simp only [Expr.known, List.mem_append] at m
+        exact m.elim (iha h1 g) (ihb h2 g)
+      case lt => simp only [Expr.known]; exact self (lt h (.inl ⟨rfl, rfl⟩))
+      case le => simp only [Expr.known]; exact self (lt h (.inr ⟨rfl, rfl⟩))
+      case eq => simp only [Expr.known]; exact self (eq h (.inl ⟨rfl, rfl⟩))
+      case ne => simp only [Expr.known]; exact self (eq h (.inr ⟨rfl, rfl⟩))
+      all_goals simp only [Expr.known]; exact self h.not
+  | _ =>
+    intro yes h
+    cases yes with
+    | true => simp only [Expr.known]; exact self h
+    | false => simp only [Expr.known]; exact self h.not
+
+theorem Has.len_inv {a : Expr} {v : Val} (h : Has defs E (.len a) v) : ∃ l : List Val, Has defs E a (.list l) ∧ v = .int l.length := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn <;> cases hn
+  exact ⟨_, ⟨n, by assumption⟩, rfl⟩
+
+/-- What is `natural` is not below 0. -/
+theorem natural_right (R : Related K defs E env) : ∀ {e : Expr} {n : Int}, natural K e = true → Has defs E e (.int n) → 0 ≤ n := by
+  have number {κ : Option Kind} (h : natural.number κ = true) {n : Int} (there : ∀ k, κ = some k → k.has (.int n) = true) : 0 ≤ n := by
+    unfold natural.number at h
     split at h
-    · rename_i eq; subst eq
-      obtain ⟨v, ha, hb⟩ := h
-      obtain ⟨n, rfl, hn⟩ := S hx ha
-      obtain ⟨m, e, hm⟩ := S hy hb
-      cases e
-      exact ⟨n, n, hn, hm, by simp [Ode.binop]⟩
-    · obtain ⟨n, m, ha, hb, e⟩ := h
-      obtain ⟨_, e1, hn⟩ := S hx ha; obtain ⟨_, e2, hm⟩ := S hy hb
-      cases e1; cases e2
-      exact ⟨n, m, hn, hm, e⟩
-  · obtain ⟨u, v, ha, hb, e⟩ := h.bin
-    obtain ⟨n, rfl, hn⟩ := S hx ha; obtain ⟨m, rfl, hm⟩ := S hy hb
-    exact ⟨n, m, hn, hm, e⟩
+    · obtain ⟨m, e, _⟩ := Kind.number (there _ rfl); cases e; exact Int.natCast_nonneg _
+    · cases h
+  have element_ {k : Nat} {a i : Expr} {n : Int} (ha : ∀ l, Has defs E a (.list l) → E.params[k]? = some (.list l) ∨ E.old[k]? = some (.list l)) (x : Has defs E (.index a i) (.int n))
+      (h : (match K.takes[k]? with | some (.list _ k) => natural.number (some k) | _ => false) = true) : 0 ≤ n := by
+    split at h
+    · rename_i l κ hk
+      unfold natural.number at h
+      split at h
+      · rename_i u e; cases e
+        obtain ⟨l', j, ha', _, e⟩ := x.index_inv
+        obtain ⟨vs, same, _, _⟩ := R.small hk _ (ha _ ha')
+        cases same
+        cases j with
+        | int j =>
+          simp only [element] at e
+          split at e
+          · obtain ⟨y, _, ey⟩ := List.mem_map.mp (List.mem_of_getElem? e); cases ey; exact Int.natCast_nonneg _
+          · cases e
+        | list js => simp only [element, Option.map_eq_some_iff, reduceCtorEq, and_false, exists_false] at e
+        | _ => simp [element] at e
+      · cases h
+    · cases h
+  intro e
+  induction e with
+  | num m => intro n _ x; cases x.unique (Has.num m); exact Int.natCast_nonneg _
+  | len a => intro n _ x; obtain ⟨l, _, e⟩ := x.len_inv; cases e; exact Int.natCast_nonneg _
+  | param k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inl x.param_inv)
+  | old k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inr x.old_inv)
+  | result => intro n h x; exact number (by simpa only [natural] using h) fun k hk => by obtain ⟨v, hv, kv⟩ := R.result hk; cases hv.symm.trans x.result_inv; exact kv
+  | index a i =>
+    intro n h x
+    cases a <;> simp only [natural, Bool.false_eq_true] at h
+    · exact element_ (fun l hl => .inl hl.param_inv) x h
+    · exact element_ (fun l hl => .inr hl.old_inv) x h
+  | var k =>
+    intro n h x
+    simp only [natural, List.any_eq_true] at h
+    obtain ⟨g, hg, h⟩ := h
+    split at h
+    · rename_i m j
+      cases eq_of_beq h
+      obtain ⟨u, v, hu, hv, e⟩ := (R.given hg).2.op_inv (by decide) (by decide)
+      cases hu.unique (Has.num m); cases hv.unique x
+      simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+      omega
+    · cases h
+  | ite c a b _ iha ihb =>
+    intro n h x
+    simp only [natural, Bool.and_eq_true] at h
+    obtain ⟨t, _, x⟩ := x.ite_inv
+    cases t
+    · exact ihb h.2 (by simpa using x)
+    · exact iha h.1 (by simpa using x)
+  | op o a b iha ihb =>
+    intro n h x
+    cases o <;> simp only [natural, Bool.and_eq_true, Bool.false_eq_true] at h
+    case mod =>
+      obtain ⟨u, v, _, _, e⟩ := x.op_inv (by decide) (by decide)
+      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
+      split at e <;> cases e
+      rename_i pos
+      rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]; exact Int.emod_nonneg _ (Int.ne_of_gt pos)
+    all_goals
+      obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
+      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
+      have a0 := iha h.1 hu; have b0 := ihb h.2 hv
+    · cases e; omega
+    · cases e; exact Int.mul_nonneg a0 b0
+    · split at e <;> cases e
+      rw [Int.fdiv_eq_ediv_of_nonneg _ b0]; exact Int.ediv_nonneg a0 b0
+  | _ => intro n h; simp [natural] at h
 
-theorem condition_right (R : Related K defs E env) {fuel : Nat} {yes : Bool} {e : Expr} {s : SExpr} (h : condition defs K fuel yes e s = true) (i : Holds olds env s) :
-    Has defs E e (.bool yes) := by
-  have S : Right defs E olds env (number defs K fuel) := @number_right _ _ _ _ _ R fuel
-  unfold condition at h
-  split at h <;> first | (cases h; done) | skip
-  all_goals
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    obtain ⟨⟨hy, h1⟩, h2⟩ := h
-    first | subst hy | skip
-    first
-      | (obtain ⟨n, m, hn, hm, e⟩ := i.two S (by decide) (by decide) h1 h2
-         simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, Option.some.injEq, Ode.Val.bool.injEq, decide_eq_true_eq, beq_iff_eq, bne_iff_ne] at e
-         exact hn.op hm (by simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq, decide_eq_false_iff_not, Val.int.injEq, ne_eq]; omega))
-      | (obtain ⟨n, m, hn, hm, e⟩ := i.two S (by decide) (by decide) h2 h1
-         simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, Option.some.injEq, Ode.Val.bool.injEq, decide_eq_true_eq] at e
-         exact hm.op hn (by simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq, decide_eq_false_iff_not]; omega))
+/-- What is `isPlace` is a place of an element. -/
+theorem isPlace_right (R : Related K defs E env) {a i : Expr} {n : Int} (h : isPlace K a i = true) (hi : Has defs E i (.int n)) :
+    ∃ vs : List Nat, Has defs E a (.list (vs.map fun (n : Nat) => .int n)) ∧ 0 ≤ n ∧ n.toNat < vs.length := by
+  unfold isPlace at h
+  obtain ⟨hn, h⟩ := Bool.and_eq_true_iff.mp h
+  have n0 := natural_right R hn hi
+  split at h
+  · rename_i m ha
+    obtain ⟨vs, hl, len⟩ := R.array ha
+    refine ⟨vs, hl, n0, ?_⟩
+    rcases Bool.or_eq_true_iff.mp h with h | h
+    · obtain ⟨u, v, hu, hv, e⟩ := (R.given (List.contains_iff_mem.mp h)).2.op_inv (by decide) (by decide)
+      cases hu.unique hi; cases hv.unique hl.len
+      simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq, List.length_map] at e
+      omega
+    · cases m with
+      | none => simp at h
+      | some m =>
+        have len := len m rfl
+        simp only [Option.any_some] at h
+        rcases Bool.or_eq_true_iff.mp h with h | h
+        · cases hc : i.const with
+          | none => simp [hc] at h
+          | some c =>
+            simp only [hc, Option.any_some, decide_eq_true_eq] at h
+            cases hi.unique (Expr.const_has hc); omega
+        · obtain ⟨g, hg, h⟩ := List.any_eq_true.mp h
+          have g := (R.given hg).2
+          split at h
+          · rename_i x c
+            have e := (Bool.and_eq_true_iff.mp h).1
+            replace h := (Bool.and_eq_true_iff.mp h).2
+            cases eq_of_beq e
+            cases hc : c.const with
+            | none => simp [hc] at h
+            | some d =>
+              simp only [hc, Option.any_some, decide_eq_true_eq] at h
+              obtain ⟨u, v, hu, hv, e⟩ := g.op_inv (by decide) (by decide)
+              cases hu.unique hi; cases hv.unique (Expr.const_has hc)
+              simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+              omega
+          · rename_i x c
+            have e := (Bool.and_eq_true_iff.mp h).1
+            replace h := (Bool.and_eq_true_iff.mp h).2
+            cases eq_of_beq e
+            cases hc : c.const with
+            | none => simp [hc] at h
+            | some d =>
+              simp only [hc, Option.any_some, decide_eq_true_eq] at h
+              obtain ⟨u, v, hu, hv, e⟩ := g.op_inv (by decide) (by decide)
+              cases hu.unique hi; cases hv.unique (Expr.const_has hc)
+              simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+              omega
+          · cases h
+  · cases h
 
-/-! ## `every` -/
+/-- What it is to have a value of that sort. -/
+def Surely (defs : List Definition) (E : Env) (e : Expr) : Sure → Prop
+  | .number => ∃ n : Int, Has defs E e (.int n)
+  | .truth => ∃ b, Has defs E e (.bool b)
 
-theorem Is.ifx {c a b : SExpr} {v : Ode.Val} (h : Is olds env (.ifx c a b) v) : (Is olds env c (.bool true) ∧ Is olds env a v) ∨ (Is olds env c (.bool false) ∧ Is olds env b v) := by
-  obtain ⟨f, hf⟩ := h
-  cases f with | zero => simp [Ode.evalSpec] at hf | succ f =>
-  simp only [Ode.evalSpec] at hf
-  split at hf
-  · rename_i hc; exact .inl ⟨⟨f, hc⟩, ⟨f, hf⟩⟩
-  · rename_i hc; exact .inr ⟨⟨f, hc⟩, ⟨f, hf⟩⟩
-  · cases hf
+/-- **What is sure to have a value has one.** -/
+theorem sure_right : ∀ {fuel : Nat} {K : Known} {E : Env} {e : Expr} {what : Sure}, Related K defs E env → sure fuel K e = some what → Surely defs E e what := by
+  intro fuel
+  induction fuel with
+  | zero => intro K E e what _ h; simp [sure] at h
+  | succ fuel ih =>
+    intro K E e what R h
+    have of_kind {κ : Option Kind} (h : sure.kind κ = some what) (there : ∀ k, κ = some k → ∃ v, Has defs E e v ∧ k.has v = true) : Surely defs E e what := by
+      unfold sure.kind at h
+      split at h <;> cases h
+      · obtain ⟨v, hv, kv⟩ := there _ rfl; obtain ⟨n, rfl, _⟩ := Kind.number kv; exact ⟨n, hv⟩
+      · obtain ⟨v, hv, kv⟩ := there _ rfl; obtain ⟨b, rfl⟩ := Kind.truth kv; exact ⟨b, hv⟩
+    have when {c : Expr} {t : Bool} (hc : Has defs E c (.bool t)) : Related (K.and (c.known t)) defs E env := R.and fun g m _ => known_right hc g m
+    unfold sure at h
+    split at h
+    · cases h; exact ⟨_, Has.num _⟩
+    · cases h; exact ⟨_, Has.truth _⟩
+    · exact of_kind h fun k hk => by obtain ⟨⟨v, hv⟩, _⟩ := R.there hk; exact ⟨v, Has.param hv, R.kinds hk (.inl hv)⟩
+    · split at h
+      · rename_i o; exact of_kind h fun k hk => by obtain ⟨v, hv⟩ := (R.there hk).2 o; exact ⟨v, Has.old hv, R.kinds hk (.inr hv)⟩
+      · cases h
+    · exact of_kind h fun k hk => by obtain ⟨v, hv, kv⟩ := R.result hk; exact ⟨v, Has.result hv, kv⟩
+    · rename_i k
+      obtain ⟨x, hx, h⟩ := Option.bind_eq_some_iff.mp h
+      have := ih R.closed h
+      cases what
+      · obtain ⟨n, hn⟩ := this; exact ⟨n, Has.here (by rw [R.here]; exact hx) hn⟩
+      · obtain ⟨n, hn⟩ := this; exact ⟨n, Has.here (by rw [R.here]; exact hx) hn⟩
+    · rename_i a
+      split at h <;> cases h
+      obtain ⟨n, ha⟩ := Option.isSome_iff_exists.mp (by assumption)
+      obtain ⟨vs, hl, _⟩ := R.array ha
+      exact ⟨_, hl.len⟩
+    · rename_i a i
+      split at h <;> cases h
+      rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq] at c
+      obtain ⟨n, hn⟩ := ih R c.1
+      obtain ⟨vs, hl, n0, lt⟩ := isPlace_right R c.2 hn
+      exact ⟨_, hl.index hn (by simp only [element, n0, ite_true, List.getElem?_map, List.getElem?_eq_getElem lt, Option.map_some]; rfl)⟩
+    · rename_i a
+      split at h <;> cases h
+      rename_i c
+      obtain ⟨b, hb⟩ := ih R (eq_of_beq c)
+      exact ⟨_, hb.not⟩
+    · rename_i c a b
+      dsimp only at h
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        obtain ⟨t, ht⟩ := ih R hc.1
+        have side : Surely defs E (if t then a else b) what := by
+          cases t
+          · exact ih (when ht) (by simpa only [Bool.false_eq_true, ite_false, ← hc.2] using h)
+          · exact ih (when ht) (by simpa only [ite_true] using h)
+        cases what
+        · obtain ⟨n, hn⟩ := side; exact ⟨n, ht.ite hn⟩
+        · obtain ⟨n, hn⟩ := side; exact ⟨n, ht.ite hn⟩
+      · cases h
+    · rename_i a b
+      split at h <;> cases h
+      rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq] at c
+      obtain ⟨x, hx⟩ := ih R c.1
+      cases x
+      · exact ⟨_, .and_false (.inl hx)⟩
+      · obtain ⟨y, hy⟩ := ih (when hx) c.2; exact ⟨_, hx.and_ fun _ => hy⟩
+    · rename_i a b
+      split at h <;> cases h
+      rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq] at c
+      obtain ⟨x, hx⟩ := ih R c.1
+      cases x
+      · obtain ⟨y, hy⟩ := ih (when hx) c.2; exact ⟨_, hx.or_ fun _ => hy⟩
+      · exact ⟨_, .or_true (.inl hx)⟩
+    · rename_i o a b _ _
+      split at h
+      · rename_i c
+        simp only [Bool.and_eq_true, beq_iff_eq] at c
+        obtain ⟨n, hn⟩ := ih R c.1
+        obtain ⟨m, hm⟩ := ih R c.2
+        have above {m : Int} (hm : Has defs E b (.int m)) (c : (b.const.any (0 < ·) || K.given.contains (.op .lt (.num 0) b)) = true) : 0 < m := by
+          rcases Bool.or_eq_true_iff.mp c with c | c
+          · cases hc : b.const with
+            | none => simp [hc] at c
+            | some d => simp only [hc, Option.any_some, decide_eq_true_eq] at c; cases hm.unique (Expr.const_has hc); omega
+          · obtain ⟨u, v, hu, hv, e⟩ := (R.given (List.contains_iff_mem.mp c)).2.op_inv (by decide) (by decide)
+            cases hu.unique (Has.num 0); cases hv.unique hm
+            simpa [Op.apply] using e
+        cases o <;> dsimp only at h
+        case add | sub | mul | lt | le | eq | ne => cases h; exact ⟨_, hn.op hm rfl⟩
+        case div | mod => split at h <;> cases h; rename_i c; exact ⟨_, hn.op hm (ite_eq_left (above hm c))⟩
+        case pow => split at h <;> cases h; rename_i c; exact ⟨_, hn.op hm (ite_eq_left (natural_right R c hm))⟩
+        case xor | bitand | bitor =>
+          split at h <;> cases h
+          rename_i c
+          obtain ⟨c1, c2⟩ := Bool.and_eq_true_iff.mp c
+          exact ⟨_, hn.op hm (ite_eq_left ⟨natural_right R c1 hn, natural_right R c2 hm⟩)⟩
+        all_goals cases h
+      · split at h <;> cases h
+        rename_i c
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at c
+        obtain ⟨n, hn⟩ := ih R c.1.2
+        obtain ⟨m, hm⟩ := ih R c.2
+        rcases c.1.1 with rfl | rfl <;> exact ⟨_, hn.op hm rfl⟩
+    · cases h
+
+/-! ## Definitions and words that go through a list -/
+
+/-- What `shows` has to do: where the facts are so, `e` has the value `yes`. -/
+def Showing (defs : List Definition) (E : Env) (olds : List Def) (env : List (String × Ode.Val)) (shows : List Fact → Bool → Expr → Bool) : Prop :=
+  ∀ {A yes e}, shows A yes e = true → (∀ f ∈ A, Told olds env f) → Has defs E e (.bool yes)
 
 theorem args_inv {f : Nat} : ∀ {s : SExpr} {ss : List SExpr} {vs : List Ode.Val}, args s = some ss → Ode.evalList (Ode.evalSpec olds f env) s = some vs → Each (fun s v => Is olds env s v) ss vs
   | .nil, _, _, h, x => by cases h; cases x; exact .nil
@@ -1002,7 +1868,7 @@ theorem Is.call {f : String} {s : SExpr} {ss : List SExpr} {v : Ode.Val} {d : De
   cases hvs : Ode.evalList (Ode.evalSpec olds g env) s with
   | none => simp [hvs] at hg
   | some vs =>
-    simp only [hvs, own.1, own.2, hd, Bool.false_eq_true, if_false] at hg
+    simp only [hvs, own.1, own.2, hd, Bool.false_eq_true, ite_false] at hg
     split at hg
     · rename_i len; exact ⟨vs, args_inv hs hvs, by simpa using len, ⟨g, hg⟩⟩
     · cases hg
@@ -1031,10 +1897,165 @@ theorem Has.all {l body : Expr} {xs : List Val} (hl : Has defs E l (.list xs)) (
   | nil => rfl
   | cons x xs ih => simp only [List.map_cons, List.foldr_cons, all x (by simp), ih fun y hy => all y (by simp [hy]), both]
 
-
-theorem Has.old_inv {k : Nat} {v : Val} (h : Has defs E (.old k) v) : E.old[k]? = some v := by
+/-- `some`, from one of its cases. -/
+theorem Has.any {l body : Expr} {xs : List Val} {x : Val} (hl : Has defs E l (.list xs)) (hx : x ∈ xs) (h : Has defs { E with vars := E.vars ++ [x] } body (.bool true)) :
+    Has defs E (.through .any l body) (.bool true) := by
   obtain ⟨n, hn⟩ := h
-  cases n with | zero => simp [eval] at hn | succ n => simpa only [eval] using hn
+  obtain ⟨m, hm⟩ := hl
+  refine ⟨max n m + 1, ?_⟩
+  simp only [eval, eval_mono (Nat.le_max_right n m) hm, Through.apply]
+  have one := eval_mono (Nat.le_max_left n m) hn
+  clear hm hn
+  induction xs with
+  | nil => simp at hx
+  | cons y ys ih =>
+    simp only [List.map_cons, List.foldr_cons]
+    rcases List.mem_cons.mp hx with rfl | hx
+    · rw [one]; rfl
+    · rw [ih hx]; unfold either; split <;> simp_all
+
+/-- `every` is false where one of its cases is. -/
+theorem Has.all_false {l body : Expr} {xs : List Val} {x : Val} (hl : Has defs E l (.list xs)) (hx : x ∈ xs) (h : Has defs { E with vars := E.vars ++ [x] } body (.bool false)) :
+    Has defs E (.through .all l body) (.bool false) := by
+  obtain ⟨n, hn⟩ := h
+  obtain ⟨m, hm⟩ := hl
+  refine ⟨max n m + 1, ?_⟩
+  simp only [eval, eval_mono (Nat.le_max_right n m) hm, Through.apply]
+  have one := eval_mono (Nat.le_max_left n m) hn
+  clear hm hn
+  induction xs with
+  | nil => simp at hx
+  | cons y ys ih =>
+    simp only [List.map_cons, List.foldr_cons]
+    rcases List.mem_cons.mp hx with rfl | hx
+    · rw [one]; rfl
+    · rw [ih hx]; unfold both; split <;> simp_all
+
+/-- `some` is false where each of its cases is. -/
+theorem Has.any_false {l body : Expr} {xs : List Val} (hl : Has defs E l (.list xs)) (h : ∀ x ∈ xs, Has defs { E with vars := E.vars ++ [x] } body (.bool false)) :
+    Has defs E (.through .any l body) (.bool false) := by
+  have some_ : ∃ n, ∀ x ∈ xs, eval defs n { E with vars := E.vars ++ [x] } body = some (.bool false) := by
+    clear hl
+    induction xs with
+    | nil => exact ⟨0, by simp⟩
+    | cons x xs ih =>
+      obtain ⟨n, hn⟩ := ih fun y hy => h y (by simp [hy])
+      obtain ⟨m, hm⟩ := h x (by simp)
+      refine ⟨max n m, fun y hy => ?_⟩
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact eval_mono (Nat.le_max_right ..) hm
+      · exact eval_mono (Nat.le_max_left ..) (hn y hy)
+  obtain ⟨n, hn⟩ := some_
+  obtain ⟨m, hm⟩ := hl
+  refine ⟨max n m + 1, ?_⟩
+  simp only [eval, eval_mono (Nat.le_max_right n m) hm, Through.apply]
+  have all : ∀ x ∈ xs, eval defs (max n m) { E with vars := E.vars ++ [x] } body = some (.bool false) := fun x hx => eval_mono (Nat.le_max_left ..) (hn x hx)
+  clear hm hn h
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp only [List.map_cons, List.foldr_cons, all x (by simp), ih fun y hy => all y (by simp [hy]), either]
+
+/-- And from a `some` that is true one case, and from an `every` that is true all. -/
+theorem Has.any_inv {l body : Expr} (h : Has defs E (.through .any l body) (.bool true)) :
+    ∃ xs x, Has defs E l (.list xs) ∧ x ∈ xs ∧ Has defs { E with vars := E.vars ++ [x] } body (.bool true) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i xs hl
+    refine ⟨xs, ?_⟩
+    have : ∃ x ∈ xs, eval defs n { E with vars := E.vars ++ [x] } body = some (.bool true) := by
+      clear hl
+      simp only [Through.apply] at hn
+      induction xs with
+      | nil => cases hn
+      | cons x xs ih =>
+        simp only [List.map_cons, List.foldr_cons] at hn
+        unfold either at hn
+        split at hn
+        · exact ⟨x, by simp, by assumption⟩
+        · rename_i e _; obtain ⟨y, m, hy⟩ := ih e; exact ⟨y, by simp [m], hy⟩
+        · cases hn
+        · cases hn
+    obtain ⟨x, m, hx⟩ := this
+    exact ⟨x, ⟨n, hl⟩, m, ⟨n, hx⟩⟩
+  · cases hn
+
+theorem Has.all_inv {l body : Expr} (h : Has defs E (.through .all l body) (.bool true)) :
+    ∃ xs, Has defs E l (.list xs) ∧ ∀ x ∈ xs, Has defs { E with vars := E.vars ++ [x] } body (.bool true) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i xs hl
+    refine ⟨xs, ⟨n, hl⟩, ?_⟩
+    clear hl
+    simp only [Through.apply] at hn
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simp only [List.map_cons, List.foldr_cons] at hn
+      unfold both at hn
+      split at hn
+      · cases hn
+      · cases hn
+      · rename_i h1 h2
+        intro y m
+        rcases List.mem_cons.mp m with rfl | m
+        · exact ⟨n, h1⟩
+        · exact ih h2 y m
+      · cases hn
+  · cases hn
+
+theorem isBit_right (R : Related K defs E env) {shows : List Fact → Bool → Expr → Bool} (S : Showing defs E olds env shows) {e : Expr} {s : SExpr} {v : Ode.Val} (h : isBit shows K e s = true)
+    (i : Is olds env s v) : ∃ b : Bool, v = .int (if b then 1 else 0) ∧ Has defs E e (.bool b) := by
+  unfold isBit at h
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · obtain ⟨⟨b, has, only⟩, _⟩ := isFlag_right (olds := olds) R h
+    exact ⟨b, only v i, has⟩
+  · obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+    obtain ⟨⟨A, l⟩, m, ha, hl⟩ := branches_right s v i
+    have h := List.all_eq_true.mp h _ m
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨rfl, h⟩ | ⟨rfl, h⟩
+    · exact ⟨true, hl.num.1, S h ha⟩
+    · exact ⟨false, hl.num.1, S h ha⟩
+
+theorem simple_fixed {e : Expr} (h : e ∈ simple K) : e.fixed K.vars = true := by
+  simp only [simple, List.mem_cons, List.mem_append, List.mem_map, List.mem_range] at h
+  rcases h with rfl | (⟨_, _, rfl⟩ | ⟨_, _, rfl⟩) | ⟨_, lt, rfl⟩ <;> first | rfl | simpa [Expr.fixed] using lt
+
+section
+variable {num : Expr → SExpr → Bool} {shows : List Fact → Bool → Expr → Bool}
+
+/-- What an argument is, its value stands for. -/
+theorem binding_right (R : Related K defs E env) (N : Right defs E olds env num) (S : Showing defs E olds env shows) {s : SExpr} {m : Means} {v : Ode.Val} (h : binding num shows K s = some m)
+    (i : Is olds env s v) : m.fixed K.vars = true ∧ m.Stands defs E v := by
+  unfold binding at h
+  split at h
+  · split at h
+    · rename_i x m' hx
+      split at h <;> cases h
+      obtain ⟨u, there, st⟩ := R.names hx
+      cases there.symm.trans i.name
+      exact ⟨by assumption, st⟩
+    · cases h
+  · split at h
+    · rename_i e he
+      cases h
+      obtain ⟨n, rfl, hn⟩ := N (by simpa using List.find?_some he) i
+      exact ⟨simple_fixed (List.mem_of_find?_eq_some he), n, rfl, hn⟩
+    · obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨b, rfl, hb⟩ := isBit_right R S (by simpa using List.find?_some he) i
+      exact ⟨simple_fixed (List.mem_of_find?_eq_some he), b, rfl, hb⟩
+
+theorem lookup_mem {α : Type} {x : String} {v : α} : ∀ {l : List (String × α)}, l.lookup x = some v → (x, v) ∈ l
+  | [], h => by simp at h
+  | (y, w) :: l, h => by
+    simp only [List.lookup_cons] at h
+    split at h
+    · rename_i e; cases h; rw [eq_of_beq e]; simp
+    · exact List.mem_cons_of_mem _ (lookup_mem h)
 
 theorem lookup_zip_none {α : Type} {p : String} : ∀ {ps : List String} {vs : List α}, ps.contains p = false → (ps.zip vs).lookup p = none
   | [], _, _ => by simp
@@ -1044,177 +2065,35 @@ theorem lookup_zip_none {α : Type} {p : String} : ∀ {ps : List String} {vs : 
     simp only [List.zip_cons_cons, List.lookup_cons, h.1]
     exact lookup_zip_none h.2
 
-theorem binding_inv {fuel : Nat} {s : SExpr} {k : Nat} {array : Bool} (h : binding defs K fuel s = some (k, array)) :
-    (array = true ∧ ∃ x, s = .name x ∧ (K.array (.old k) x).isSome = true) ∨ (array = false ∧ number defs K fuel (.old k) s = true) := by
-  unfold binding at h
-  split at h
-  · rename_i j hf
-    cases h
-    refine .inl ⟨rfl, ?_⟩
-    unfold arrayNamed at hf
-    split at hf
-    · rename_i x; exact ⟨x, rfl, by simpa using List.find?_some hf⟩
-    · cases hf
-  · obtain ⟨j, hj, e⟩ := Option.map_eq_some_iff.mp h
-    cases e
-    exact .inr ⟨rfl, by simpa using List.find?_some hj⟩
-
 /-- What `bindings` gives: each name stands for what its argument was. -/
-theorem bindings_right (R : Related K defs E env) {fuel : Nat} : ∀ {ps : List String} {ss : List SExpr} {ws : List Ode.Val} {arrays : List (String × Nat)} {numbers : List (String × Expr)},
-    bindings defs K fuel ps ss = some (arrays, numbers) → Each (fun s v => Is olds env s v) ss ws →
-    ps.length = ws.length ∧
-    (∀ {p k}, arrays.lookup p = some k → numbers.lookup p = none ∧ ps.contains p = true ∧ ∃ x bs, (K.array (.old k) x).isSome = true ∧ env.lookup x = some (.list bs) ∧ (ps.zip ws).lookup p = some (.list bs)) ∧
-    (∀ {p d}, numbers.lookup p = some d → ps.contains p = true ∧ ∃ (k : Nat) (n : Int), d = .old k ∧ E.old[k]? = some (.int n) ∧ (ps.zip ws).lookup p = some (.int n)) := by
-  intro ps
-  induction ps with
-  | nil =>
-    intro ss ws arrays numbers h f
-    cases ss with
-    | nil => cases h; cases f; exact ⟨rfl, by simp, by simp⟩
-    | cons _ _ => simp [bindings] at h
-  | cons p ps ih =>
-    intro ss ws arrays numbers h f
-    cases f with
-    | nil => simp [bindings] at h
-    | @cons s w ss ws hs f =>
-      simp only [bindings] at h
-      split at h
-      · rename_i arr num k array hb hk
-        obtain ⟨len, A, B⟩ := ih hb f
-        split at h
-        · cases h
-        · rename_i new
-          have new : ps.contains p = false := by simpa using new
-          -- the names behind `p` mean what they meant
-          have behind {q : String} (h : ps.contains q = true) : (q == p) = false := by
-            cases e : q == p with
-            | false => rfl
-            | true => rw [eq_of_beq e, new] at h; cases h
-          have fresh : arr.lookup p = none ∧ num.lookup p = none := by
-            constructor
-            · cases e : arr.lookup p with | none => rfl | some _ => have := (A e).2.1; rw [new] at this; cases this
-            · cases e : num.lookup p with | none => rfl | some _ => have := (B e).1; rw [new] at this; cases this
-          have A' {q k} (h : arr.lookup q = some k) : num.lookup q = none ∧ (p :: ps).contains q = true ∧ ∃ x bs, (K.array (.old k) x).isSome = true ∧ env.lookup x = some (.list bs) ∧
-              ((p :: ps).zip (w :: ws)).lookup q = some (.list bs) := by
-            obtain ⟨a, b, x, bs, c, d, e⟩ := A h
-            exact ⟨a, by rw [List.contains_cons, b, Bool.or_true], x, bs, c, d, by simp only [List.zip_cons_cons, List.lookup_cons, behind b]; exact e⟩
-          have B' {q d} (h : num.lookup q = some d) : (p :: ps).contains q = true ∧ ∃ (k : Nat) (n : Int), d = .old k ∧ E.old[k]? = some (.int n) ∧ ((p :: ps).zip (w :: ws)).lookup q = some (.int n) := by
-            obtain ⟨a, k, n, b, c, e⟩ := B h
-            exact ⟨by rw [List.contains_cons, a, Bool.or_true], k, n, b, c, by simp only [List.zip_cons_cons, List.lookup_cons, behind a]; exact e⟩
-          have hk := binding_inv hk
-          cases array with
-          | true =>
-            cases h
-            refine ⟨by simp [len], fun {q k'} h => ?_, B'⟩
-            simp only [List.lookup_cons] at h
-            split at h
-            · rename_i e; cases eq_of_beq e; cases h
-              refine ⟨fresh.2, by simp, ?_⟩
-              rcases hk with ⟨_, x, rfl, is⟩ | ⟨e, _⟩
-              · obtain ⟨wd, hwd⟩ := Option.isSome_iff_exists.mp is
-                obtain ⟨bs, _, there, _⟩ := R.array hwd
-                refine ⟨x, bs, is, there, ?_⟩
-                simp only [List.zip_cons_cons, List.lookup_cons, beq_self_eq_true]
-                rw [← there, hs.name]
-              · cases e
-            · exact A' h
-          | false =>
-            cases h
-            refine ⟨by simp [len], fun h => ⟨by simp only [List.lookup_cons, behind (A h).2.1]; exact (A' h).1, (A' h).2⟩, fun {q d} h => ?_⟩
-            simp only [List.lookup_cons] at h
-            split at h
-            · rename_i e; cases eq_of_beq e; cases h
-              refine ⟨by simp, ?_⟩
-              rcases hk with ⟨e, _⟩ | ⟨_, hf⟩
-              · cases e
-              · obtain ⟨n, rfl, hn⟩ := number_right R fuel hf hs
-                exact ⟨k, n, rfl, hn.old_inv, by simp only [List.zip_cons_cons, List.lookup_cons, beq_self_eq_true]⟩
-            · exact B' h
-      · cases h
-
-
-theorem _root_.Accord.Same.Known.array_iff {e : Expr} {x : String} {w : Nat} : K.array e x = some w ↔
-    ∃ k l, (e = .param k ∧ K.old = false ∨ e = .old k ∧ K.old = true) ∧ K.names.lookup x = some k ∧ K.vars.lookup x = none ∧ K.lets.lookup x = none ∧
-      K.takes[k]? = some (Kind.list l (.unsigned w)) ∧ w ≠ 0 := by
-  constructor
-  · intro h
-    unfold Known.array at h
+theorem bindings_right (R : Related K defs E env) (N : Right defs E olds env num) (S : Showing defs E olds env shows) :
+    ∀ {ps : List String} {ss : List SExpr} {ws : List Ode.Val} {names : List (String × Means)}, bindings num shows K ps ss = some names → Each (fun s v => Is olds env s v) ss ws →
+    ps.length = ws.length ∧ ps.Nodup ∧ ∀ {p m}, names.lookup p = some m → ps.contains p = true ∧ m.fixed K.vars = true ∧ ∃ v, (ps.zip ws).lookup p = some v ∧ m.Stands defs E v
+  | [], [], _, _, h, f => by cases h; cases f; exact ⟨rfl, List.nodup_nil, by simp⟩
+  | [], _ :: _, _, _, h, _ => by simp [bindings] at h
+  | _ :: _, [], _, _, h, _ => by simp [bindings] at h
+  | p :: ps, s :: ss, _, names, h, f => by
+    cases f with | @cons _ w _ ws hs f =>
+    simp only [bindings] at h
     split at h
-    · rename_i k hk
+    · rename_i ns m hb hm
+      obtain ⟨len, nd, all⟩ := bindings_right R N S hb f
       split at h
-      · rename_i c
-        simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at c
-        have e : e = .param k ∧ K.old = false ∨ e = .old k ∧ K.old = true := by
-          cases e <;> simp only [Known.named?, reduceCtorEq] at hk <;> split at hk <;> cases hk <;> simp_all
-        unfold elementBytes at h
-        split at h
-        · rename_i l w' ht
-          split at h <;> cases h
-          exact ⟨k, l, e, c.1.1, c.1.2, c.2, ht, by assumption⟩
-        · cases h
       · cases h
+      · rename_i new
+        cases h
+        have new : ps.contains p = false := by simpa using new
+        obtain ⟨fx, st⟩ := binding_right R N S hm hs
+        refine ⟨by simp [len], List.nodup_cons.mpr ⟨by simpa using new, nd⟩, fun {q m'} h => ?_⟩
+        simp only [List.lookup_cons] at h
+        split at h
+        · rename_i e; cases h; cases eq_of_beq e
+          exact ⟨by simp, fx, w, by simp, st⟩
+        · rename_i e
+          obtain ⟨a, b, v, c, d⟩ := all h
+          exact ⟨by rw [List.contains_cons, a, Bool.or_true], b, v, by simp only [List.zip_cons_cons, List.lookup_cons, e]; exact c, d⟩
     · cases h
-  · rintro ⟨k, l, c, hx, hv, hd, ht, w0⟩
-    have hk : K.named? e = some k := by rcases c with ⟨rfl, o⟩ | ⟨rfl, o⟩ <;> simp [Known.named?, o]
-    simp [Known.array, hk, hx, hv, hd, ht, elementBytes, w0]
-
-/-- The names inside the definition that stands for an `every`, where the number of elements that are left is `m`. -/
-theorem inside_related (R : Related K defs E env) (names : E.names = []) {fuel : Nat} {ps : List String} {ss : List SExpr} {ws : List Ode.Val} {arrays : List (String × Nat)}
-    {numbers : List (String × Expr)} (hb : bindings defs K fuel ps ss = some (arrays, numbers)) (f : Each (fun s v => Is olds env s v) ss ws) (old : K.old = true)
-    {n : String} (hn : ps.contains n = false) {m : Int} {E' : Env} (hp : E'.params = E.params) (ho : E'.old = E.old) (hnames : E'.names = E.names)
-    {last : Option (String × Nat)} (hl : last = none ∨ last = some (n, 0) ∧ E'.vars = [.int (m - 1)]) :
-    Related { takes := K.takes, names := arrays, old := true, lets := numbers, last := last } defs E' ((ps ++ [n]).zip (ws ++ [.int m])) := by
-  obtain ⟨len, A, B⟩ := bindings_right R hb f
-  have zip : (ps ++ [n]).zip (ws ++ [.int m]) = ps.zip ws ++ [(n, .int m)] := by rw [List.zip_append len]; rfl
-  have look {p : String} {v : Ode.Val} (h : (ps.zip ws).lookup p = some v) : ((ps ++ [n]).zip (ws ++ [.int m])).lookup p = some v := by
-    rw [zip, List.lookup_append, h]; rfl
-  have array_inv {e : Expr} {x : String} {w : Nat} {K : Known} (old : K.old = true) (h : K.array e x = some w) :
-      ∃ k l, e = .old k ∧ K.names.lookup x = some k ∧ K.takes[k]? = some (Kind.list l (.unsigned w)) := by
-    obtain ⟨k, l, ⟨_, o⟩ | ⟨e, _⟩, hx, _, _, ht, _⟩ := Known.array_iff.mp h
-    · rw [old] at o; cases o
-    · exact ⟨k, l, e, hx, ht⟩
-  refine { array := ?_, var := ?_, lets := ?_, result := ?_, len := ?_, register := ?_, flag := ?_, last := ?_, here := ?_, small := ?_ }
-  · intro e x w h
-    obtain ⟨k, l, rfl, hx, ht⟩ := array_inv rfl h
-    obtain ⟨_, _, y, bs, is, there, here⟩ := A hx
-    obtain ⟨w', hw'⟩ := Option.isSome_iff_exists.mp is
-    obtain ⟨k', l', e, _, ht'⟩ := array_inv old hw'
-    cases e
-    cases ht.symm.trans ht'
-    obtain ⟨bs', vs, there', has, rest⟩ := R.array hw'
-    cases there.symm.trans there'
-    exact ⟨bs, vs, look here, Has.old (by rw [ho]; exact has.old_inv), rest⟩
-  · intro x v h; simp at h
-  · intro x d _ h
-    obtain ⟨_, k, i, rfl, hk, here⟩ := B h
-    exact ⟨i, look here, fun _ => Has.old (by rw [show ({ E' with vars := _ } : Env).old = E'.old from rfl, ho]; exact hk)⟩
-  · intro x _ _ h; cases h
-  · intro x k _ _ _ h; simp at h
-  · intro x k w h ht
-    simp only [Known.register, Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨_, _, y, bs, is, _, _⟩ := A h.1.1.1
-    obtain ⟨w', hw'⟩ := Option.isSome_iff_exists.mp is
-    obtain ⟨k', l', e, _, ht'⟩ := array_inv old hw'
-    cases e
-    cases ht.symm.trans ht'
-  · intro x k h ht
-    simp only [Known.register, Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨_, _, y, bs, is, _, _⟩ := A h.1.1.1
-    obtain ⟨w', hw'⟩ := Option.isSome_iff_exists.mp is
-    obtain ⟨k', l', e, _, ht'⟩ := array_inv old hw'
-    cases e
-    cases ht.symm.trans ht'
-  · intro x v h
-    rcases hl with e | ⟨e, hv⟩
-    · rw [e] at h; cases h
-    · rw [e] at h; cases h
-      refine ⟨m, ?_, fun _ => by rw [hv]; rfl⟩
-      rw [zip, List.lookup_append, lookup_zip_none hn]; simp
-  · rw [hnames, names]
-  · intro k l w ht v h
-    rw [hp, ho] at h
-    exact R.small ht v h
-
+end
 
 theorem Each.append_inv {α β : Type} {R : α → β → Prop} {a : α} : ∀ {as : List α} {vs : List β}, Each R (as ++ [a]) vs → ∃ ws w, vs = ws ++ [w] ∧ Each R as ws ∧ R a w
   | [], _, h => by cases h with | cons h t => cases t; exact ⟨[], _, rfl, .nil, h⟩
@@ -1226,23 +2105,6 @@ theorem Each.append_inv {α β : Type} {R : α → β → Prop} {a : α} : ∀ {
 theorem Each.length {α β : Type} {R : α → β → Prop} : ∀ {as : List α} {vs : List β}, Each R as vs → as.length = vs.length
   | _, _, .nil => rfl
   | _, _, .cons _ t => by simp [t.length]
-
-theorem args_applied : ∀ l : List SExpr, args (everyLast.applied l) = some l
-  | [] => rfl
-  | a :: l => by simp [everyLast.applied, args, args_applied l]
-
-theorem bindings_nodup {fuel : Nat} : ∀ {ps : List String} {ss : List SExpr} {r : List (String × Nat) × List (String × Expr)}, bindings defs K fuel ps ss = some r → ps.Nodup
-  | [], _, _, _ => List.nodup_nil
-  | p :: ps, [], _, h => by simp [bindings] at h
-  | p :: ps, s :: ss, _, h => by
-    simp only [bindings] at h
-    split at h
-    · rename_i hb _
-      split at h
-      · cases h
-      · rename_i c
-        exact List.nodup_cons.mpr ⟨by simpa using c, bindings_nodup hb⟩
-    · cases h
 
 /-- The parameters of a definition, by their own names, are what it was applied to. -/
 theorem own_names {n : String} {x : Ode.Val} : ∀ {ps : List String} {ws us : List Ode.Val} {front : List (String × Ode.Val)}, ps.Nodup → (∀ p ∈ ps, front.lookup p = none) → ps.length = ws.length →
@@ -1262,224 +2124,802 @@ theorem own_names {n : String} {x : Ode.Val} : ∀ {ps : List String} {ws us : L
       have : q ≠ p := fun e => nd.1 (e ▸ hq)
       simp [this]) (by simpa using len) t]
 
-theorem steps_right {inside : Known} {E' : Env} {env' : List (String × Ode.Val)} (R : Related inside defs E' env') {fuel : Nat} {again : SExpr} {body : Expr} :
-    ∀ {k : Nat} {rest : SExpr}, steps defs fuel inside again body k rest = true → Is olds env' rest (.int 1) → Has defs E' body (.bool true) ∧ Is olds env' again (.int 1)
-  | 0, _, h, _ => by simp [steps] at h
-  | k + 1, rest, h, i => by
-    unfold steps at h
-    split at h
-    · cases h
-    · rename_i t a b eq
-      cases eq
-      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-      rcases h with ⟨rfl, h⟩ | ⟨⟨rfl, rfl⟩, h⟩
-      · rcases i.ifx with ⟨_, i⟩ | ⟨_, i⟩
-        · cases i.num.1
-        · exact steps_right R h i
-      · rcases i.ifx with ⟨c, i⟩ | ⟨_, i⟩
-        · exact ⟨condition_right R h (.inr c), i⟩
-        · cases i.num.1
-    · cases h
-
-/-- **Where the definition that stands for an `every` gives 1, the `every` is true.** -/
-theorem everyLast_right (R : Related K defs E env) (names : E.names = []) (vars : E.vars = []) {fuel : Nat} {lo hi body : Expr} {f : Def} {ss : List SExpr} {vs : List Ode.Val}
-    (h : everyLast defs K fuel lo hi body f ss = true) (native : Ode.native f.name = false) (hd : Ode.findDef olds f.name = some f)
-    (hs : Each (fun s v => Is olds env s v) ss vs) (i : Is olds (f.params.zip vs) f.body (.int 1)) : Has defs E (.through .all (.op .range lo hi) body) (.bool true) := by
-  unfold everyLast at h
-  split at h
-  · rename_i n ps top rs hparams hargs
-    have hparams : f.params = ps.reverse ++ [n] := by rw [← List.reverse_reverse f.params, hparams]; simp
-    have hargs : ss = rs.reverse ++ [top] := by rw [← List.reverse_reverse ss, hargs]; simp
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    obtain ⟨⟨⟨⟨⟨htop, hn⟩, _⟩, hold⟩, _⟩, h⟩ := h
-    split at h
-    · rename_i arrays numbers o m low rest hb hbody
-      simp only [Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨⟨⟨rfl, rfl⟩, hlow⟩, hsteps⟩ := h
-      have hn : ps.reverse.contains m = false := by simpa using hn
-      rw [hargs] at hs
-      obtain ⟨ws, wt, rfl, hws, hwt⟩ := hs.append_inv
-      obtain ⟨b, rfl, hhi⟩ := number_right R fuel htop hwt
-      have len := (bindings_right R hb hws).1
-      have nd := bindings_nodup hb
-      have zip (x : Ode.Val) : (ps.reverse ++ [m]).zip (ws ++ [x]) = ps.reverse.zip ws ++ [(m, x)] := by rw [List.zip_append len]; rfl
-      -- what the definition says where `b` numbers are left
-      have key : ∀ (N : Nat) (b : Int), Is olds ((ps.reverse ++ [m]).zip (ws ++ [.int b])) f.body (.int 1) →
-          ∃ a : Int, Has defs E lo (.int a) ∧ ((b - a).toNat = N → ∀ i, a ≤ i → i < b → Has defs { E with vars := [.int i] } body (.bool true)) := by
-        intro N
-        induction N with
-        | zero =>
-          intro b i
-          rw [hbody] at i
-          have low : ∃ a : Int, Has defs E lo (.int a) := by
-            have inside := inside_related R names hb hws hold hn (m := b) (E' := E) rfl rfl rfl (.inl rfl)
-            have : ∃ t, Is olds ((ps.reverse ++ [m]).zip (ws ++ [.int b])) (.bin "<=" (.name m) low) t := by
-              rcases i.ifx with ⟨c, _⟩ | ⟨c, _⟩ <;> exact ⟨_, c⟩
-            obtain ⟨_, c⟩ := this
-            obtain ⟨_, y, _, hy, _⟩ := c.bin
-            obtain ⟨a, _, ha⟩ := number_right inside fuel hlow hy
-            exact ⟨a, ha⟩
-          obtain ⟨a, ha⟩ := low
-          exact ⟨a, ha, fun e i h1 h2 => by omega⟩
-        | succ N ih =>
-          intro b i
-          rw [hbody] at i
-          have inside := inside_related R names hb hws hold hn (m := b) (E' := E) rfl rfl rfl (.inl rfl)
-          have top : Is olds ((ps.reverse ++ [m]).zip (ws ++ [.int b])) (.name m) (.int b) :=
-            .of_name (by rw [zip, List.lookup_append, lookup_zip_none hn]; simp)
-          rcases i.ifx with ⟨c, _⟩ | ⟨c, i⟩
-          · obtain ⟨x, y, hx, hy, e⟩ := c.bin
-            obtain ⟨a, rfl, ha⟩ := number_right inside fuel hlow hy
-            cases hx.unique top
-            have le : b ≤ a := by simpa [Ode.binop] using e
-            exact ⟨a, ha, fun e i h1 h2 => by omega⟩
-          · obtain ⟨x, y, hx, hy, e⟩ := c.bin
-            obtain ⟨a, rfl, ha⟩ := number_right inside fuel hlow hy
-            cases hx.unique top
-            have gt : a < b := by simpa [Ode.binop] using e
-            -- the last one, and those before it
-            obtain ⟨last, again⟩ := steps_right (inside_related R names hb hws hold hn (m := b) (E' := { E with vars := [.int (b - 1)] }) rfl rfl rfl (.inr ⟨rfl, rfl⟩)) hsteps i
-            obtain ⟨us, hus, _, before⟩ := again.call native hd (args_applied _)
-            obtain ⟨us, u, rfl, hus, hu⟩ := hus.append_inv
-            rw [zip] at hus
-            cases own_names (front := []) nd (by simp) len hus
-            obtain ⟨x, y, hx, hy, e⟩ := hu.bin
-            cases hx.unique top; cases hy.num.1
-            have less : u = .int (b - 1) := by
-              simp only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at e
-              split at e <;> cases e
-              rfl
-            subst less
-            rw [hparams] at before
-            obtain ⟨a', ha', rest⟩ := ih (b - 1) before
-            cases ha.unique ha'
-            refine ⟨a, ha, fun e i h1 h2 => ?_⟩
-            rcases Int.lt_or_le i (b - 1) with lt | ge
-            · exact rest (by omega) i h1 lt
-            · rw [show i = b - 1 by omega]; exact last
-      rw [hparams] at i
-      obtain ⟨a, ha, _⟩ := key 0 b i
-      obtain ⟨a', ha', all⟩ := key (b - a).toNat b i
-      cases ha.unique ha'
-      refine Has.all (ha.op hhi rfl) fun x hx => ?_
-      obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hx
-      rw [vars]
-      exact all rfl _ (by omega) (by have := List.mem_range.mp hj; omega)
-    · cases h
-  · cases h
-
-
-/-! ## Promises -/
-
-/-- The numbers that `Expr.always` speaks of are there. -/
-structure There (takes : List Kind) (returned : Bool) (E : Env) : Prop where
-  number : ∀ {k w : Nat}, takes[k]? = some (Kind.unsigned w) → (∃ n : Int, E.params[k]? = some (Val.int n)) ∧ ∃ n : Int, E.old[k]? = some (Val.int n)
-  list : ∀ {k : Nat} {l : Option Nat} {e : Kind}, takes[k]? = some (Kind.list l e) → (∃ v, E.params[k]? = some (Val.list v)) ∧ ∃ v, E.old[k]? = some (Val.list v)
-  result : returned = true → ∃ n : Int, E.result = some (Val.int n)
-
-theorem always_right {takes : List Kind} {returned : Bool} (T : There takes returned E) {e : Expr} (h : e.always takes returned = true) : ∃ n : Int, Has defs E e (.int n) := by
-  unfold Expr.always at h
-  split at h
-  · exact ⟨_, Has.num _⟩
-  · split at h
-    · obtain ⟨⟨n, hn⟩, _⟩ := T.number (by assumption); exact ⟨n, Has.param hn⟩
-    · cases h
-  · split at h
-    · obtain ⟨_, ⟨n, hn⟩⟩ := T.number (by assumption); exact ⟨n, Has.old hn⟩
-    · cases h
-  · obtain ⟨n, hn⟩ := T.result h; exact ⟨n, Has.result hn⟩
-  · split at h
-    · obtain ⟨⟨v, hv⟩, _⟩ := T.list (by assumption); exact ⟨_, (Has.param hv).len⟩
-    · cases h
-  · split at h
-    · obtain ⟨_, ⟨v, hv⟩⟩ := T.list (by assumption); exact ⟨_, (Has.old hv).len⟩
-    · cases h
-  · cases h
+theorem args_applied : ∀ l : List SExpr, args (onwards.applied l) = some l
+  | [] => rfl
+  | a :: l => by simp [onwards.applied, args, args_applied l]
 
 theorem findDef_name {f : String} {d : Def} (h : Ode.findDef olds f = some d) : d.name = f := by
   simpa using List.find?_some h
 
-/-- **Where `promise` says yes, the clause of Accord 1 is true wherever the assertion holds.** -/
-theorem promise_right (R : Related K defs E env) (names : E.names = []) (vars : E.vars = []) {returned : Bool} (T : There K.takes returned E) {fuel : Nat} :
-    ∀ {depth : Nat} {e : Expr} {s : SExpr}, promise defs olds K returned fuel depth e s = true → Ode.Asserts olds env s → True' defs E e
-  | 0, _, _, h, _ => by simp [promise] at h
-  | depth + 1, e, s, h, i => by
-    unfold promise at h
-    replace h := Bool.or_eq_true_iff.mp h
-    rcases h with h | h
-    · exact condition_right R h (.inl i)
-    · split at h
-      · rename_i a b c x
-        simp only [Bool.and_eq_true] at h
-        obtain ⟨⟨hc, hf⟩, hx⟩ := h
-        split at hc
-        · rename_i o l r
-          simp only [Bool.and_eq_true] at hc
-          have i : Ode.Asserts olds env a ∨ Ode.Asserts olds env b := by simpa [Ode.Asserts] using i
-          rcases i with i | i
-          · exact (condition_right R hf (.inl i)).ite (by simpa using Has.truth true)
-          · obtain ⟨n, hn⟩ := always_right (defs := defs) T hc.1
-            obtain ⟨m, hm⟩ := always_right (defs := defs) T hc.2
-            have : ∃ t, Has defs E (.op o l r) (.bool t) := by
-              unfold condition at hf
-              split at hf <;> first | (cases hf; done) | skip
-              all_goals rename_i e; cases e
-              all_goals exact ⟨_, hn.op hm rfl⟩
-            obtain ⟨t, ht⟩ := this
-            refine ht.ite ?_
-            cases t
-            · simpa using Has.truth true
-            · have : Has defs E x (.bool true) := promise_right R names vars T hx i
-              simpa using this
-        · cases hc
-      · rename_i a b x y
-        simp only [Bool.and_eq_true] at h
-        have i : Ode.Asserts olds env a ∨ Ode.Asserts olds env b := by simpa [Ode.Asserts] using i
-        rcases i with i | i
-        · obtain ⟨n, hn⟩ := promise_right R names vars T h.1 i; exact ⟨n + 1, by simp only [eval, hn, either]⟩
-        · obtain ⟨n, hn⟩ := promise_right R names vars T h.2 i; exact ⟨n + 1, by simp only [eval, hn]; unfold either; split <;> simp_all⟩
-      · rename_i a b x y
-        simp only [Bool.and_eq_true] at h
-        have i : Ode.Asserts olds env a ∧ Ode.Asserts olds env b := by simpa [Ode.Asserts] using i
-        obtain ⟨n, h1, h2⟩ := Has.together (promise_right R names vars T h.1 i.1) (promise_right R names vars T h.2 i.2)
-        exact ⟨n + 1, by simp only [eval, h1, h2, both]⟩
-      · rename_i f as lo hi body
+/-- The names of a definition that goes through numbers, where it has come to the number `c`. -/
+def At (ps : List String) (ws : List Ode.Val) (n : String) (c : Int) : List (String × Ode.Val) := ps.zip ws ++ [(n, .int c)]
+
+theorem At.count {ps : List String} {ws : List Ode.Val} {n : String} {c : Int} (new : ps.contains n = false) : (At ps ws n c).lookup n = some (.int c) := by
+  unfold At; rw [List.lookup_append, lookup_zip_none new]; simp
+
+/-- What it is of the next number. -/
+theorem onwards_right {f : Def} {ps : List String} {ws : List Ode.Val} {n : String} {down : Bool} {c : Int} {v : Ode.Val} (native : Ode.native f.name = false) (hd : Ode.findDef olds f.name = some f)
+    (params : f.params = ps ++ [n]) (nd : ps.Nodup) (len : ps.length = ws.length) (new : ps.contains n = false) (i : Is olds (At ps ws n c) (onwards f ps n down) v) :
+    Is olds (At ps ws n (if down then c - 1 else c + 1)) f.body v ∧ (down = true → 1 ≤ c) := by
+  obtain ⟨us, hus, _, next⟩ := i.call native hd (args_applied _)
+  obtain ⟨us, u, rfl, hus, hu⟩ := hus.append_inv
+  cases own_names (front := []) nd (by simp) len hus
+  obtain ⟨x, y, hx, hy, e⟩ := hu.bin
+  cases hx.name.symm.trans (At.count new); cases hy.num.1
+  have zip : (ps ++ [n]).zip (ws ++ [u]) = ps.zip ws ++ [(n, u)] := by rw [List.zip_append len]; rfl
+  rw [params, zip] at next
+  cases down
+  · simp only [Bool.false_eq_true, ite_false, Ode.binop, String.reduceBEq, ite_true, Option.some.injEq] at e ⊢
+    subst e; exact ⟨next, fun h => h.elim⟩
+  · simp only [ite_true, Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false] at e ⊢
+    split at e <;> cases e
+    exact ⟨next, fun _ => by assumption⟩
+
+/-- What is known of one number is so. -/
+theorem Related.one (R : Related K defs E env) {names : List (String × Means)} {ps : List String} {ws : List Ode.Val} {n : String} {down : Bool} {lo hi : Expr} {a b c : Int}
+    (all : ∀ {p m}, names.lookup p = some m → ps.contains p = true ∧ m.fixed K.vars = true ∧ ∃ v, (ps.zip ws).lookup p = some v ∧ m.Stands defs E v) (new : ps.contains n = false)
+    (ha : Has defs E lo (.int a)) (hb : Has defs E hi (.int b)) (h1 : a ≤ if down then c - 1 else c) (h2 : (if down then c - 1 else c) < b) :
+    Related (K.one names n down lo hi) defs { E with vars := E.vars ++ [.int (if down then c - 1 else c)] } (At ps ws n c) := by
+  have A := Alike.more E (.int (if down then c - 1 else c))
+  rw [R.vars] at A
+  have var : Has defs { E with vars := E.vars ++ [.int (if down then c - 1 else c)] } (.var K.vars) (.int (if down then c - 1 else c)) := Has.var (by rw [← R.vars]; simp)
+  unfold Known.one
+  refine Related.and (R.var _ fun {y m} h => ?_) fun e m _ => ?_
+  · simp only [List.lookup_cons] at h
+    split at h
+    · rename_i e; cases eq_of_beq e; cases h
+      refine ⟨_, At.count new, ?_⟩
+      cases down
+      · exact ⟨c, rfl, by simpa using var⟩
+      · exact ⟨c, rfl, fun _ => by simpa using var⟩
+    · obtain ⟨_, fx, v, there, st⟩ := all h
+      exact ⟨v, by unfold At; rw [List.lookup_append, there]; rfl, A.stands fx st⟩
+  · rcases List.mem_append.mp m with m | m
+    · split at m
+      · rename_i f; rw [List.mem_singleton.mp m]
+        exact (A.to f _ ha).op var (by simpa [Op.apply] using h1)
+      · simp at m
+    · split at m
+      · rename_i f; rw [List.mem_singleton.mp m]
+        exact var.op (A.to f _ hb) (by simpa [Op.apply] using h2)
+      · simp at m
+
+/-- **A definition that goes through the numbers one by one is what the `every` is, or the `some`.** It is 1 or 0, and the one of the two that
+`ranged` was asked about says whether that holds. -/
+theorem ranged_right (R : Related K defs E env) {num : Known → Expr → SExpr → Bool} {shows : Known → List Fact → Bool → Expr → Bool}
+    (N : ∀ {K : Known} {E : Env} {env : List (String × Ode.Val)}, Related K defs E env → Right defs E olds env (num K))
+    (S : ∀ {K : Known} {E : Env} {env : List (String × Ode.Val)}, Related K defs E env → Showing defs E olds env (shows K))
+    {yes all : Bool} {lo hi body : Expr} {f : Def} {ss : List SExpr} {vs : List Ode.Val} {v : Ode.Val} (h : ranged num shows yes K all lo hi body f ss = true)
+    (native : Ode.native f.name = false) (hd : Ode.findDef olds f.name = some f) (hs : Each (fun s v => Is olds env s v) ss vs) (i : Is olds (f.params.zip vs) f.body v) :
+    (v = .int 0 ∨ v = .int 1) ∧ (v = .int (if yes then 1 else 0) → Has defs E (.through (if all then .all else .any) (.op .range lo hi) body) (.bool yes)) := by
+  unfold ranged at h
+  split at h
+  · rename_i n ps start rs hparams hargs
+    have hparams : f.params = ps.reverse ++ [n] := by rw [← List.reverse_reverse f.params, hparams]; simp
+    have hargs : ss = rs.reverse ++ [start] := by rw [← List.reverse_reverse ss, hargs]; simp
+    obtain ⟨hn, h⟩ := Bool.and_eq_true_iff.mp h
+    have new : ps.reverse.contains n = false := by simpa using hn
+    split at h
+    · rename_i ns o x y first rest hb hbody
+      dsimp only at h
+      generalize hdown : (x == SExpr.name n) = down at h
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨rfl, hcount⟩, rfl⟩, _⟩, hstart⟩, hbound⟩, hends⟩ := h
+      rw [hargs] at hs
+      obtain ⟨ws, w, rfl, hws, hw⟩ := hs.append_inv
+      obtain ⟨c0, rfl, h0⟩ := N R hstart hw
+      obtain ⟨len, nd, names⟩ := bindings_right R (N R) (S R) hb hws
+      have zip (x : Ode.Val) : (ps.reverse ++ [n]).zip (ws ++ [x]) = ps.reverse.zip ws ++ [(n, x)] := by rw [List.zip_append len]; rfl
+      rw [hparams, zip] at i
+      -- what it says where it has come to `c`: that this is the end, or something of one number
+      have step (c : Int) {v : Ode.Val} (i : Is olds (At ps.reverse ws n c) f.body v) : ∃ d : Int, Has defs E (if down then lo else hi) (.int d) ∧
+          ((if down then c ≤ d else d ≤ c) ∧ v = .int (if all then 1 else 0) ∨ (if down then d < c else c < d) ∧ Is olds (At ps.reverse ws n c) rest v) := by
+        rw [hbody] at i
+        have inside : Related { K with names := ns } defs E (At ps.reverse ws n c) := R.rename fun h => by
+          obtain ⟨_, _, v, there, st⟩ := names h
+          exact ⟨v, by unfold At; rw [List.lookup_append, there]; rfl, st⟩
+        have count : Is olds (At ps.reverse ws n c) (.name n) (.int c) := .of_name (At.count new)
+        rcases i.ifx with ⟨t, i'⟩ | ⟨t, i'⟩ <;> obtain ⟨u, w, hu, hw, e⟩ := t.bin <;> cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at hcount hbound ⊢ <;> subst hcount
+        · obtain ⟨d, rfl, hd⟩ := N inside hbound hu
+          cases hw.unique count
+          exact ⟨d, hd, .inl ⟨by simpa [Ode.binop] using e, i'.num.1⟩⟩
+        · obtain ⟨d, rfl, hd⟩ := N inside hbound hw
+          cases hu.unique count
+          exact ⟨d, hd, .inl ⟨by simpa [Ode.binop] using e, i'.num.1⟩⟩
+        · obtain ⟨d, rfl, hd⟩ := N inside hbound hu
+          cases hw.unique count
+          exact ⟨d, hd, .inr ⟨by simpa [Ode.binop] using e, i'⟩⟩
+        · obtain ⟨d, rfl, hd⟩ := N inside hbound hw
+          cases hu.unique count
+          exact ⟨d, hd, .inr ⟨by simpa [Ode.binop] using e, i'⟩⟩
+      obtain ⟨d0, hd0, _⟩ := step c0 i
+      obtain ⟨a, b, ha, hb', e0, ed⟩ : ∃ a b : Int, Has defs E lo (.int a) ∧ Has defs E hi (.int b) ∧ c0 = (if down then b else a) ∧ d0 = if down then a else b := by
+        cases down
+        · exact ⟨c0, d0, by simpa using h0, by simpa using hd0, rfl, rfl⟩
+        · exact ⟨d0, c0, by simpa using hd0, by simpa using h0, rfl, rfl⟩
+      have step (c : Int) {v : Ode.Val} (i : Is olds (At ps.reverse ws n c) f.body v) :
+          (if down then c ≤ a else b ≤ c) ∧ v = .int (if all then 1 else 0) ∨ (if down then a < c else c < b) ∧ Is olds (At ps.reverse ws n c) rest v := by
+        obtain ⟨d, hd, h⟩ := step c i
+        cases hd.unique hd0
+        rw [ed] at h
+        cases down <;> simpa using h
+      let B (j : Int) : Prop := Has defs { E with vars := E.vars ++ [.int j] } body (.bool yes)
+      let Left (c j : Int) : Prop := if down then a ≤ j ∧ j < c else c ≤ j ∧ j < b
+      let Q (c : Int) : Prop := if yes = all then ∀ j, Left c j → B j else ∃ j, Left c j ∧ B j
+      have key : ∀ (m : Nat) (c : Int) (v : Ode.Val), (if down then c - a else b - c).toNat = m → (if down then c ≤ b else a ≤ c) → Is olds (At ps.reverse ws n c) f.body v →
+          (v = .int 0 ∨ v = .int 1) ∧ (v = .int (if yes then 1 else 0) → Q c) := by
+        intro m
+        induction m with
+        | zero =>
+          intro c v e _ i
+          rcases step c i with ⟨fin, rfl⟩ | ⟨more, _⟩
+          · refine ⟨by cases all <;> simp, fun e => ?_⟩
+            have same : yes = all := by cases yes <;> cases all <;> simp at e ⊢
+            show if yes = all then _ else _
+            rw [ite_eq_left same]
+            intro j hj
+            cases down <;> simp only [Left, Bool.false_eq_true, ite_false, ite_true] at hj fin <;> omega
+          · cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at more e <;> omega
+        | succ m ih =>
+          intro c v e within i
+          rcases step c i with ⟨fin, rfl⟩ | ⟨more, i⟩
+          · cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at fin e <;> omega
+          · obtain ⟨⟨A, l⟩, mem, told, hl⟩ := branches_right rest v i
+            have cond := List.all_eq_true.mp hends _ mem
+            dsimp only at cond
+            have low : a ≤ if down then c - 1 else c := by cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at more within ⊢ <;> omega
+            have high : (if down then c - 1 else c) < b := by cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at more within ⊢ <;> omega
+            have here : Left c (if down then c - 1 else c) := by cases down <;> simp only [Left, Bool.false_eq_true, ite_false, ite_true] at more within ⊢ <;> omega
+            have R1 := R.one names new ha hb' low high
+            have this (h : shows (K.one ns n down lo hi) A yes body = true) : B (if down then c - 1 else c) := S R1 h told
+            by_cases el : l = onwards f ps.reverse n down
+            · rw [ite_eq_left (by simpa using el)] at cond
+              rw [el] at hl
+              obtain ⟨next, _⟩ := onwards_right native hd hparams nd len new hl
+              obtain ⟨v01, q⟩ := ih (if down then c - 1 else c + 1) v (by cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at e ⊢ <;> omega)
+                (by cases down <;> simp only [Bool.false_eq_true, ite_false, ite_true] at more within ⊢ <;> omega) next
+              refine ⟨v01, fun e => ?_⟩
+              have q := q e
+              by_cases same : yes = all
+              · have all_ : ∀ j, Left (if down then c - 1 else c + 1) j → B j := by have q : if yes = all then _ else _ := q; rwa [ite_eq_left same] at q
+                have b := this (by simpa [same] using cond)
+                show if yes = all then _ else _
+                rw [ite_eq_left same]
+                intro j hj
+                by_cases ej : j = if down then c - 1 else c
+                · rw [ej]; exact b
+                · exact all_ j (by cases down <;> simp only [Left, Bool.false_eq_true, ite_false, ite_true] at hj ej ⊢ <;> omega)
+              · obtain ⟨j, hj, hB⟩ : ∃ j, Left (if down then c - 1 else c + 1) j ∧ B j := by have q : if yes = all then _ else _ := q; rwa [ite_eq_right same] at q
+                show if yes = all then _ else _
+                rw [ite_eq_right same]
+                exact ⟨j, by cases down <;> simp only [Left, Bool.false_eq_true, ite_false, ite_true] at hj ⊢ <;> omega, hB⟩
+            · rw [ite_eq_right (by simpa using el)] at cond
+              by_cases el : l = .num (if yes then 1 else 0)
+              · rw [ite_eq_left (by simpa using el)] at cond
+                rw [el] at hl
+                refine ⟨by rw [hl.num.1]; cases yes <;> simp, fun _ => ?_⟩
+                rcases Bool.or_eq_true_iff.mp cond with cond | cond
+                · obtain ⟨other, cond⟩ := Bool.and_eq_true_iff.mp cond
+                  show if yes = all then _ else _
+                  rw [ite_eq_right (by simpa using other)]
+                  exact ⟨_, here, this cond⟩
+                · obtain ⟨g, hg, cond⟩ := List.any_eq_true.mp cond
+                  have := (R1.given hg).2.unique (S R1 cond told)
+                  cases this
+              · rw [ite_eq_right (by simpa using el)] at cond
+                rw [eq_of_beq cond] at hl
+                exact ⟨by rw [hl.num.1]; cases yes <;> simp, fun e => by rw [hl.num.1] at e; cases yes <;> simp at e⟩
+      obtain ⟨v01, q⟩ := key _ c0 v rfl (by rw [e0]; cases down <;> simp) i
+      refine ⟨v01, fun e => ?_⟩
+      have q : if yes = all then ∀ j, Left c0 j → B j else ∃ j, Left c0 j ∧ B j := q e
+      have range := ha.op hb' (o := .range) rfl
+      have left {j : Int} : Left c0 j ↔ a ≤ j ∧ j < b := by rw [e0]; cases down <;> simp [Left]
+      have there {j : Int} (h : a ≤ j ∧ j < b) : Val.int j ∈ (List.range (b - a).toNat).map fun (k : Nat) => Val.int (a + k) :=
+        List.mem_map.mpr ⟨(j - a).toNat, List.mem_range.mpr (by omega), by rw [show a + ((j - a).toNat : Int) = j by omega]⟩
+      have each {x : Val} (h : x ∈ (List.range (b - a).toNat).map fun (k : Nat) => Val.int (a + k)) : ∃ j, x = .int j ∧ a ≤ j ∧ j < b := by
+        obtain ⟨k, hk, rfl⟩ := List.mem_map.mp h
+        have := List.mem_range.mp hk
+        exact ⟨_, rfl, by omega, by omega⟩
+      cases yes <;> cases all <;> simp only [Bool.false_eq_true, Bool.true_eq_false, ite_false, ite_true] at q ⊢
+      · exact Has.any_false range fun x hx => by obtain ⟨j, rfl, hj⟩ := each hx; exact q j (left.mpr hj)
+      · obtain ⟨j, hj, hB⟩ := q; exact Has.all_false range (there (left.mp hj)) hB
+      · obtain ⟨j, hj, hB⟩ := q; exact Has.any range (there (left.mp hj)) hB
+      · exact Has.all range fun x hx => by obtain ⟨j, rfl, hj⟩ := each hx; exact q j (left.mpr hj)
+    · cases h
+  · cases h
+
+/-! ## Definitions that are there as definitions -/
+
+/-- An array of so many numbers is one of any length too. -/
+theorem Kind.looser {l n : Option Nat} {κ : Kind} {v : Val} (e : n = none ∨ n = l) (h : (Kind.list l κ).has v = true) : (Kind.list n κ).has v = true := by
+  rcases e with rfl | rfl
+  · cases l with
+    | none => exact h
+    | some l =>
+      cases v with
+      | list vs => unfold Kind.has at h ⊢; exact (Bool.and_eq_true_iff.mp h).2
+      | _ => unfold Kind.has at h; cases h
+  · exact h
+
+theorem Related.width (R : Related K defs E env) {a : Expr} {n : Option Nat} {u : Nat} {v : Val} (h : K.array a = some n) (hu : parameter.width K a = some u) (x : Has defs E a v) :
+    (Kind.list n (.unsigned u)).has v = true := by
+  have both_ {k : Nat} (h : Known.array.elements K.takes[k]? = some n) (hu : (match K.takes[k]? with | some (.list _ (.unsigned u)) => some u | _ => none) = some u) : K.takes[k]? = some (.list n (.unsigned u)) := by
+    unfold Known.array.elements at h
+    split at h <;> cases h
+    rename_i e; rw [e] at hu; cases hu; exact e
+  unfold Known.array at h
+  unfold parameter.width at hu
+  split at h
+  · exact R.kinds (both_ h hu) (.inl x.param_inv)
+  · split at h
+    · exact R.kinds (both_ h hu) (.inr x.old_inv)
+    · cases h
+  · cases h
+
+section
+variable {num : Expr → SExpr → Bool} {shows : List Fact → Bool → Expr → Bool}
+
+/-- What a parameter of a definition stands for inside of it, its argument was. -/
+theorem parameter_right (R : Related K defs E env) (N : Right defs E olds env num) (S : Showing defs E olds env shows) {fuel j : Nat} {k : Kind} {a : Expr} {s : SExpr} {m : Means} {v : Ode.Val}
+    (h : parameter defs fuel num shows K j k a s = some m) (i : Is olds env s v) :
+    ∃ u : Val, Has defs E a u ∧ k.has u = true ∧ ∀ {E' : Env}, E'.params[j]? = some u → m.Stands defs E' v := by
+  unfold parameter at h
+  split at h
+  · split at h <;> cases h
+    obtain ⟨b, rfl, hb⟩ := isBit_right R S (by assumption) i
+    exact ⟨.bool b, hb, by unfold Kind.has; rfl, fun h => ⟨b, rfl, Has.param h⟩⟩
+  · split at h <;> cases h
+    obtain ⟨n, rfl, hn⟩ := N (by assumption) i
+    exact ⟨.int n, hn, by unfold Kind.has; rfl, fun h => ⟨n, rfl, Has.param h⟩⟩
+  · split at h <;> cases h
+    rename_i c
+    obtain ⟨c1, c2⟩ := Bool.and_eq_true_iff.mp c
+    obtain ⟨n, rfl, hn⟩ := N c1 i
+    obtain ⟨n0, n1⟩ := fits_right R c2 hn
+    exact ⟨.int n, hn, unsigned_has n0 (by rw [Int.natCast_pow] at n1; exact n1), fun h => ⟨n, rfl, Has.param h⟩⟩
+  · split at h
+    · rename_i a' w m' hx ha
+      split at h <;> cases h
+      rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at c
+      obtain ⟨⟨rfl, e⟩, hw⟩ := c
+      obtain ⟨_, there, bs, vs, rfl, w0, has, len, dig⟩ := R.names hx
+      cases i.name.symm.trans there
+      exact ⟨_, has, Kind.looser e (R.width ha hw has), fun h => ⟨bs, vs, rfl, w0, Has.param h, len, dig⟩⟩
+    · cases h
+  · cases h
+
+theorem parameters_right (R : Related K defs E env) (N : Right defs E olds env num) (S : Showing defs E olds env shows) {fuel : Nat} :
+    ∀ {ks : List Kind} {j : Nat} {as : List Expr} {xs : List String} {ss : List SExpr} {names : List (String × Means)} {vs : List Ode.Val},
+    parameters defs fuel num shows K j ks as xs ss = some names → Each (fun s v => Is olds env s v) ss vs →
+    ∃ us, Each (fun a u => Has defs E a u) as us ∧ ks.length = us.length ∧ (∀ x ∈ ks.zip us, x.1.has x.2 = true) ∧
+      ∀ {E' : Env}, (∀ (i : Nat) u, us[i]? = some u → E'.params[j + i]? = some u) → ∀ {x m}, names.lookup x = some m → ∃ v, (xs.zip vs).lookup x = some v ∧ m.Stands defs E' v := by
+  intro ks
+  induction ks with
+  | nil =>
+    intro j as xs ss names vs h f
+    cases as <;> cases xs <;> cases ss <;> simp only [parameters, reduceCtorEq] at h
+    cases h; exact ⟨[], .nil, rfl, by simp, by simp⟩
+  | cons k ks ih =>
+    intro j as xs ss names vs h f
+    cases as <;> cases xs <;> cases ss <;> simp only [parameters, reduceCtorEq] at h
+    rename_i a as x xs s ss
+    cases f with | @cons _ v _ vs hs f =>
+    split at h
+    · rename_i m ns hm hns
+      split at h <;> cases h
+      obtain ⟨u, hu, ku, st⟩ := parameter_right R N S hm hs
+      obtain ⟨us, hus, len, kinds, all⟩ := ih hns f
+      refine ⟨u :: us, .cons hu hus, by simp [len], fun y hy => ?_, fun {E'} at_ {y m'} h => ?_⟩
+      · simp only [List.zip_cons_cons, List.mem_cons] at hy
+        rcases hy with rfl | hy
+        · exact ku
+        · exact kinds y hy
+      · simp only [List.lookup_cons] at h
         split at h
-        · rename_i d as' hd has
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-          have i : ∃ v, Is olds env (.call f as) v ∧ Is olds env (.num 1) v := by simpa [Ode.Asserts] using i
-          obtain ⟨v, hc, h1⟩ := i
-          cases h1.num.1
-          cases findDef_name hd
-          obtain ⟨vs, hs, _, i⟩ := hc.call h.1 hd has
-          exact everyLast_right R names vars h.2 h.1 hd hs i
+        · rename_i e; cases h; cases eq_of_beq e
+          exact ⟨v, by simp, st (at_ 0 u rfl)⟩
+        · rename_i e
+          obtain ⟨w, there, st⟩ := all (E' := E') (fun i u hi => by rw [show j + 1 + i = j + (i + 1) by omega]; exact at_ (i + 1) u (by simpa using hi)) h
+          exact ⟨w, by simp only [List.zip_cons_cons, List.lookup_cons, e]; exact there, st⟩
+    · cases h
+
+/-- **Inside of a definition**: what the body of the one there is, the body of the one here is, and that is what this one comes to. -/
+theorem inner_right (R : Related K defs E env) (N : Right defs E olds env num) (S : Showing defs E olds env shows) {fuel k : Nat} {as : Expr} {f : String} {s s' : SExpr} {K' : Known} {e' : Expr} {v : Ode.Val}
+    (h : inner defs olds fuel num shows K k as f s = some (K', e', s')) (i : Is olds env (.call f s) v) :
+    ∃ E' env', Related K' defs E' env' ∧ Is olds env' s' v ∧ ∀ w, Has defs E' e' w → Has defs E (.use k as) w := by
+  unfold inner at h
+  split at h
+  · rename_i d as' o ss hd has hf hss
+    split at h
+    · rename_i c
+      obtain ⟨c1, c2⟩ := Bool.and_eq_true_iff.mp c
+      obtain ⟨names, hn, e⟩ := Option.map_eq_some_iff.mp h
+      cases e
+      obtain ⟨vs, hvs, _, i⟩ := i.call (by simpa using c1) hf hss
+      obtain ⟨us, hus, len, kinds, all⟩ := parameters_right R N S hn hvs
+      refine ⟨{ params := us, names := d.names }, _, ⟨all (by simp), rfl, rfl, fun {j κ v} hk hv => ?_, fun {j κ} hk => ⟨?_, by simp⟩, by simp, by simp⟩, i, fun w hw => ?_⟩
+      · have hv : us[j]? = some v := by simpa using hv
+        exact kinds (κ, v) (List.mem_iff_getElem?.mpr ⟨j, by rw [List.getElem?_zip_eq_some]; exact ⟨hk, hv⟩⟩)
+      · have lt : j < d.params.length := (List.getElem?_eq_some_iff.mp hk).1
+        exact ⟨us[j]'(by omega), by simp⟩
+      · exact Has.use hd (Expr.toList_has has hus) len kinds (fun r hr => met_true hus (List.all_eq_true.mp c2 r hr)) hw
+    · cases h
+  · cases h
+end
+
+/-! ## The places of an array, and its elements -/
+
+/-- Two settings that are one but for the variable `k`: in the first it is a place of the array `a`, in the other it is the element there. -/
+structure Moved (defs : List Definition) (k : Nat) (a : Expr) (E E' : Env) : Prop where
+  rest : ({ E with vars := [] } : Env) = { E' with vars := [] }
+  len : E.vars.length = E'.vars.length
+  lt : k < E.vars.length
+  same : ∀ i, i ≠ k → E.vars[i]? = E'.vars[i]?
+  elem : ∀ {l i v}, Has defs E a (.list l) → E.vars[k]? = some i → element l i = some v → E'.vars[k]? = some v
+
+theorem Moved.more {k : Nat} {a : Expr} {E E' : Env} (M : Moved defs k a E E') (fa : a.fixed 0 = true) (y : Val) :
+    Moved defs k a { E with vars := E.vars ++ [y] } { E' with vars := E'.vars ++ [y] } where
+  rest := M.rest
+  len := by simp [M.len]
+  lt := by have := M.lt; simp; omega
+  same := fun i h => by
+    have := M.same i h; have := M.len
+    by_cases lt : i < E.vars.length
+    · simp only [List.getElem?_append_left lt, List.getElem?_append_left (M.len ▸ lt), M.same i h]
+    · simp only [List.getElem?_append_right (Nat.le_of_not_lt lt), List.getElem?_append_right (M.len ▸ Nat.le_of_not_lt lt), M.len]
+  elem := fun {l i v} ha hi he => by
+    have hi : E.vars[k]? = some i := by simpa only [List.getElem?_append_left M.lt] using hi
+    have ha : Has defs E a (.list l) := (Alike.mk (n := 0) (E := { E with vars := E.vars ++ [y] }) (E' := E) rfl rfl rfl rfl (fun k h => by omega)).to fa _ ha
+    simpa only [List.getElem?_append_left (M.len ▸ M.lt)] using M.elem ha hi he
+
+theorem Moved.eval {k : Nat} {a : Expr} (fa : a.fixed 0 = true) : ∀ (n : Nat) {E E' : Env}, Moved defs k a E E' → ∀ e : Expr, Le (Accord.eval defs n E (e.at k a)) (Accord.eval defs n E' e)
+  | 0, _, _, _, _ => fun _ h => by simp [Accord.eval] at h
+  | n + 1, E, E', M, e => by
+    have ih := fun e => Moved.eval fa n M e
+    have rest := M.rest
+    have params : E.params = E'.params := by have := congrArg Env.params rest; exact this
+    have old : E.old = E'.old := by have := congrArg Env.old rest; exact this
+    have result : E.result = E'.result := by have := congrArg Env.result rest; exact this
+    have names : E.names = E'.names := by have := congrArg Env.names rest; exact this
+    intro v h
+    cases e <;> simp only [Expr.at] at h
+    case var j =>
+      split at h
+      · rename_i e; subst e
+        obtain ⟨l, i, ha, hi, e⟩ := Has.index_inv ⟨n + 1, h⟩
+        simpa only [Accord.eval] using M.elem ha hi.var_inv e
+      · rename_i e; simp only [Accord.eval] at h ⊢; rw [← M.same j e]; exact h
+    all_goals
+      unfold Accord.eval at h ⊢
+      dsimp only at h ⊢
+    case num | truth | nil => exact h
+    case param => rw [← params]; exact h
+    case old => rw [← old]; exact h
+    case result => rw [← result]; exact h
+    case here j => rw [params, old, result, names] at h; exact h
+    case not b | neg b | len b | part b _ | list b | record _ b =>
+      first
+        | exact ih _ _ h
+        | (split at h
+           · rename_i hx; rw [ih _ _ hx]; exact h
+           · cases h)
+    case op o a b =>
+      cases o <;> dsimp only at h ⊢
+      case and => exact both_le (ih a) (ih b) v h
+      case or => exact either_le (ih a) (ih b) v h
+      all_goals
+        split at h
+        · rename_i hx hy; rw [ih _ _ hx, ih _ _ hy]; exact h
         · cases h
+    case ite c a b =>
+      split at h
+      · rename_i hc; rw [ih _ _ hc]; exact ih _ _ h
+      · rename_i hc; rw [ih _ _ hc]; exact ih _ _ h
+      · cases h
+    case through w l body =>
+      split at h
+      · rename_i hl; rw [ih _ _ hl]; exact through_le (fun x => Moved.eval fa n (M.more fa x) body) w _ v h
+      · cases h
+    case index a i | cons a i =>
+      split at h
+      · rename_i hx hy; rw [ih _ _ hx, ih _ _ hy]; exact h
+      · cases h
+    case use j args =>
+      split at h
+      · rename_i d vs hd hv; rw [hd, ih _ _ hv]; exact h
       · cases h
 
-/-! ## Arrays -/
+theorem through_on {w : Through} {l : List Val} {f g : Val → Option Val} (h : ∀ x ∈ l, Le (f x) (g x)) : Le (w.apply (l.map f)) (w.apply (l.map g)) := by
+  have e : l.map g = l.map fun x => if x ∈ l then g x else f x := List.map_congr_left fun x m => by rw [ite_eq_left m]
+  rw [e]
+  refine through_le (fun x => ?_) w l
+  split
+  · exact h x (by assumption)
+  · exact Le.refl _
 
-theorem flag_right (R : Related K defs E env) {e : Expr} {s : SExpr} (h : flag K e s = true) :
-    ∃ b, (∀ vs, Has defs { E with vars := vs } e (.bool b)) ∧ ∀ v, Is olds env s v → v = .bool b := by
-  have main {o o' x : String} {m n : Int} {k : Nat} (h : (o == "==" && o' == "%" && m == 256 && n == 1 && K.register x k && isKind K.takes[k]? .bool) = true) :
-      ∃ b, E.params[k]? = some (.bool b) ∧ E.old[k]? = some (.bool b) ∧ ∀ v, Is olds env (.bin o (.bin o' (.name x) (.num m)) (.num n)) v → v = .bool b := by
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hr⟩, hk⟩ := h
-    obtain ⟨n, look, hp, ho⟩ := R.flag hr (isKind_eq hk)
-    refine ⟨_, hp, ho, fun v i => ?_⟩
-    obtain ⟨y, z, hy, hz, e⟩ := i.bin
-    cases hz.num.1
-    obtain ⟨y1, y2, h1, h2, e1⟩ := hy.bin
-    cases h1.name.symm.trans look
-    cases h2.num.1
-    obtain ⟨_, rfl⟩ := binop_mod e1
-    have : ((n : Int) % 256 == 1) = decide (n % 256 = 1) := by
-      rw [Bool.eq_iff_iff]; simp only [beq_iff_eq, decide_eq_true_eq]; omega
-    simpa only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, this, Option.some.injEq, eq_comm] using e
-  unfold flag at h
+/-- **What is so of each place of an array is so of each element.** -/
+theorem at_right {a body : Expr} {w : Through} {v : Val} (fa : a.fixed 0 = true) (h : Has defs E (.through w (.op .range (.num 0) (.len a)) (body.at E.vars.length a)) v) : Has defs E (.through w a body) v := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i l hl
+    obtain ⟨u, m, hu, hm, e⟩ := (show Has defs E _ _ from ⟨n, hl⟩).op_inv (by decide) (by decide)
+    obtain ⟨xs, ha, rfl⟩ := hm.len_inv
+    cases hu.unique (Has.num 0)
+    obtain ⟨m, hm⟩ := ha
+    refine ⟨max n m + 1, ?_⟩
+    simp only [eval, eval_mono (Nat.le_max_right n m) hm]
+    let g : Val → Option Val := fun i => (element xs i).bind fun x => eval defs (max n m) { E with vars := E.vars ++ [x] } body
+    have places : l = (List.range xs.length).map fun (k : Nat) => Val.int k := by
+      simp only [Op.apply, Option.some.injEq, Val.list.injEq] at e
+      rw [← e]; simp
+    have same : (xs.map fun x => eval defs (max n m) { E with vars := E.vars ++ [x] } body) = l.map g := by
+      rw [places]
+      apply List.ext_getElem?
+      intro i
+      simp only [List.getElem?_map]
+      by_cases lt : i < xs.length
+      · simp [lt, g, element]
+      · simp [lt]
+    rw [same]
+    refine through_on (fun i hi => ?_) _ hn
+    intro y hy
+    have hy := eval_mono (Nat.le_max_left n m) hy
+    rw [places] at hi
+    obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hi
+    have lt := List.mem_range.mp hj
+    have el : element xs (.int j) = some xs[j] := by simp [element, lt]
+    show (element xs (.int j)).bind _ = some y
+    rw [el]
+    have M : Moved defs E.vars.length a { E with vars := E.vars ++ [.int j] } { E with vars := E.vars ++ [xs[j]] } := by
+      refine ⟨rfl, by simp, by simp, fun i h => ?_, fun {l i v} ha hi he => ?_⟩
+      · by_cases lt : i < E.vars.length
+        · simp [List.getElem?_append_left lt]
+        · have : E.vars.length < i := by omega
+          simp [List.getElem?_append_right (Nat.le_of_lt this), show i - E.vars.length ≠ 0 by omega]
+      · have hi : Val.int j = i := by simpa using hi
+        subst hi
+        have ha : Has defs E a (.list l) := (Alike.mk (n := 0) (E := { E with vars := E.vars ++ [.int j] }) (E' := E) rfl rfl rfl rfl (fun k h => by omega)).to fa _ ha
+        cases ha.unique ⟨m, hm⟩
+        cases el.symm.trans he
+        simp
+    exact Moved.eval fa _ M body y hy
+  · cases hn
+
+/-! ## Two arrays that are equal -/
+
+theorem Has.and_false_inv {a b : Expr} (h : Has defs E (.op .and a b) (.bool false)) : Has defs E a (.bool false) ∨ Has defs E b (.bool false) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  unfold both at hn
+  split at hn
+  · exact .inl ⟨n, by assumption⟩
+  · exact .inr ⟨n, by assumption⟩
+  · cases hn
+  · cases hn
+
+/-- From an `every` that is false, one case that is. -/
+theorem Has.all_false_inv {l body : Expr} (h : Has defs E (.through .all l body) (.bool false)) :
+    ∃ xs x, Has defs E l (.list xs) ∧ x ∈ xs ∧ Has defs { E with vars := E.vars ++ [x] } body (.bool false) := by
+  obtain ⟨n, hn⟩ := h
+  cases n with | zero => simp [eval] at hn | succ n =>
+  simp only [eval] at hn
+  split at hn
+  · rename_i xs hl
+    refine ⟨xs, ?_⟩
+    have : ∃ x ∈ xs, eval defs n { E with vars := E.vars ++ [x] } body = some (.bool false) := by
+      clear hl
+      simp only [Through.apply] at hn
+      induction xs with
+      | nil => cases hn
+      | cons x xs ih =>
+        simp only [List.map_cons, List.foldr_cons] at hn
+        unfold both at hn
+        split at hn
+        · exact ⟨x, by simp, by assumption⟩
+        · rename_i e _; obtain ⟨y, m, hy⟩ := ih e; exact ⟨y, by simp [m], hy⟩
+        · cases hn
+        · cases hn
+    obtain ⟨x, m, hx⟩ := this
+    exact ⟨x, ⟨n, hl⟩, m, ⟨n, hx⟩⟩
+  · cases hn
+
+/-- **Two arrays are equal where they have the same length and the same elements**, and where they are not, they are not. -/
+theorem arrays_right (R : Related K defs E env) {a b : Expr} {n m : Option Nat} {yes : Bool} (hn : K.array a = some n) (hm : K.array b = some m)
+    (h : Has defs E (let all := .through .all (.op .range (.num 0) (.len a)) (.op .eq (.index a (.var K.vars)) (.index b (.var K.vars)))
+      if n.isSome && n == m then all else .op .and (.op .eq (.len a) (.len b)) all) (.bool yes)) : Has defs E (.op .eq a b) (.bool yes) := by
+  have closed {e : Expr} {n : Option Nat} (h : K.array e = some n) : e.fixed K.vars = true := by unfold Known.array at h; split at h <;> first | rfl | cases h
+  obtain ⟨xs, ha, la⟩ := R.array hn
+  obtain ⟨ys, hb, lb⟩ := R.array hm
+  generalize hx : xs.map (fun (n : Nat) => Val.int n) = xs' at ha
+  generalize hy : ys.map (fun (n : Nat) => Val.int n) = ys' at hb
+  have lx : xs'.length = xs.length := by rw [← hx]; simp
+  have ly : ys'.length = ys.length := by rw [← hy]; simp
+  -- what the two say of one place
+  have one {i : Nat} {t : Bool} (h : Has defs { E with vars := E.vars ++ [.int i] } (.op .eq (.index a (.var K.vars)) (.index b (.var K.vars))) (.bool t)) :
+      ∃ u v, xs'[i]? = some u ∧ ys'[i]? = some v ∧ decide (u = v) = t := by
+    have A := Alike.more E (.int i)
+    rw [R.vars] at A
+    have at_ {c : Expr} {l : List Val} {u : Val} (fc : c.fixed K.vars = true) (hc : Has defs E c (.list l)) (h : Has defs { E with vars := E.vars ++ [.int i] } (.index c (.var K.vars)) u) : l[i]? = some u := by
+      obtain ⟨l', k, hl, hk, e⟩ := h.index_inv
+      cases hl.unique (A.to fc _ hc)
+      have hk := hk.var_inv
+      rw [← R.vars] at hk
+      have hk : Val.int i = k := by simpa using hk
+      subst hk
+      simpa [element] using e
+    obtain ⟨u, v, hu, hv, e⟩ := h.op_inv (by decide) (by decide)
+    exact ⟨u, v, at_ (closed hn) ha hu, at_ (closed hm) hb hv, by simpa [Op.apply] using e⟩
+  have range := (Has.num 0).op ha.len (o := .range) rfl
+  have yes_ (h : Has defs E (.through .all (.op .range (.num 0) (.len a)) (.op .eq (.index a (.var K.vars)) (.index b (.var K.vars)))) (.bool true)) (len : xs'.length = ys'.length) : xs' = ys' := by
+    obtain ⟨l, hl, all⟩ := h.all_inv
+    cases hl.unique range
+    apply List.ext_getElem? 
+    intro i
+    by_cases lt : i < xs'.length
+    · obtain ⟨u, v, hu, hv, e⟩ := one (i := i) (by simpa using all (.int (0 + i)) (List.mem_map.mpr ⟨i, List.mem_range.mpr (by simpa using lt), rfl⟩))
+      rw [hu, hv, of_decide_eq_true e]
+    · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
+  have no_ (h : Has defs E (.through .all (.op .range (.num 0) (.len a)) (.op .eq (.index a (.var K.vars)) (.index b (.var K.vars)))) (.bool false)) : xs' ≠ ys' := by
+    obtain ⟨l, x, hl, hx, hb⟩ := h.all_false_inv
+    cases hl.unique range
+    obtain ⟨i, _, rfl⟩ := List.mem_map.mp hx
+    obtain ⟨u, v, hu, hv, e⟩ := one (i := i) (by simpa using hb)
+    rintro rfl
+    rw [hu] at hv
+    cases hv
+    simp at e
+  have eq := ha.op hb (o := .eq) rfl
+  suffices s : decide (Val.list xs' = Val.list ys') = yes by rw [s] at eq; exact eq
+  have len {t : Bool} (h : Has defs E (.op .eq (.len a) (.len b)) (.bool t)) : decide (xs'.length = ys'.length) = t := by
+    have := h.unique (ha.len.op hb.len (o := .eq) rfl)
+    cases this
+    rw [Bool.eq_iff_iff]; simp; omega
+  dsimp only at h
   split at h
-  · obtain ⟨b, hp, _, all⟩ := main h; exact ⟨b, fun _ => Has.param hp, all⟩
-  · obtain ⟨b, _, ho, all⟩ := main h; exact ⟨b, fun _ => Has.old ho, all⟩
-  · cases h
+  · rename_i c
+    simp only [Bool.and_eq_true, beq_iff_eq] at c
+    obtain ⟨l, rfl⟩ := Option.isSome_iff_exists.mp c.1
+    have same : xs'.length = ys'.length := by rw [lx, ly, la l rfl, lb l c.2.symm]
+    cases yes
+    · simpa using no_ h
+    · simpa using yes_ h same
+  · cases yes
+    · rcases h.and_false_inv with h | h
+      · have := of_decide_eq_false (len h)
+        simp only [Val.list.injEq, decide_eq_false_iff_not]
+        rintro rfl; exact this rfl
+      · simpa using no_ h
+    · obtain ⟨h1, h2⟩ := h.and_inv
+      simpa using yes_ h2 (of_decide_eq_true (len h1))
+
+/-! ## The two together -/
+
+/-- A test of two that no test can be is neither `&&` nor `||`. -/
+theorem Told.plain {o : String} {a b : SExpr} {t : Bool} (i : Told olds env (.bin o a b, t)) (ha : ¬ Ode.Asserts olds env a) (hb : ¬ Ode.Asserts olds env b) :
+    t = true → (o == "&&") = false ∧ (o == "||") = false := by
+  rintro rfl
+  refine ⟨Bool.eq_false_iff.mpr fun e => ?_, Bool.eq_false_iff.mpr fun e => ?_⟩ <;> cases eq_of_beq e <;> rcases i with i | i
+  · exact ha (by simpa [Ode.Asserts] using i : _ ∧ _).1
+  · obtain ⟨_, _, _, _, e⟩ := i.bin; obtain ⟨_, _, rfl, rfl⟩ := binop_ints e; simp [Ode.binop] at e
+  · exact (by simpa [Ode.Asserts] using i : Ode.Asserts olds env a ∨ Ode.Asserts olds env b).elim ha hb
+  · obtain ⟨_, _, _, _, e⟩ := i.bin; obtain ⟨_, _, rfl, rfl⟩ := binop_ints e; simp [Ode.binop] at e
+
+theorem may_of {o : String} {n m : Int} {t : Bool} (e : Ode.binop o (.int n) (.int m) = some (.bool t)) : told.may o t n m = true := by unfold told.may; rw [e]; simp
+
+/-- What a fact says of a definition and a number that is written out: what it comes to passes the test. -/
+theorem Told.call {o f : String} {as : SExpr} {n : Int} {t : Bool} (i : Told olds env (.bin o (.call f as) (.num n), t)) :
+    ∃ u, Is olds env (.call f as) u ∧ ∀ v : Int, u = .int v → told.may o t v n = true := by
+  have no := i.plain (by simp [Ode.Asserts]) (by simp [Ode.Asserts])
+  obtain ⟨u, v, hu, hv, _⟩ := i.sides no
+  cases hv.num.1
+  exact ⟨u, hu, fun v e => may_of (i.says no (e ▸ hu) hv)⟩
+
+theorem array_closed {a : Expr} (h : (K.array a).isSome = true) : a.fixed 0 = true := by
+  unfold Known.array at h
+  split at h <;> first | rfl | cases h
+
+/-- **Where `number` says yes, the two are one number, and what `shows` says is so.** -/
+theorem number_shows : ∀ (fuel : Nat),
+    (∀ {K : Known} {E : Env} {env : List (String × Ode.Val)}, Related K defs E env → Right defs E olds env (number defs olds fuel K)) ∧
+    (∀ {K : Known} {E : Env} {env : List (String × Ode.Val)}, Related K defs E env → Showing defs E olds env (shows defs olds fuel K)) := by
+  intro fuel
+  induction fuel with
+  | zero => exact ⟨fun _ _ _ _ h => by simp [number] at h, fun _ _ _ _ h => by simp [shows] at h⟩
+  | succ fuel ih =>
+    obtain ⟨N, S⟩ := ih
+    constructor
+    · intro K E env R e s v h i
+      have W : ∀ {e : Expr} {n : Int}, fits defs 4 fuel K e = true → Has defs E e (.int n) → 0 ≤ n ∧ n < 4294967296 := fun h x => by simpa using fits_right R h x
+      unfold number at h
+      simp only [Bool.or_eq_true] at h
+      rcases h with (((((((h | h) | h) | h) | h) | h) | h) | h) | h
+      · exact constant_right h i
+      · exact named_right R h i
+      · exact length_right R h i
+      · exact operation_right (N R) h i
+      · exact moved_right (N R) h i
+      · exact turned_right (N R) W h i
+      · exact place_right R (N R) h i
+      · exact unfolded_right (N R) W h i
+      · split at h
+        · obtain ⟨x, hx, h⟩ := Option.any_eq_true _ _ |>.mp h
+          obtain ⟨n, rfl, hn⟩ := N R.closed h i
+          exact ⟨n, rfl, Has.here (by rw [R.here]; exact hx) hn⟩
+        · obtain ⟨⟨K', e', s'⟩, hi, h⟩ := Option.any_eq_true _ _ |>.mp h
+          obtain ⟨E', env', R', i', out⟩ := inner_right R (N R) (S R) hi i
+          obtain ⟨n, rfl, hn⟩ := N R' h i'
+          exact ⟨n, rfl, out _ hn⟩
+        · rename_i c x y t a b
+          obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+          have side {v : Bool} {l : SExpr} (m : (v, l) ∈ [(true, a), (false, b)]) (ht : Is olds env t (.bool v)) {u : Ode.Val} (hl : Is olds env l u) : ∃ n : Int, u = .int n ∧ Has defs E (.ite c x y) (.int n) := by
+            obtain ⟨A, mA, hA⟩ := cases_right v t (.of_value ht)
+            have h := List.all_eq_true.mp (List.all_eq_true.mp h _ m) _ mA
+            simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+            rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+            · obtain ⟨n, rfl, hn⟩ := N R h2 hl; exact ⟨n, rfl, (S R h1 hA).ite (by simpa using hn)⟩
+            · obtain ⟨n, rfl, hn⟩ := N R h2 hl; exact ⟨n, rfl, (S R h1 hA).ite (by simpa using hn)⟩
+          rcases i.ifx with ⟨ht, i⟩ | ⟨ht, i⟩
+          · exact side (by simp) ht i
+          · exact side (by simp) ht i
+        · cases h
+    · intro K E env R A yes e h hA
+      have S' {yes e} (h : shows defs olds fuel K A yes e = true) : Has defs E e (.bool yes) := S R h hA
+      unfold shows at h
+      simp only [Bool.or_eq_true] at h
+      rcases h with (h | h) | h
+      · obtain ⟨f, mf, h⟩ := List.any_eq_true.mp h
+        exact told_right R (N R) h (hA f mf)
+      · obtain ⟨rfl, h⟩ := Bool.and_eq_true_iff.mp h
+        exact (R.given (List.contains_iff_mem.mp h)).2
+      · split at h
+        · cases eq_of_beq h; exact Has.truth _
+        · simpa using (S' h).not
+        · rename_i a b
+          cases yes
+          · simp only [Bool.false_eq_true, ite_false, Bool.or_eq_true] at h
+            exact .and_false (h.imp S' S')
+          · simp only [ite_true, Bool.and_eq_true] at h
+            exact (S' h.1).and_ fun _ => S' h.2
+        · rename_i a b
+          cases yes
+          · simp only [Bool.false_eq_true, ite_false, Bool.and_eq_true] at h
+            exact (S' h.1).or_ fun _ => S' h.2
+          · simp only [ite_true, Bool.or_eq_true] at h
+            exact .or_true (h.imp S' S')
+        · rename_i c a b
+          simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+          rcases h with (⟨h1, h2⟩ | ⟨h1, h2⟩) | ⟨⟨h1, h2⟩, h3⟩
+          · exact (S' h1).ite (by simpa using S' h2)
+          · exact (S' h1).ite (by simpa using S' h2)
+          · obtain ⟨t, ht⟩ := sure_right R (eq_of_beq h1)
+            have when : Related (K.and (c.known t)) defs E env := R.and fun g m _ => known_right ht g m
+            cases t
+            · exact ht.ite (by simpa using S when h3 hA)
+            · exact ht.ite (by simpa using S when h2 hA)
+        · rename_i a b
+          obtain ⟨u, v, hu, hv, e⟩ := (S' h).op_inv (by decide) (by decide)
+          refine hu.op hv ?_
+          simp only [Op.apply, Option.some.injEq, Val.bool.injEq] at e ⊢
+          cases yes <;> simpa using e
+        · rename_i a b
+          split at h
+          · rename_i n m hn hm
+            exact arrays_right R hn hm (S' h)
+          · obtain ⟨t, ht, h⟩ := (S' h).ite_inv
+            cases t
+            · obtain ⟨u, e, hb⟩ := (show Has defs E (.not b) (.bool yes) by simpa using h).not_inv
+              cases e
+              exact ht.op hb (by cases u <;> simp [Op.apply])
+            · exact ht.op (show Has defs E b (.bool yes) by simpa using h) (by cases yes <;> simp [Op.apply])
+        · obtain ⟨x, hx, h⟩ := Option.any_eq_true _ _ |>.mp h
+          exact Has.here (by rw [R.here]; exact hx) (S R.closed h hA)
+        · rename_i w lo hi body
+          simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at h
+          rcases h with ⟨rfl, h⟩ | ⟨hw, h⟩
+          · split at h
+            · obtain ⟨xs, x, hl, hx, hb⟩ := (S' h).any_inv
+              obtain ⟨b, e, hb⟩ := hb.not_inv
+              cases b <;> cases e
+              exact .all_false hl hx hb
+            · obtain ⟨xs, hl, all⟩ := (S' h).all_inv
+              refine .any_false hl fun x hx => ?_
+              obtain ⟨b, e, hb⟩ := (all x hx).not_inv
+              cases b <;> cases e
+              exact hb
+            · cases h
+          · obtain ⟨⟨s, t⟩, mf, h⟩ := List.any_eq_true.mp h
+            have hf := hA _ mf
+            dsimp only at h
+            split at h
+            · rename_i o f as n
+              obtain ⟨wrong, h⟩ := Bool.and_eq_true_iff.mp h
+              split at h
+              · rename_i d as' hd has
+                have native : Ode.native f = false := by simpa using (Bool.and_eq_true_iff.mp h).1
+                have hr := (Bool.and_eq_true_iff.mp h).2
+                obtain ⟨u, hu, may⟩ := hf.call
+                cases findDef_name hd
+                obtain ⟨vs, hvs, _, i⟩ := hu.call native hd has
+                obtain ⟨v01, out⟩ := ranged_right R N S hr native hd hvs i
+                have right : u = .int (if yes then 1 else 0) := by
+                  rcases v01 with rfl | rfl <;> cases yes <;> first | rfl | (have := may _ rfl; simp [this] at wrong)
+                have out := out right
+                rcases hw with hw | hw <;> cases eq_of_beq hw <;> simpa using out
+              · cases h
+            · cases h
+        · rename_i w a body _
+          obtain ⟨h1, h⟩ := Bool.and_eq_true_iff.mp h
+          exact at_right (array_closed h1) (by rw [R.vars]; exact S' h)
+        · rename_i k as
+          obtain ⟨⟨s, t⟩, mf, h⟩ := List.any_eq_true.mp h
+          have hf := hA _ mf
+          dsimp only at h
+          split at h
+          · rename_i o f ss n
+            obtain ⟨⟨K', e', s'⟩, hi, h⟩ := Option.any_eq_true _ _ |>.mp h
+            obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+            obtain ⟨u, hu, may⟩ := hf.call
+            obtain ⟨E', env', R', i', out⟩ := inner_right R (N R) (S R) hi hu
+            obtain ⟨⟨B, l⟩, mB, hB, hl⟩ := branches_right s' u i'
+            have h := List.all_eq_true.mp h _ mB
+            dsimp only at h
+            split at h
+            · rename_i v
+              have := may v hl.num.1
+              simp only [this, Bool.not_true, Bool.false_or] at h
+              exact out _ (S R' h hB)
+            · cases h
+          · cases h
+        · cases h
+
+theorem number_right (R : Related K defs E env) (fuel : Nat) : Right defs E olds env (number defs olds fuel K) := (number_shows fuel).1 R
+theorem shows_right (R : Related K defs E env) (fuel : Nat) : Showing defs E olds env (shows defs olds fuel K) := (number_shows fuel).2 R
+
+/-! ## Promises -/
+
+/-- What `together` lists is so where all the assertions hold. -/
+theorem together_right {facts : List SExpr} (h : ∀ s ∈ facts, Ode.Asserts olds env s) : ∀ f ∈ together facts, Told olds env f := by
+  intro f m
+  obtain ⟨s, ms, m⟩ := List.mem_flatMap.mp m
+  split at m
+  · split at m
+    · rename_i A e
+      obtain ⟨B, mB, hB⟩ := cases_right true s (.inl (h s ms))
+      rw [e] at mB; cases List.mem_singleton.mp mB
+      exact hB f m
+    · simp at m
+  · simp at m
+
+/-- **Where `promised` says yes, the clause of Accord 1 is true wherever the assertions hold.** -/
+theorem promised_right (R : Related K defs E env) {fuel : Nat} {facts : List SExpr} {e : Expr} (h : promised defs olds fuel K facts e = true) (i : ∀ s ∈ facts, Ode.Asserts olds env s) :
+    True' defs E e := by
+  obtain ⟨s, ms, h⟩ := List.any_eq_true.mp h
+  obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨A, mA, hA⟩ := cases_right true s (.inl (i s ms))
+  exact shows_right R fuel (List.all_eq_true.mp h _ mA) (told_append hA (together_right i))
+
+/-- What a definition of the restated contract comes to. -/
+theorem gives_right (R : Related K defs E env) {fuel : Nat} : Right defs E olds env (gives defs olds fuel K) := by
+  intro e s v h i
+  unfold gives at h
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · exact number_right R fuel h i
+  · split at h
+    · split at h
+      · rename_i d as hd has
+        obtain ⟨native, h⟩ := Bool.and_eq_true_iff.mp h
+        split at h
+        · rename_i ns hb
+          obtain ⟨vs, hs, _, i⟩ := i.call (by simpa using native) hd has
+          obtain ⟨_, _, all⟩ := bindings_right R (number_right R fuel) (shows_right R fuel) hb hs
+          exact number_right (R.rename fun h => by obtain ⟨_, _, v, there, st⟩ := all h; exact ⟨v, there, st⟩) fuel h i
+        · cases h
+      · cases h
+    · cases h
 
 end
 end Accord
