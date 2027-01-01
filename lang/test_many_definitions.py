@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Contracts with many definitions, each of which uses the one before it twice, and one with a definition that uses itself twice.
+"""Contracts that say much in a few lines: with many definitions, each of which uses the one before it twice; with a definition that uses itself
+twice; and about an array of a megabyte.
 
-There are 2^40 ways through the texts of each, and as many definitions as one can count: the prover and both verifiers look at each
-once. Where one of them goes each way, this test does not come to its end. The code is right, and shown by both on both machines."""
+There are 2^40 ways through the texts of each of the first, and as many definitions as one can count: the prover and both verifiers look at each
+once. And they work out no word for each four bytes of a large array. Where one of them goes each way, or through each word, this test does not
+come to its end. The code is right, and shown by both on both machines."""
 import sys
 import tempfile
 import unittest
@@ -59,11 +61,44 @@ extern "C" fn f(mut a: [4]u8, n: u64 in 0..1)
     set(a)
 }
 ''',
+    "a large array": '''spec fn all(b: u64) -> [1048576]u8 { [u8(b) for i in 0..1048576] }
+spec fn first(x: [1048576]u8) -> [16]u8 { le_bytes(4, [x.u32(4 * i) for i in 0..4]) }
+
+fn fill(out x: [1048576]u8, b: u64)
+    ensures x == all(b)
+    stack(0)
+{
+    for i in 0..1048576
+        invariant x[0..i] == [u8(b) for j in 0..i]
+    {
+        x[i] := b
+    }
+}
+
+fn head(out a: [16]u8, x: [1048576]u8)
+    ensures a == first(x)
+    stack(0)
+{
+    a.u32(0) := x.u32(0)
+    a.u32(4) := x.u32(4)
+    a.u32(8) := x.u32(8)
+    a.u32(12) := x.u32(12)
+}
+
+extern "C" fn f(out a: [16]u8, b: u64)
+    ensures a == first(all(b))
+    stack(1048640)
+{
+    var x: [1048576]u8
+    fill(x, b)
+    head(a, x)
+}
+''',
 }
 
 
-class ManyDefinitions(unittest.TestCase):
-    def test_each_is_looked_at_once(self):
+class MuchInAFewLines(unittest.TestCase):
+    def test_it_comes_to_its_end(self):
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "f.ode"
             for what, code in CASES.items():

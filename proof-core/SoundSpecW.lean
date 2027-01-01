@@ -2742,6 +2742,9 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
         | int hi =>
           cases da; cases db
           simp only at h
+          by_cases few : 65536 < hi - lo
+          · simp [few] at h
+          simp only [few, if_false] at h
           cases hl : wevalEach (fun i => weval ctx look s fuel ((x, .int i) :: env) e) (hi - lo).toNat lo with
           | none => simp [hl] at h
           | some vs =>

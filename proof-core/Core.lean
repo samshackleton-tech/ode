@@ -1548,7 +1548,7 @@ def Sym.holdWords (ctx : Ctx) : Nat → SVal → Sym → Option (Key × Sym)
         let (ids, t) := termsOf (wAtomK s.known) rows s.tab
         (.wbytes ids, { s with tab := t })
     | .mutCall n f vs =>
-      if n % 4 != 0 then none else
+      if n % 4 != 0 || 4096 < n then none else              -- (that is work for each word: a longer one is not followed)
       let (ids, s) := s.valueWords (.mutCall n f vs) (n / 4) 0
       if s.known.any fun k => match k with | .held g _ ids' => g == f && ids' == ids | _ => false then some (.wbytes ids, s) else
       match holdAll (Sym.holdWords ctx fuel) vs s with
@@ -5796,7 +5796,7 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
     | .each e x a b =>
       match weval ctx look s fuel env a, weval ctx look s fuel env b with
       | some (.int lo), some (.int hi) =>
-        (wevalEach (fun i => weval ctx look s fuel ((x, .int i) :: env) e) (hi - lo).toNat lo).map .list
+        if 65536 < hi - lo then none else (wevalEach (fun i => weval ctx look s fuel ((x, .int i) :: env) e) (hi - lo).toNat lo).map .list
       | _, _ => none
     | .withx a puts => if puts.wide then
         match (weval ctx look s fuel env a).bind (·.toWords ctx look s) with

@@ -1054,7 +1054,7 @@ theorem Sym.holdWords_sound :
       split at h
       · cases h
       · next hn =>
-        have hn : n % 4 = 0 := by simpa using hn
+        have hn : n % 4 = 0 := by simp at hn; exact hn.1
         have hvc := hv
         simp only [SVal.valid] at hvc
         obtain ⟨vargs, hfd⟩ := hvc

@@ -89,7 +89,7 @@ mutual
         | .each e1 x a b =>
           match weval ctx look s fuel env a, weval ctx look s fuel env b with
           | some (.int lo), some (.int hi) =>
-            match askAt false false (fun n => weval ctx look s fuel ((x, .int n) :: env) e1) ((List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int)) with
+            match askAt false false (fun n => weval ctx look s fuel ((x, .int n) :: env) e1) ((List.range (min (hi - lo).toNat 65536)).map fun (k : Nat) => lo + (k : Int)) with
             | some n => wask ctx look s fuel ((x, .int n) :: env) e1
             | none => none
           | none, _ => wask ctx look s fuel env a

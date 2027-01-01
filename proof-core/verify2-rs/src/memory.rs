@@ -498,7 +498,7 @@ fn can_hold(ctx: &FnCtx<'_>, fuel: usize, v: &SpecVal) -> bool {
     match v {
         _ if fuel == 0 => key_of(ctx, v).is_some(),
         SpecVal::Made(_) => words_made(v).is_some(),
-        SpecVal::MutCall(n, ..) => n % 4 == 0,
+        SpecVal::MutCall(n, ..) => n % 4 == 0 && *n <= 4096, // (that is work for each word: a longer one is not followed)
         _ => key_of(ctx, v).is_some(),
     }
 }
