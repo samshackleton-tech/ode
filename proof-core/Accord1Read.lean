@@ -149,6 +149,7 @@ def value (N : Names) (toks : Toks) : Except String Expr := whole (expr N (4 * t
 def wheres (lines : List Toks) : Except String (List (String × Toks)) :=
   lines.filterMapM fun
     | "where" :: h :: "=" :: e => if Ode.Blake3.contractId (" ".intercalate e).toUTF8 == h then .ok (some (h, e)) else .error "contract: a `where` under another hash"
+    | "where" :: _ => .error "contract: a `where` that is not read"
     | _ => .ok none
 
 /-- A definition, from the lines of its text behind `accord 1`. -/

@@ -77,7 +77,7 @@
   "lean": {
     "core_lines": 8308,
     "model_files": 25,
-    "model_lines": 18858,
+    "model_lines": 18859,
     "sound_files": 36,
     "sound_lines": 56921
   },
@@ -86,8 +86,8 @@
     "x86_64_id": "wdqv5xx6ut3bjhrdluo45veiznmena4kf6dgoh5mm43r5pnbwzrq"
   },
   "rust": {
-    "files": 22,
-    "lines": 20201
+    "files": 23,
+    "lines": 21096
   },
   "tables": {
     "arm64_rows": 86,

@@ -7,6 +7,7 @@
 //! A file that exports `_start` and requires nothing is a program that the system can start. There the calls are in place. In any
 //! other file they are for a linker to fill, and relocations say where they are.
 
+use crate::accord1;
 use crate::assumed;
 use crate::blake3::{contract_id, contract_name};
 use crate::exec::verify_program;
@@ -288,9 +289,28 @@ pub fn read_file(bytes: &Vec<u8>) -> Res<Vec<String>> {
 pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> {
     let (table, file) = parts(bytes)?;
     let (arm, chosen) = (file.arm, &file.contract);
-    if contract_id(chosen) != id {
-        return Err(format!("the contract in this file is {}, and not {id}", contract_id(chosen)));
+    let accord = if accord1::is_accord1(chosen) { Some(accord1::read(chosen)?) } else { None };
+    let theirs = accord.as_ref().map_or_else(|| contract_id(chosen), |a| a.id.clone());
+    if theirs != id {
+        return Err(format!("the contract in this file is {theirs}, and not {id}"));
     }
+    let text = std::str::from_utf8(&file.proof).map_err(|_| "the proof is not UTF-8")?;
+
+    // The proof about a contract of Accord 1 is about one in the terms of this verifier, and has that first.
+    let (restated, text) = match &accord {
+        None => (None, text),
+        Some(accord) => {
+            if let Some(n) = file.needs.first() {
+                return Err(format!("this file requires `{n}`, and a file that requires a contract is not read yet"));
+            }
+            let (restated, rest) = accord1::proof_parts(text)?;
+            let (defs, contract) = read_function(arm, restated.as_bytes())?;
+            if !accord.is_restated(arm, &contract, &defs.iter().cloned().collect()) {
+                return Err("the proof is about another contract than the one that was chosen".into());
+            }
+            (Some((defs, contract)), rest)
+        }
+    };
 
     // the contracts that are required, each found by its hash
     let given: HashMap<String, &Vec<u8>> = texts.iter().map(|t| (contract_name(t), t)).collect();
@@ -301,7 +321,6 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
     };
 
     // The proof section. First what it says of the functions before the last; then the proof.
-    let text = std::str::from_utf8(&file.proof).map_err(|_| "the proof is not UTF-8")?;
     let first = |l: &str| l.split(' ').find(|w| !w.is_empty()).unwrap_or("def").to_string();
     let head: usize = text.split_inclusive('\n').take_while(|l| first(l) != "for").map(str::len).sum();
     let (inner, proof) = text.split_at(head);
@@ -326,16 +345,22 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
         f.machine = if arm { "arm64" } else { "x86-64" }.into();
         f.instrs = instrs;
     }
+    if let Some(accord) = &accord {
+        let needed = stmt.fns.iter().flat_map(|f| f.instrs.values()).filter_map(|(_, need, _)| need.as_ref());
+        if let Some(w) = needed.filter(|w| !accord.allows(w)).min() {
+            return Err(format!("an instruction needs `{w}`, which the contract does not allow"));
+        }
+    }
     let last = stmt.fns.pop().ok_or("a file without a function")?;
 
-    if last.name == "_start" {
+    if last.name == "_start" && accord.is_none() {
         let (defs, spec) = parse_exec(arm, chosen)?;
         return Ok(said(verify_program(&table, defs.into_iter().collect(), spec, &stmt, &last, proof, &texts)?, &texts));
     }
-    if last.name != contract_name(chosen) {
+    if last.name != format!("accord_{id}") {
         return Err(format!("the file exports `{}`, and not the function with this contract", last.name));
     }
-    let (defs, contract) = read_function(arm, chosen)?;
+    let (defs, contract) = restated.map_or_else(|| read_function(arm, chosen), Ok)?;
     if let Some((f, _)) = defs.iter().find(|(f, _)| stmt.defs.contains_key(f)) {
         return Err(format!("the proof defines `{f}`, which the chosen contract defines"));
     }

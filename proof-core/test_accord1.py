@@ -1,8 +1,8 @@
-"""The verifier on files that keep contracts of Accord 1: what it has to refuse.
+"""The two verifiers on files that keep contracts of Accord 1: what they have to refuse.
 
 A proof brings the contract that it is about, in terms of its own, and the maker of a file may have written anything there. So each
 of these files has a proof that says something else than the chosen contract, in one place. The proof that follows is the right one
-for the contract that was asked about. What is tested is that the verifier finds the difference, and says so."""
+for the contract that was asked about. What is tested is that each verifier finds the difference, and says so."""
 import os
 import subprocess
 import sys
@@ -21,6 +21,7 @@ import ode_audit
 
 SAMPLES = os.path.join(ROOT, "paper", "examples", "accord-language")
 OTHER = "refused: the proof is about another contract than the one that was chosen"
+RUST = os.path.join(HERE, "verify2-rs", "target", "release", "accord-verify-rust")
 FALSE = {  # what the restated contract says, and what it says here instead
     "find": [
         ("nothing of the element at the result", "    ensures a0.len <= result || a0[result] == u8(a1)\n", ""),
@@ -68,7 +69,7 @@ def identity(name):
     with open(os.path.join(SAMPLES, name + ".acc"), encoding="utf-8") as f: return accord1.ident(f.read())
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeprove")), "the prover (odeprove) is not built here")
+@unittest.skipUnless(os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeprove")) and os.path.isfile(RUST), "the prover (odeprove) or accord-verify-rust is not built here")
 class Files(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -77,7 +78,7 @@ class Files(unittest.TestCase):
         cls.files = {}
         for name in FALSE:
             path = os.path.join(cls.tmp.name, name)
-            res = ode_audit.pack_verified(os.path.join(SAMPLES, name + ".ode"), path, target="x86_64", stores=[SAMPLES], verifier="lean")
+            res = ode_audit.pack_verified(os.path.join(SAMPLES, name + ".ode"), path, target="x86_64", stores=[SAMPLES], verifier="both")
             assert res["verdict"] == "shown", res["errors"]
             with open(path, "rb") as f: cls.files[name] = delivered.File.of(f.read())
 
@@ -85,9 +86,10 @@ class Files(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def ask(self, file, cid):
-        """What the verifier says of a file with these parts."""
-        return ode_audit.ask(file.bytes(), cid, verifier="lean")["lean"]["output"]
+    def says(self, file, cid, *words):
+        """Of a file with these parts each verifier says this: words that its answer begins with, and others that are in it."""
+        for name, said in ode_audit.ask(file.bytes(), cid, verifier="both").items():
+            self.assertTrue(said["output"].startswith(words[0]) and all(w in said["output"] for w in words), f"{name}: {said['output']}")
 
     def about(self, name, restated):
         """The file `name`, with a proof about this contract instead of the restated one."""
@@ -101,45 +103,49 @@ class Files(unittest.TestCase):
     def test_a_proof_about_something_else(self):
         for name, changes in FALSE.items():
             was = accord1.behind(self.files[name]).contract.decode()
-            self.assertEqual(self.ask(self.about(name, was), identity(name)), "shown")
+            self.says(self.about(name, was), identity(name), "shown")
             for what, a, b in changes:
                 with self.subTest(contract=name, says=what):
                     self.assertGreaterEqual(was.count(a), 1)
-                    self.assertEqual(self.ask(self.about(name, was.replace(a, b, 1)), identity(name)), OTHER)
+                    self.says(self.about(name, was.replace(a, b, 1)), identity(name), OTHER)
             for other in FALSE:
                 if other != name:
                     with self.subTest(contract=name, says=other):
-                        self.assertEqual(self.ask(self.about(name, accord1.behind(self.files[other]).contract.decode()), identity(name)), OTHER)
+                        self.says(self.about(name, accord1.behind(self.files[other]).contract.decode()), identity(name), OTHER)
 
     def test_what_asks_less_of_the_caller_is_right(self):
-        # (the proof does not hold then: it uses what was asked. But it is about a contract that says all that the chosen one says.)
+        # (The proof does not hold then: it uses what was asked. But it is about a contract that says all that the chosen one says.)
         was = accord1.behind(self.files["choose"]).contract.decode()
-        said = self.ask(self.about("choose", was.replace("    requires u8(a1) <= 1\n", "", 1)), identity("choose"))
-        self.assertNotEqual(said, OTHER)
+        less = self.about("choose", was.replace("    requires u8(a1) <= 1\n", "", 1))
+        for name, said in ode_audit.ask(less.bytes(), identity("choose"), verifier="both").items():
+            self.assertTrue(said["output"].startswith("refused: ") and said["output"] != OTHER, f"{name}: {said['output']}")
 
     def test_another_contract_or_another_text(self):
         file, cid = self.files["find"], identity("find")
-        self.assertIn(f"the contract in this file is {cid}", self.ask(file, identity("choose")))
+        self.says(file, identity("choose"), "refused: the contract in this file is " + cid)
         text = file.contract.decode()
-        for what, changed in {"a promise less": text.replace("ensures ( r <= len ( p0 ) )\n", ""), "a definition more": text + "\naccord 1\ndefinition\n= 1\n"}.items():
-            with self.subTest(what):
-                said = self.ask(replace(file, contract=changed.encode()), cid)
-                self.assertTrue(said == "shown" if what == "a definition more" else said.startswith("refused: the contract in this file is "), said)
+        self.says(replace(file, contract=text.replace("ensures ( r <= len ( p0 ) )\n", "").encode()), cid, "refused: the contract in this file is ")
+        self.says(replace(file, contract=(text + "\naccord 1\ndefinition\n= 1\n").encode()), cid, "shown")  # (one that it does not use)
 
     def test_a_definition_under_another_hash(self):
         file, cid = self.files["quarter_round"], identity("quarter_round")
         text = file.contract.decode()
         self.assertEqual(text.count(", 16 )"), 1)
-        self.assertIn("another hash", self.ask(replace(file, contract=text.replace(", 16 )", ", 15 )").encode()), cid))
+        self.says(replace(file, contract=text.replace(", 16 )", ", 15 )").encode()), cid, "refused: ", "another hash")
         at = text.index("\n\naccord 1\ndefinition")
-        self.assertIn("names nothing that came with the contract", self.ask(replace(file, contract=(text[:at] + "\n").encode()), cid))
+        self.says(replace(file, contract=(text[:at] + "\n").encode()), cid, "refused: ", "names nothing that came with the contract")
+
+    def test_no_program_and_no_other_name(self):
+        file, cid = self.files["find"], identity("find")
+        for name in ("_start", "find"):
+            self.says(replace(file, functions=(replace(file.functions[-1], name=name),)), cid, "refused: ")
 
     def test_one_bit_of_the_code(self):
         file, cid = self.files["find"], identity("find")
         code = file.functions[-1].code
         for i in range(0, 8 * len(code), 7):
             changed = bytearray(code); changed[i // 8] ^= 1 << i % 8
-            self.assertTrue(self.ask(replace(file, functions=(replace(file.functions[-1], code=bytes(changed)),)), cid).startswith("refused: "), i)
+            self.says(replace(file, functions=(replace(file.functions[-1], code=bytes(changed)),)), cid, "refused: ")
 
 
 if __name__ == "__main__":

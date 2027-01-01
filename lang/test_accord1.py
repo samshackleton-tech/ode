@@ -33,7 +33,7 @@ def check(text, target):
         path = os.path.join(tmp, "x.ode")
         with open(path, "w", encoding="utf-8") as f: f.write(text)
         # (bounded by the prover's own count of questions, and by no clock)
-        r = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", path, "--target", target, "--verifier", "lean",
+        r = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", path, "--target", target, "--verifier", "both",
                             "--store", SAMPLES], capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
@@ -82,16 +82,16 @@ class Implements(unittest.TestCase):
             return r.returncode, r.stdout + r.stderr
         with tempfile.TemporaryDirectory() as tmp:
             out, again, acc = os.path.join(tmp, "find.o"), os.path.join(tmp, "again.o"), os.path.join(SAMPLES, "find.acc")
-            pack = ["pack", os.path.join(SAMPLES, "find.ode"), "--verifier", "lean", "--store", SAMPLES, "--target", "x86-64", "--out"]
+            pack = ["pack", os.path.join(SAMPLES, "find.ode"), "--verifier", "both", "--store", SAMPLES, "--target", "x86-64", "--out"]
             code, said = run("ode_tool.py", *pack, out)
             self.assertEqual(code, 0, said)
             cid = run("accord_tool.py", "id", acc)[1].split()[0]
             self.assertEqual(cid, accord1.ident(sample("find.acc")))
-            code, said = run("accord_tool.py", "verify", out, "--contract", cid, "--verifier", "lean", "--show-contract")
+            code, said = run("accord_tool.py", "verify", out, "--contract", cid, "--verifier", "both", "--show-contract")
             self.assertEqual(code, 0, said)
             self.assertIn("ensures ( r <= len ( p0 ) )", said)
             # a proof that is there is used again
-            res = ode_audit.pack_verified(os.path.join(SAMPLES, "find.ode"), again, target="x86_64", stores=[SAMPLES], verifier="lean", proof_from=out)
+            res = ode_audit.pack_verified(os.path.join(SAMPLES, "find.ode"), again, target="x86_64", stores=[SAMPLES], verifier="both", proof_from=out)
             self.assertEqual(res["verdict"], "shown", res["errors"])
             with open(out, "rb") as f, open(again, "rb") as g: self.assertEqual(f.read(), g.read())
 
