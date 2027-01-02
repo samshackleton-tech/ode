@@ -880,7 +880,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
         rw [hlo] at vlo; cases (Is.num vlo).1
         obtain ⟨w0, has, fixed⟩ := array I hrun hout
         obtain ⟨_, n0, e⟩ := fixed ht
-        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (I.known (c.envAfter s s') fun _ _ => after) n0 value
+        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (I.known (c.envAfter s s') fun _ _ => after) n0 w0 value
         have loaded : numbers s'.mem (s.reg r) n w = ds := by
           refine List.ext_getElem (by simp [numbers, dlen]) fun i h1 h2 => ?_
           simp only [numbers, List.getElem_map, List.getElem_range]

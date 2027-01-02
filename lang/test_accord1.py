@@ -319,6 +319,217 @@ class Implements(unittest.TestCase):
             self.assertEqual(res["verdict"], "shown", res["errors"])
             with open(out, "rb") as f, open(again, "rb") as g: self.assertEqual(f.read(), g.read())
 
+    def test_blake3_compress_and_refusals(self):
+        """BLAKE3 compress_in_place and compress_xof (with +32, le32 byte reads, and where-bound lists) verify on x86_64 and arm64 with both verifiers, and mutated contracts are refused by both."""
+        defs = """accord 1
+
+definition rotr32(x: u32, n: int) = (x * 2**(32 - n)) mod 2**32 + x div 2**n
+    requires 0 < n < 32
+
+definition g(s: [4]u32, mx: u32, my: u32) = [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1] + mx) mod 2**32
+          d1 = rotr32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rotr32(s[1] xor c1, 12)
+          a2 = (a1 + b1 + my) mod 2**32
+          d2 = rotr32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rotr32(b1 xor c2, 7)
+
+definition round(s: [16]u32, m: [16]u32) =
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1],
+     v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
+    where v0 = g([s[0], s[4], s[8], s[12]], m[0], m[1])
+          v1 = g([s[1], s[5], s[9], s[13]], m[2], m[3])
+          v2 = g([s[2], s[6], s[10], s[14]], m[4], m[5])
+          v3 = g([s[3], s[7], s[11], s[15]], m[6], m[7])
+          v4 = g([v0[0], v1[1], v2[2], v3[3]], m[8], m[9])
+          v5 = g([v1[0], v2[1], v3[2], v0[3]], m[10], m[11])
+          v6 = g([v2[0], v3[1], v0[2], v1[3]], m[12], m[13])
+          v7 = g([v3[0], v0[1], v1[2], v2[3]], m[14], m[15])
+
+definition permute(m: [16]u32) =
+    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+     m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+
+definition le32(b: [64]u8, i: int) =
+    b[4 * i] + 256 * b[4 * i + 1] + 65536 * b[4 * i + 2] + 16777216 * b[4 * i + 3]
+    requires 0 <= i < 16
+
+definition compress_xof(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15],
+     r7[8] xor cv[0], r7[9] xor cv[1], r7[10] xor cv[2], r7[11] xor cv[3],
+     r7[12] xor cv[4], r7[13] xor cv[5], r7[14] xor cv[6], r7[15] xor cv[7]]
+    where m0 = [le32(block, 0), le32(block, 1), le32(block, 2), le32(block, 3),
+                le32(block, 4), le32(block, 5), le32(block, 6), le32(block, 7),
+                le32(block, 8), le32(block, 9), le32(block, 10), le32(block, 11),
+                le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)]
+          s0 = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                counter mod 2**32, counter div 2**32, block_len, flags]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+
+definition compress_cv(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]]
+    where o = compress_xof(cv, block, block_len, counter, flags)
+"""
+        ip_arm = defs + "\nprocedure spec\n    takes cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8\n    may change cv\n    ensures cv = compress_cv(old cv, block, block_len, counter, flags)\n"
+        xof_arm = defs + "\nprocedure spec\n    takes cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8, dst: [16]u32\n    may change dst\n    ensures dst = compress_xof(cv, block, block_len, counter, flags)\n"
+        ip_x86 = ip_arm.replace("    ensures ", "    may use avx, avx512\n    ensures ")
+        xof_x86 = xof_arm.replace("    ensures ", "    may use avx, avx512\n    ensures ")
+        ode_arm = """
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+extern "C" fn compress_in_place(cv, block, block_len, counter, flags) = "{CID_IP}" {
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, (block_len & 255) + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}
+
+extern "C" fn compress_xof(cv, block, block_len, counter, flags, dst) = "{CID_XOF}" {
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, (block_len & 255) + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}
+"""
+        ode_x86 = """
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+inline fn g512(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
+    a := a +% mx
+    a := a +% b
+    d := vprord(d ^ a, 16)
+    c := c +% d
+    b := vprord(b ^ c, 12)
+    a := a +% my
+    a := a +% b
+    d := vprord(d ^ a, 8)
+    c := c +% d
+    b := vprord(b ^ c, 7)
+}
+
+inline fn rounds512(mut v0: u32x4, mut v1: u32x4, mut v2: u32x4, mut v3: u32x4, b0: u32x4, b1: u32x4, b2: u32x4, b3_v: u32x4) {
+    var m0: u32x4 := uzp1_32(b0, b1)
+    var m1: u32x4 := uzp2_32(b0, b1)
+    let p2: u32x4 = uzp1_32(b2, b3_v)
+    var m2: u32x4 := ext12(p2, p2)
+    let p3: u32x4 = uzp2_32(b2, b3_v)
+    var m3: u32x4 := ext12(p3, p3)
+    unroll r in 0..7 {
+        g512(v0, v1, v2, v3, m0, m1)
+        v0 := vec.rot_lanes(v0, 3)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 1)
+        g512(v0, v1, v2, v3, m2, m3)
+        v0 := vec.rot_lanes(v0, 1)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 3)
+        if r < 6 { b3b.permute_msg(m0, m1, m2, m3) }
+    }
+}
+
+extern "C" fn compress_in_place(cv, block, block_len, counter, flags) = "{CID_IP}" {
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, (block_len & 255) + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    rounds512(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}
+
+extern "C" fn compress_xof(cv, block, block_len, counter, flags, dst) = "{CID_XOF}" {
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, (block_len & 255) + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    rounds512(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}
+"""
+        root = os.path.dirname(HERE)
+        extra_stores = [os.path.join(root, "examples", "b3stdin", "fast"), os.path.join(root, "examples", "lib")]
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, txt in [("ip_arm.acc", ip_arm), ("xof_arm.acc", xof_arm), ("ip_x86.acc", ip_x86), ("xof_x86.acc", xof_x86)]:
+                with open(os.path.join(tmp, nm), "w") as f: f.write(txt)
+            c_ipa, c_xofa = accord1.ident(ip_arm), accord1.ident(xof_arm)
+            c_ipx, c_xofx = accord1.ident(ip_x86), accord1.ident(xof_x86)
+            for tgt, src_t, cip, cxof in [("arm64", ode_arm, c_ipa, c_xofa), ("x86_64", ode_x86, c_ipx, c_xofx)]:
+                p = os.path.join(tmp, f"b3_{tgt}.ode")
+                with open(p, "w") as f: f.write(src_t.replace("{CID_IP}", cip).replace("{CID_XOF}", cxof))
+                cmd = [sys.executable, os.path.join(HERE, "ode_tool.py"), "check", p, "--target", tgt, "--verifier", "both", "--store", tmp]
+                for st in extra_stores: cmd += ["--store", st]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, (tgt, r.stdout, r.stderr))
+                self.assertIn("shown:", r.stdout + r.stderr)
+            # Check that mutated contracts (+32, le32 coeff, le32 idx, where-list) are refused by BOTH verifiers' restates().
+            sys.path.insert(0, os.path.join(root, "proof-core"))
+            import accord1_random
+            old_restated = accord1_random.restated(ip_arm)
+            self.assertIsNotNone(old_restated)
+            good_lean, good_rust = accord1_random.compared(accord1.bundle(ip_arm), old_restated)
+            self.assertEqual(accord1_random.answer(good_lean), "the same contract", good_lean)
+            self.assertEqual(accord1_random.answer(good_rust), "the same contract", good_rust)
+            for label, old, new in [
+                ("add32_swap", "(s[0] + s[1] + mx) mod 2**32", "(s[0] + s[1] + my) mod 2**32"),
+                ("le32_coeff", "256 * b[4 * i + 1]", "255 * b[4 * i + 1]"),
+                ("le32_offset", "b[4 * i + 1]", "b[4 * i + 2]"),
+                ("where_list_xor", "r7[0] xor r7[8]", "r7[0] xor r7[9]"),
+            ]:
+                bad_txt = ip_arm.replace(old, new, 1)
+                self.assertNotEqual(bad_txt, ip_arm, label)
+                got_lean, got_rust = accord1_random.compared(accord1.bundle(bad_txt), old_restated)
+                self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
+                self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -488,7 +488,7 @@ theorem Passed.related (P : Passed p c arm names ms) {s : State} {mem' : Nat →
       env.lookup x = some v := by
     have z := P.zipped h he
     exact look (List.mem_map_of_mem (List.of_mem_zip z).1) (Ode.envIn_lookup P.once z hv)
-  refine ⟨fun {x m} h => ?_, rfl, rfl, fun {k κ v} ht hv => ?_, fun {k κ} ht => ?_, res, fun h => by cases h⟩
+  refine ⟨fun {x m} h => ?_, rfl, rfl, fun {k κ v} ht hv => ?_, fun {k κ} ht => ?_, res, (fun h => by cases h), (fun h => by cases h)⟩
   · obtain ⟨k, a, ha, hm⟩ := P.name h
     cases a with
     | slice x' l' md el r' rl =>
@@ -661,7 +661,7 @@ theorem later_eval {vs vs' old : List Val} {r : Option Val} {N : List Expr} : �
 
 /-- What is given, where it is true. -/
 theorem Related.with_given {K : Known} {E : Env} {env : List (String × Ode.Val)} (R : Related K defs E env) {g : List Expr} (h : ∀ e ∈ g, e.fixed K.vars = true ∧ Has defs E e (.bool true)) :
-    Related { K with given := g } defs E env := ⟨R.names, R.here, R.vars, R.kinds, R.there, R.result, fun {e} m => h e m⟩
+    Related { K with given := g } defs E env := ⟨R.names, R.here, R.vars, R.kinds, R.there, R.result, fun {e} m => h e m, R.hereArr⟩
 
 /-- **What is known when it is called is so.** (`r`: a result, for what `may reveal` names.) -/
 theorem Passed.atCall (P : Passed p c arm names ms) {s : State} {vs : List Val} {r : Option Val} {env : List (String × Ode.Val)} (small : ∀ r, s.reg r < 2 ^ 64)

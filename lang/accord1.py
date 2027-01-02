@@ -524,6 +524,7 @@ class Terms:
         """What is known of an expression: a width, 'int', 'bool', or ('list', length or None, kind of an element)."""
         e = s.unfold(e); k = e[0]
         if k == "+" and s.rotation(e[1], e[2]): return "u32"
+        if k == "+" and (lw := s.le_word(e, S)): return "u%d" % lw[0]
         if k in ("var", "old"): return S[e[1]][1] if e[1] in S else "int"
         if k == "lit": return "bool" if isinstance(e[1], bool) else ("list", len(e[1]), "u8")
         if k == "mod" and power(e[2]) in WIDTH.values(): return "u%d" % power(e[2])
@@ -596,11 +597,44 @@ class Terms:
         """What a definition is given."""
         return "(%s)" % s.test(e, S) if s.kind(e, S) == "bool" else s.value(e, S, up)
 
+    def le_word(s, e, S=None):
+        """(bits, arr, off) where e is a 2-, 4- or 8-byte little-endian sum of bytes of a `u8` array."""
+        parts, more = summed(e)
+        if more != 0 or len(parts) not in (2, 4, 8): return None
+        by = {}
+        for j, t in parts:
+            if j <= 0 or j in by or t[0] != "at" or t[2][0] == "range": return None
+            by[j] = t
+        w = len(parts)
+        if set(by) != {256 ** k for k in range(w)}: return None
+        arr, idx0 = by[1][1], by[1][2]
+        if S is not None:
+            ak = s.kind(arr, S)
+            if not (isinstance(ak, tuple) and ak[2] == "u8"): return None
+        for k in range(1, w):
+            if by[256 ** k][1] != arr or farther(by[256 ** k][2], idx0) != k: return None
+        return 8 * w, arr, idx0
+
+    def add32(s, e, S):
+        """If e is a sum of 2+ non-negative terms of kind `u32` (or constants < 2^32), lower to nested `+%` (`+32`)."""
+        if e[0] != "+" or s.below(e, S): return None
+        def leaves(x):
+            x = s.unfold(x)
+            return leaves(x[1]) + leaves(x[2]) if x[0] == "+" else [x]
+        xs = leaves(e)
+        if len(xs) < 2: return None
+        for x in xs:
+            c = constant(x)
+            if not (s.kind(x, S) == "u32" or (c is not None and 0 <= c < 2**32)): return None
+        out = s.value(xs[0], S)
+        for x in xs[1:]: out = "(%s +%% %s)" % (out, s.value(x, S))
+        return out
+
     def unfold(s, e):
-        """A word that is turned by a number written out is that, where a definition says it: a processor does it in one step."""
+        """A word that is turned, or read little-endian from bytes, by a number written out, where a definition says it."""
         if e[0] == "call" and e[1] in s.defs and s.defs[e[1]][0] == "def" and any(constant(x) is not None for x in e[2]):
             _, ps, _, dec, body = s.defs[e[1]]; x = put(put(body[2], dict(ordered(body[1]))), {p: x for (p, _), x in zip(ps, e[2])})
-            if dec is None and x[0] == "+" and s.rotation(x[1], x[2]): return x
+            if dec is None and x[0] == "+" and (s.rotation(x[1], x[2]) or s.le_word(x)): return x
         return e
 
     # No number is below 0 there. So where one can be, its text is that of a number so many more: 2**63 more for an `i64`. In a comparison this
@@ -688,6 +722,8 @@ class Terms:
             return "if %s { %s } else { %s }" % (s.test(e[1], S), g(e[2]), g(e[3]))
         if k == "sum": return s.through(e, S)
         if k == "+" and (r := s.rotation(e[1], e[2])): return "(u32(%s) >>> %d)" % (g(r[0]), r[1])
+        if k == "+" and (lw := s.le_word(e, S)): return "%s.u%d(%s)" % (g(lw[1]), lw[0], g(lw[2]))
+        if k == "mod" and constant(e[2]) == 2**32 and (a32 := s.add32(e[1], S)): return a32
         if k in ("div", "mod") and (m := constant(e[2])): return s.part(e, S, 0)[0] if s.below(e[1], S) else s.divided(k, g(e[1]), m)
         if k == "mod": return "(%s %% %s)" % (g(e[1]), g(e[2]))
         if k in ("xor", "bitand", "bitor", "+", "-", "*", "div"):

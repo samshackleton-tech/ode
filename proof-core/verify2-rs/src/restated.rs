@@ -348,13 +348,14 @@ fn ends(s: &SExpr) -> Vec<(Vec<Fact>, SExpr)> {
 /// What a name of the restated contract stands for.
 #[derive(Clone, Debug, PartialEq)]
 enum Means {
-    Array(Expr, usize),  // this array, as its bytes: so many for each element
-    Value(Expr, Int),    // this number and so many more
-    Low(Expr, usize),    // a number whose lowest bytes, so many, are this one
-    Signed(Expr, usize), // and one whose lowest bytes, read with a sign, are this one
-    Flag(Expr),          // a number whose lowest byte is 1 where this is true, and 0 where it is false
-    Bit(Expr),           // 1 where this is true, and 0 where it is false
-    Other,               // nothing that is known here
+    Array(Expr, usize),         // this array, as its bytes: so many for each element
+    Words(Expr, usize, usize),  // this array, as its `n` elements (each `0 <= x < 256^w`)
+    Value(Expr, Int),           // this number and so many more
+    Low(Expr, usize),           // a number whose lowest bytes, so many, are this one
+    Signed(Expr, usize),        // and one whose lowest bytes, read with a sign, are this one
+    Flag(Expr),                 // a number whose lowest byte is 1 where this is true, and 0 where it is false
+    Bit(Expr),                  // 1 where this is true, and 0 where it is false
+    Other,                      // nothing that is known here
 }
 use Means::*;
 
@@ -367,10 +368,18 @@ impl Means {
     /// Does it speak of no variable but the first `n`?
     fn fixed(&self, n: usize) -> bool {
         match self {
-            Array(e, _) | Value(e, _) | Low(e, _) | Signed(e, _) | Flag(e) | Bit(e) => e.fixed(n),
+            Array(e, _) | Words(e, _, _) | Value(e, _) | Low(e, _) | Signed(e, _) | Flag(e) | Bit(e) => e.fixed(n),
             Other => true,
         }
     }
+}
+
+fn unsigned_kind(w: usize) -> Option<&'static Kind> {
+    static U1: Kind = Kind::Unsigned(1);
+    static U2: Kind = Kind::Unsigned(2);
+    static U4: Kind = Kind::Unsigned(4);
+    static U8: Kind = Kind::Unsigned(8);
+    match w { 1 => Some(&U1), 2 => Some(&U2), 4 => Some(&U4), 8 => Some(&U8), _ => None }
 }
 
 /// What kind of value an expression surely has.
@@ -388,6 +397,7 @@ struct Known<'a> {
     takes: &'a [Kind],
     returns: Option<&'a Kind>,
     here: &'a [Expr], // what `where` gives
+    here_arr: Vec<(usize, usize, usize)>, // `(k, n, w)` where `here[k]` is an `[n]u{8w}` list
     names: HashMap<String, Means>,
     given: Vec<Expr>, // what is true
     vars: usize,      // how many variables there are
@@ -457,9 +467,12 @@ impl<'a> Known<'a> {
 
     /// If this is an array of numbers: how many, where its kind says that, and of what kind each.
     fn array(&self, e: &Expr) -> Option<(Option<usize>, &'a Kind)> {
-        let (Param(k) | Old(k)) = e.0 else { return None };
-        match self.takes.get(k)? {
-            Kind::List(n, of) if (self.old || e.0 == Param(k)) && matches!(**of, Kind::Unsigned(_) | Kind::Signed(_)) => Some((*n, of)),
+        match e.0 {
+            Param(k) | Old(k) => match self.takes.get(k)? {
+                Kind::List(n, of) if (self.old || e.0 == Param(k)) && matches!(**of, Kind::Unsigned(_) | Kind::Signed(_)) => Some((*n, of)),
+                _ => None,
+            },
+            Here(k) => self.here_arr.iter().find(|&&(j, _, _)| j == k).and_then(|&(_, n, w)| Some((Some(n), unsigned_kind(w)?))),
             _ => None,
         }
     }
@@ -475,6 +488,7 @@ impl<'a> Known<'a> {
                 Kind::List(_, of) => of,
                 _ => return None,
             },
+            (Index, [Expr(Here(k), _), _]) => return self.here_arr.iter().find(|&&(j, _, _)| j == *k).map(|&(_, _, w)| w),
             _ => return None,
         };
         if let Kind::Unsigned(w) = kind { Some(*w) } else { None }
@@ -633,10 +647,30 @@ impl<'a> Known<'a> {
         left.is_empty().then_some(more)
     }
 
+    /// `s` is `.u16`/`.u32`/`.u64` on a `u8` array `x` at byte offset `i`, and `sum_e` is the little-endian sum of those `w` bytes.
+    fn le_word(&self, depth: usize, sum_e: &Sum<&Expr>, s: &SExpr) -> Option<Int> {
+        let ("call", [f, x, i]) = parts(s) else { return None };
+        let w = match f { SExpr::Atom(v) if v == ".u16" => 2, SExpr::Atom(v) if v == ".u32" => 4, SExpr::Atom(v) if v == ".u64" => 8, _ => return None };
+        if sum_e.more != Int::from(0) || sum_e.parts.len() != w { return None; }
+        let Some(Array(a, 1)) = self.means(x) else { return None };
+        if !self.array(a).is_some_and(|(_, k)| *k == Kind::Unsigned(1)) { return None; }
+        let ok = (0..w).all(|k| {
+            let coeff = power(8 * k);
+            let at = if k == 0 {
+                i.clone()
+            } else {
+                SExpr::List(vec![SExpr::Atom("bin".into()), SExpr::Atom("+".into()), i.clone(), s_num(k as u64)])
+            };
+            sum_e.parts.iter().any(|(c, p)| *c == coeff && matches!(p.view(), (Index, [a2, j]) if a2 == a && self.number(depth, j, &at)))
+        });
+        ok.then(|| Int::from(0))
+    }
+
     /// **How much more is the value of `s`, where it has one, than the number that `e` is?**
     fn offset(&self, depth: usize, e: &Expr, s: &SExpr) -> Option<Int> {
         let depth = depth.checked_sub(1)?;
-        Self::over(self.sum_there(depth, s), self.sum(depth, e), |e, s| self.part(depth, e, s))
+        let sum_e = self.sum(depth, e);
+        self.le_word(depth, &sum_e, s).or_else(|| Self::over(self.sum_there(depth, s), sum_e, |e, s| self.part(depth, e, s)))
     }
 
     /// Is the value of `s`, where it has one, the number that `e` is?
@@ -699,6 +733,20 @@ impl<'a> Known<'a> {
                     let ((x, low), k, ("bin", [o, a, m])) = (e.turned()?, num(b)?.to_usize()?, parts(a)) else { return None };
                     let right = 0 < k && k < 32 && low == power(k) && is(o, "%") && num(m) == Some(power(32));
                     same(right && self.fits(depth, 4, x) && self.number(depth, x, a))
+                }
+                // `+32` adds modulo 2**32 (flattening nested `+32`).
+                ("+32", (Op("mod"), [x, y])) => {
+                    fn sum32(s: &SExpr) -> SExpr {
+                        match parts(s) {
+                            ("bin", [o, a, b]) if is(o, "+32") => {
+                                SExpr::List(vec![SExpr::Atom("bin".into()), SExpr::Atom("+".into()), sum32(a), sum32(b)])
+                            }
+                            _ => s.clone(),
+                        }
+                    }
+                    let flat = SExpr::List(vec![SExpr::Atom("bin".into()), SExpr::Atom("+".into()), sum32(a), sum32(b)]);
+                    let m = s_num(1u64 << 32);
+                    self.operation(depth, "mod", (x, y), (&flat, &m))
                 }
                 // What moves a number to the right by k divides it by 2**k.
                 (">>32", (Op("div"), [x, y])) => {
@@ -785,11 +833,23 @@ impl<'a> Known<'a> {
     fn fits(&self, depth: usize, w: usize, e: &Expr) -> bool {
         let Some(depth) = depth.checked_sub(1) else { return false };
         let fits = |e: &Expr| self.fits(depth, w, e);
+        let is_le = || {
+            let sum_e = self.sum(depth, e);
+            let n = sum_e.parts.len();
+            n > 0 && n <= w && sum_e.more == Int::from(0) && (0..n).all(|k| {
+                let coeff = power(8 * k);
+                sum_e.parts.iter().any(|(c, p)| *c == coeff && matches!(p.view(), (Index, [a, _]) if self.array(a).is_some_and(|(_, el)| *el == Kind::Unsigned(1))))
+            })
+        };
         e.constant().is_some_and(|n| n < power(8 * w))
             || w == 4 && e.turned().is_some_and(|(x, _)| fits(x))
+            || is_le()
             || self.bytes_of(e).is_some_and(|u| u <= w)
             || match e.view() {
                 (Op("mod"), [_, m]) => m.constant().is_some_and(|m| Int::from(0) < m && m <= power(8 * w)),
+                (Op("div"), [a, b]) => b.constant().is_some_and(|m| {
+                    Int::from(0) < m && [1usize, 2, 4, 8].into_iter().any(|u| power(8 * u) <= &m * power(8 * w) && self.fits(depth, u, a))
+                }),
                 (Op("xor" | "bitand" | "bitor"), [a, b]) | (If, [_, a, b]) => fits(a) && fits(b),
                 (Here(k), _) => self.here.get(*k).is_some_and(|e| self.closed().fits(depth, w, e)),
                 (Use(k), args) => self.definitions.get(*k).and_then(|d| d.body.put(args)).is_some_and(|e| fits(&e)),
@@ -820,6 +880,7 @@ impl<'a> Known<'a> {
                 && d.params.iter().zip(args).enumerate().all(|(i, (kind, a))| match kind {
                     Kind::Int => a.constant().is_some(),
                     Kind::Unsigned(4) => self.fits(depth, 4, a) && d.body.calculates(i),
+                    Kind::List(n, el) => self.array(a).is_some_and(|(m, k)| m == *n && k == el.as_ref()),
                     _ => false,
                 })
                 && d.body.put(args).is_some_and(|b| self.number(depth, &b, s))
@@ -828,6 +889,10 @@ impl<'a> Known<'a> {
 
     /// Where definition `k`, applied to `args`, is a definition `s` there too: what is known inside of the two, and their bodies.
     fn inside(&self, depth: usize, k: usize, args: &[Expr], s: &SExpr) -> Option<(Known<'a>, &'a Expr, &'a SExpr)> {
+        self.inside_arr(depth, k, args, s, None)
+    }
+
+    fn inside_arr(&self, depth: usize, k: usize, args: &[Expr], s: &SExpr, arr_depth: Option<usize>) -> Option<(Known<'a>, &'a Expr, &'a SExpr)> {
         let (f, given) = s.definition_use().filter(|(f, _)| !is_native(f))?;
         let (d, o) = (self.definitions.get(k)?, self.restated.get(f)?);
         if !(d.params.len() == args.len() && o.params.len() == args.len() && given.len() == args.len()) || !d.requires.iter().all(|r| r.put(args).is_some_and(|r| r.is_met())) {
@@ -841,15 +906,24 @@ impl<'a> Known<'a> {
                 Kind::Int => Value(there, self.offset(depth, a, s)?),
                 Kind::Unsigned(w) if self.fits(depth, *w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::Signed(w) if self.within(*w, a) => Value(there, self.offset(depth, a, s)?),
-                Kind::List(n, of) => match (self.means(s)?, self.array(a)?) {
-                    (Array(b, w), (m, kind)) if a == b && (n.is_none() || *n == m) && **of == *kind => Array(there, *w),
-                    _ => return None,
-                },
+                Kind::List(n, of) => {
+                    let by_name = match (self.means(s), self.array(a)) {
+                        (Some(Array(b, w)), Some((m, kind))) if a == b && (n.is_none() || *n == m) && **of == *kind => Some(Array(there.clone(), *w)),
+                        _ => None,
+                    };
+                    match by_name {
+                        Some(m) => m,
+                        None => match (n, of.as_ref(), arr_depth) {
+                            (Some(m), Kind::Unsigned(w), Some(ad)) if *m > 0 && *w > 1 && self.bytes(ad, *m, *w, a, s) => Array(there, *w),
+                            _ => return None,
+                        },
+                    }
+                }
                 _ => return None,
             };
             names.insert(x.clone(), means);
         }
-        let known = Known { takes: &d.params, returns: None, here: &d.names, names, given: Vec::new(), vars: 0, old: false, ..*self };
+        let known = Known { takes: &d.params, returns: None, here: &d.names, here_arr: Vec::new(), names, given: Vec::new(), vars: 0, old: false, ..*self };
         (known.names.len() == args.len()).then_some((known, &d.body, &o.body))
     }
 
@@ -1068,9 +1142,10 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// Is `s` the list `e` of `n` numbers, made one by one, or written out?
+    /// Is `s` the list `e` of `n` numbers, made one by one, written out, or a `where`-bound list?
     fn items(&self, n: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
         match (e.view(), parts(s)) {
+            (_, ("name", _)) => self.means(s) == Some(&Words(e.clone(), n, w)),
             (_, ("each", [x, v, lo, hi])) => {
                 let inside = Known { vars: 1, ..self.with(v, Means::number(leaf(Var(0)))) };
                 is_num(lo, 0) && is_num(hi, n) && self.vars == 0 && self.names.values().all(|m| m.fixed(0)) && inside.element(8, n, w, e, x)
@@ -1080,18 +1155,74 @@ impl<'a> Known<'a> {
         }
     }
 
+    /// Hint for `(length, width)` of a byte-packed list returned by `s` (checked by `bytes`).
+    fn shape_of(&self, fuel: usize, s: &SExpr) -> Option<(usize, usize)> {
+        let fuel = fuel.checked_sub(1)?;
+        match parts(s) {
+            ("let", [_, _, rest]) => self.shape_of(fuel, rest),
+            ("call", [f, w, l]) if is(f, "le_bytes") => {
+                let w = num(w)?.to_usize()?;
+                if !matches!(w, 2 | 4 | 8) { return None; }
+                match parts(l) {
+                    ("list", xs) => Some((xs.len(), w)),
+                    ("each", [_, _, lo, hi]) if is_num(lo, 0) => num(hi)?.to_usize().filter(|&n| n > 0).map(|n| (n, w)),
+                    _ => None,
+                }
+            }
+            ("call", [f, ..]) => {
+                let f = f.as_atom()?;
+                if is_native(f) { return None; }
+                self.shape_of(fuel, &self.restated.get(f)?.body)
+            }
+            _ => None,
+        }
+    }
+
     /// Are the bytes that `s` is those of the `n` elements of the list `e`, `w` for each?
     fn bytes(&self, depth: usize, n: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
         let Some(depth) = depth.checked_sub(1) else { return false };
+        let direct = match parts(s) {
+            ("name", _) => self.means(s) == Some(&Array(e.clone(), w)) && self.array(e) == Some((Some(n), unsigned_kind(w).unwrap_or(&Kind::Int))),
+            ("call", [f, m, x]) if is(f, "le_bytes") && is_num(m, w) => self.means(x) == Some(&Words(e.clone(), n, w)),
+            _ => false,
+        };
+        if direct { return true; }
         match (e.view(), parts(s)) {
             ((Here(k), _), _) => self.here.get(*k).is_some_and(|e| self.closed().bytes(depth, n, w, e, s)),
             // a name that a `let` gives is one that `where` gives
-            (_, ("let", [x, d, rest])) => match (0..self.here.len()).find(|k| self.closed().number(DEPTH, &self.here[*k], d)) {
-                Some(k) => self.with(x, Means::number(leaf(Here(k)))).bytes(depth, n, w, e, rest),
-                None => false,
-            },
-            ((Use(k), args), ("call", _)) => self.inside(DEPTH, *k, args, s).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
-            (_, ("name", _)) => self.means(s) == Some(&Array(e.clone(), w)) && self.array(e) == Some((Some(n), &Kind::Unsigned(w))),
+            (_, ("let", [x, d, rest])) => {
+                if let Some(k) = (0..self.here.len()).find(|k| self.closed().number(DEPTH, &self.here[*k], d)) {
+                    return self.with(x, Means::number(leaf(Here(k)))).bytes(depth, n, w, e, rest);
+                }
+                if let ("list", xs) = parts(d) {
+                    let m = xs.len();
+                    if m > 0 {
+                        let found = (0..self.here.len()).find_map(|k| {
+                            let (List, es) = self.here[k].view() else { return None };
+                            if es.len() != m { return None; }
+                            let cl = self.closed();
+                            [1usize, 2, 4, 8].into_iter().find(|&u| es.iter().all(|el| cl.fits(DEPTH, u, el)) && cl.items(m, u, &self.here[k], d)).map(|u| (k, u))
+                        });
+                        if let Some((k, u)) = found {
+                            let mut next = self.with(x, Words(leaf(Here(k)), m, u));
+                            next.here_arr.insert(0, (k, m, u));
+                            if next.bytes(depth, n, w, e, rest) { return true; }
+                        }
+                    }
+                }
+                if let Some((m, u)) = self.shape_of(32, d) {
+                    if m > 0 && u > 1 {
+                        let cl = self.closed();
+                        if let Some(k) = (0..self.here.len()).find(|&k| cl.bytes(depth, m, u, &self.here[k], d)) {
+                            let mut next = self.with(x, Array(leaf(Here(k)), u));
+                            next.here_arr.insert(0, (k, m, u));
+                            return next.bytes(depth, n, w, e, rest);
+                        }
+                    }
+                }
+                false
+            }
+            ((Use(k), args), ("call", _)) => self.inside_arr(DEPTH, *k, args, s, Some(depth)).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
             _ if w == 1 => self.items(n, w, e, s),
             (_, ("call", [f, m, l])) => is(f, "le_bytes") && is_num(m, w) && self.items(n, w, e, l),
             _ => false,
@@ -1265,7 +1396,7 @@ impl Chosen {
         let (before, after) = (settled(&p.names, &[]), settled(&p.names, &changed));
         let mut given = settled(&p.requires, &[]);
         given.retain(|e| e.fixed(0));
-        let known = Known { definitions: &self.definitions, restated, takes: &p.takes, returns: None, here: &before, names, given, vars: 0, old: true };
+        let known = Known { definitions: &self.definitions, restated, takes: &p.takes, returns: None, here: &before, here_arr: Vec::new(), names, given, vars: 0, old: true };
         let array = |x: &String| match known.names.get(x) {
             Some(Array(Expr(Old(k), _), w)) => Some((*k, *w)),
             _ => None,
