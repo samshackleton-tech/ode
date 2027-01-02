@@ -5,6 +5,7 @@ one with which `accord-verify-lean` finds the ID of a contract.
 
 Build `accord-verify-lean`'s Lean modules first. (`receipt.compiled` has the kernel of Lean check each file twice.)
 """
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import json
 from pathlib import Path
@@ -91,7 +92,7 @@ class TestBlake3(unittest.TestCase):
         self.assertEqual([bytes(json.loads(h)).hex() for h in hashes], [c["hash"][:64] for c in cases])
 
     def test_accord_blake3_theorems_and_bundles(self):
-        """AccordBlake3.lean connects all 28 Accord 1 BLAKE3 contracts and verified object files directly to Blake3Spec.lean."""
+        """AccordBlake3.lean and AccordBlake3Tree.lean connect all 31 Accord 1 BLAKE3 contracts (including arbitrary-length whole-message hashing) directly to Blake3Spec.lean."""
         acc_dir = HERE / "accord"
         contracts = [
             ("compress_in_place_avx512", "ospsqqk7qbb425rmc4rmywczjn3fr3gx5ekjewi426bxncb2w4mq",
@@ -178,6 +179,15 @@ class TestBlake3(unittest.TestCase):
             ("hash_8_chunk_roots_neon", "ovv7plo4g2gc2i4ysu5qb43ld3hyzf4wuy7xaqyrufrpizj6q5uq",
              "(hashChunkRootsProc 8 1536 [] 3)",
              "[roundDef 5, rotr32Def, le32Def, chunkRootsOutDef 8 false 4 7 8, bcastDef 8, gDef 1, permuteDef, stepRDef 8 9, chainRDef 8 7 8, compressCvDef 2 0 6]"),
+            ("blake3_hash_avx512", "mmbtu67qonzdsq2hlipml2epz24upf3czrzpng3udquqtbmmgdtq",
+             '(blake3HashProc ["avx", "avx512"] 30 26)',
+             "[compressWordsDef 4 23, chainMidDef 32 9 1 false, reduce4Def 17, sub32Def 2 33 16 6 25, roundDef 18, chunksOutDef 16 false 24 22 14 false, parentsDef 16 17, sub16Def 2 33 16 5, rotr32Def, stepTDef 32 32, bcast4hDef, step4hDef 32, pad64ByteDef, le32Def, chainMidDef 16 22 14 false, pad64WordDef 12, parentsDef 8 17, parentCvDef 0, gDef 8, chainMidDef 4 11 19 false, chunks4hOutDef 10 11 19 true, sub4Def 2 20, stepTDef 16 32, permuteDef, bcastListDef 16, chunksOutDef 32 false 27 9 1 false, topLimitAvx512Def, bcastListDef 32, chainBlocksDef 32 28, pad64WordsDef 15, treeAtAvx512Def 31 17 21 7 3 30, chunkCvDef 0 32 29 28, compressCvWrapDef 0 13, parentsDef 4 17]"),
+            ("blake3_hash_sha3", "ee25o5pynbpsjzxx5qxcefzwxpy3vdgm4wwpchyhvebk6ogsc2tq",
+             '(blake3HashProc ["sha3"] 16 14)',
+             "[compressWordsDef 3 15, sub8Def 2 26 9, reduce4Def 12, roundDef 13, rotr32Def, chainMidDef 8 6 5 false, stepTDef 8 24, pad64ByteDef, le32Def, chunksOutDef 8 false 25 6 5 true, stepTDef 4 24, pad64WordDef 7, parentCvDef 0, gDef 4, topLimitArm64Def, permuteDef, treeAtArm64Def 23 12 18 1 16, chainMidDef 4 10 17 false, sub4Def 2 22, bcastListDef 4, chainBlocksDef 24 20, pad64WordsDef 11, chunksOutDef 4 false 19 10 17 true, chunkCvDef 0 24 21 20, compressCvWrapDef 0 8, bcastListDef 8, parentsDef 4 12]"),
+            ("blake3_hash_neon", "igclwedef6hbb4pdl6tg7l5qcakvzze2dr5uh4wfyrfa3wondrxa",
+             "(blake3HashProc [] 16 14)",
+             "[compressWordsDef 3 15, sub8Def 2 26 9, reduce4Def 12, roundDef 13, rotr32Def, chainMidDef 8 6 5 false, stepTDef 8 24, pad64ByteDef, le32Def, chunksOutDef 8 false 25 6 5 true, stepTDef 4 24, pad64WordDef 7, parentCvDef 0, gDef 4, topLimitArm64Def, permuteDef, treeAtArm64Def 23 12 18 1 16, chainMidDef 4 10 17 false, sub4Def 2 22, bcastListDef 4, chainBlocksDef 24 20, pad64WordsDef 11, chunksOutDef 4 false 19 10 17 true, chunkCvDef 0 24 21 20, compressCvWrapDef 0 8, bcastListDef 8, parentsDef 4 12]"),
         ]
         with tempfile.TemporaryDirectory(prefix="accord_b3_") as tmp:
             for name, cid, _, _ in contracts:
@@ -201,13 +211,15 @@ class TestBlake3(unittest.TestCase):
                 "AccordBlake3.hash_chunk_roots_verified",
                 "AccordBlake3.xof_many_avx512_verified",
                 "AccordBlake3.xof_many_neon_verified",
+                "AccordBlake3.blake3_hash_avx512_verified",
+                "AccordBlake3.blake3_hash_arm64_verified",
             ]
             evals = "".join(
                 f'#eval checkBundle (include_str "{name}.bundle") "{cid}" {proc} {defs}\n'
                 for name, cid, proc, defs in contracts
             )
             ask.write_text(
-                "import AccordBlake3\nopen Accord AccordBlake3\n"
+                "import AccordBlake3Tree\nopen Accord AccordBlake3\n"
                 + "".join(f"#print axioms {t}\n" for t in theorems)
                 + """
 def defEq (a b : Definition) : Bool :=
@@ -232,7 +244,7 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
         self.assertEqual(lines, [f"'{t}{rests}" for t in theorems] + ["true"] * len(contracts))
 
     def test_accord_blake3_kernels_pack_verify_and_run(self):
-        """Pack and double-verify all 28 Accord 1 BLAKE3 kernels (x86-64 AVX-512, AArch64 NEON + FEAT_SHA3 + scalar GPR), execute native host kernels against reference BLAKE3, and verify xar64/sri32 causal refusals."""
+        """Pack and double-verify all 31 Accord 1 BLAKE3 kernels (including whole-message x86-64 AVX-512 and AArch64 NEON/SHA3 binaries), execute native host kernels against official BLAKE3 test vectors, and verify xar64/sri32 causal refusals."""
         acc_dir = HERE / "accord"
         fast_dir = ROOT / "examples" / "b3stdin" / "fast"
         lib_dir = ROOT / "std"
@@ -267,6 +279,9 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
             ("compress_in_place_sha3", "arm64"),
             ("compress_xof_sha3", "arm64"),
             ("compress_blocks_sha3", "arm64"),
+            ("blake3_hash_avx512", "x86_64"),
+            ("blake3_hash_sha3", "arm64"),
+            ("blake3_hash_neon", "arm64"),
         ]
         mach = platform.machine().lower()
         host_tgt = "x86_64" if mach in ("x86_64", "amd64") else "arm64" if mach in ("arm64", "aarch64") else None
@@ -275,9 +290,9 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
         with tempfile.TemporaryDirectory(prefix="accord_b3_run_") as tmp:
             objs = {}
             cids = {}
-            for name, tgt in kernels:
+            def _pack_one(item):
+                name, tgt = item
                 cid = accord1.ident((acc_dir / f"{name}.acc").read_text(encoding="utf-8"))
-                cids[name] = cid
                 obj_p = Path(tmp) / f"{name}.o"
                 r = subprocess.run(
                     [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "pack", str(acc_dir / f"{name}.ode"),
@@ -285,12 +300,19 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
                      "--store", str(acc_dir), "--store", str(fast_dir), "--store", str(lib_dir)],
                     capture_output=True, text=True,
                 )
-                self.assertEqual(r.returncode, 0, (name, tgt, r.stdout[-1500:], r.stderr[-1500:]))
+                if r.returncode != 0:
+                    return (name, cid, obj_p, (name, tgt, r.stdout[-1500:], r.stderr[-1500:]))
                 for vb in (lean_bin, rust_bin):
                     if vb.exists():
                         rv = subprocess.run([str(vb), cid, str(obj_p)], capture_output=True, text=True)
-                        self.assertEqual(rv.returncode, 0, (name, vb.name, rv.stdout, rv.stderr))
-                objs[name] = obj_p
+                        if rv.returncode != 0:
+                            return (name, cid, obj_p, (name, vb.name, rv.stdout, rv.stderr))
+                return (name, cid, obj_p, None)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for name, cid, obj_p, err in pool.map(_pack_one, kernels):
+                    self.assertIsNone(err, err)
+                    cids[name] = cid
+                    objs[name] = obj_p
 
             # Causal refusals for xar64: wrong rotation constant must be refused on arm64; xar64 refused on x86_64.
             orig_rounds = (acc_dir / "b3_sha3_rounds.ode").read_text(encoding="utf-8")
@@ -465,6 +487,23 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
                 want = []
                 for j in range(16): want.extend(_ref_chunk_root(_IV, c16k[1024 * j : 1024 * (j + 1)], 16))
                 self.assertEqual(list(dst128), want)
+                # 12. Whole-message blake3_hash_avx512 against ALL official BLAKE3 test vectors (hash, keyed_hash, derive_key).
+                f_all = load_fn("blake3_hash_avx512", [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p])
+                tv = json.loads(VECTORS.read_text(encoding="utf-8"))
+                key_u32 = (ctypes.c_uint32 * 8)(*struct.unpack("<8I", tv["key"].encode("utf-8")))
+                ctx = tv["context_string"].encode("utf-8")
+                ctx_key = (ctypes.c_uint32 * 8)()
+                f_all(ctx, len(ctx), ctypes.byref(cv0), 32, ctypes.byref(ctx_key))
+                out8 = (ctypes.c_uint32 * 8)()
+                for c in tv["cases"]:
+                    msg = bytes(i % 251 for i in range(c["input_len"]))
+                    buf = (ctypes.c_uint8 * max(1, len(msg)))(*msg) if msg else (ctypes.c_uint8 * 1)(0)
+                    f_all(buf, len(msg), ctypes.byref(cv0), 0, ctypes.byref(out8))
+                    self.assertEqual(struct.pack("<8I", *out8).hex(), c["hash"][:64], ("hash", c["input_len"]))
+                    f_all(buf, len(msg), ctypes.byref(key_u32), 16, ctypes.byref(out8))
+                    self.assertEqual(struct.pack("<8I", *out8).hex(), c["keyed_hash"][:64], ("keyed", c["input_len"]))
+                    f_all(buf, len(msg), ctypes.byref(ctx_key), 64, ctypes.byref(out8))
+                    self.assertEqual(struct.pack("<8I", *out8).hex(), c["derive_key"][:64], ("derive", c["input_len"]))
             elif host_tgt == "arm64":
                 # Execute all 14 arm64 kernels (NEON + FEAT_SHA3 + scalar GPR) on native Apple Silicon / AArch64!
                 cv0 = (ctypes.c_uint32 * 8)(*_IV)
@@ -531,6 +570,24 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
                 want = []
                 for j in range(8): want.extend(_ref_chunk_root(_IV, c8k[1024 * j : 1024 * (j + 1)], 16))
                 self.assertEqual(list(dst64), want)
+                # Whole-message blake3_hash_sha3 and blake3_hash_neon against ALL official BLAKE3 test vectors (hash, keyed_hash, derive_key).
+                tv = json.loads(VECTORS.read_text(encoding="utf-8"))
+                key_u32 = (ctypes.c_uint32 * 8)(*struct.unpack("<8I", tv["key"].encode("utf-8")))
+                ctx = tv["context_string"].encode("utf-8")
+                out8 = (ctypes.c_uint32 * 8)()
+                for hnm in ("blake3_hash_sha3", "blake3_hash_neon"):
+                    f_all = load_fn(hnm, [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p])
+                    ctx_key = (ctypes.c_uint32 * 8)()
+                    f_all(ctx, len(ctx), ctypes.byref(cv0), 32, ctypes.byref(ctx_key))
+                    for c in tv["cases"]:
+                        msg = bytes(i % 251 for i in range(c["input_len"]))
+                        buf = (ctypes.c_uint8 * max(1, len(msg)))(*msg) if msg else (ctypes.c_uint8 * 1)(0)
+                        f_all(buf, len(msg), ctypes.byref(cv0), 0, ctypes.byref(out8))
+                        self.assertEqual(struct.pack("<8I", *out8).hex(), c["hash"][:64], (hnm, "hash", c["input_len"]))
+                        f_all(buf, len(msg), ctypes.byref(key_u32), 16, ctypes.byref(out8))
+                        self.assertEqual(struct.pack("<8I", *out8).hex(), c["keyed_hash"][:64], (hnm, "keyed", c["input_len"]))
+                        f_all(buf, len(msg), ctypes.byref(ctx_key), 64, ctypes.byref(out8))
+                        self.assertEqual(struct.pack("<8I", *out8).hex(), c["derive_key"][:64], (hnm, "derive", c["input_len"]))
 
 
 if __name__ == "__main__":
