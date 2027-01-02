@@ -2702,4 +2702,317 @@ theorem blake3_root_arm64_verified {table : Ode.MachineTable} {id : String} {fil
     simp [allChunksAt]
   simpa [Blake3.tree, hsz] using ht
 
+/-! ### Arbitrary-count single-block batch (`blake3_many_blk_{avx512,neon}`) -/
+
+private theorem foldr_both_eq_true : ∀ (l : List (Option Val)),
+    l.foldr Accord.both (some (.bool true)) = some (.bool true) →
+    ∀ x ∈ l, x = some (.bool true)
+  | [], _, _, h => by simp at h
+  | a :: t, h, x, hx => by
+    simp only [List.foldr, Accord.both] at h
+    split at h <;> simp at h
+    rcases List.mem_cons.mp hx with rfl | hxt
+    · rfl
+    · exact foldr_both_eq_true t (by assumption) x hxt
+
+private theorem has_through_all_mem {defs : List Definition} {E : Env} {l body : Expr} {xs : List Val}
+    (hall : Has defs E (.through .all l body) (.bool true))
+    (hl : Has defs E l (.list xs)) :
+    ∀ v ∈ xs, Has defs { E with vars := E.vars ++ [v] } body (.bool true) := by
+  intro v hv
+  obtain ⟨f1, h1⟩ := hall
+  obtain ⟨f2, h2⟩ := hl
+  have h1' := eval_mono (Nat.le_max_left f1 (f2 + 1)) h1
+  let f := max f1 (f2 + 1)
+  have hf : f = (f - 1) + 1 := by omega
+  have h1s : eval defs ((f - 1) + 1) E (.through .all l body) = some (.bool true) := by
+    simpa [f, ← hf] using h1'
+  simp only [eval] at h1s
+  have h2m : eval defs (f - 1) E l = some (.list xs) := eval_mono (by omega) h2
+  rw [h2m] at h1s
+  simp only [Through.apply] at h1s
+  have hmem := foldr_both_eq_true _ h1s _ (List.mem_map.mpr ⟨v, hv, rfl⟩)
+  exact ⟨f - 1, hmem⟩
+
+/-- Canonical contract of `blake3_many_blk_{avx512,neon}`:
+    hashes `len(dst) / 8` independent 64-byte blocks with `block_len = len_flags mod 256`
+    (`<= 64`), `counter = 0`, and `flags = (len_flags div 256) mod 256` in one verified binary. -/
+def manyBlkProc (stack : Nat) (needs : List String) (kCv : Nat) : Procedure where
+  takes := [.list none (.unsigned 1), .list (some 8) (.unsigned 4), .unsigned 8, .list none (.unsigned 4)]
+  requires := [
+    .op .eq (.op .mod (.len (.param 3)) (.num 8)) (.num 0),
+    .op .le (.op .mod (.param 2) (.num 256)) (.num 64),
+    .op .eq (.len (.param 0)) (.op .mul (.num 64) (.op .div (.len (.param 3)) (.num 8)))
+  ]
+  mayChange := [3]
+  mayReveal := some [.len (.param 0), .len (.param 3), .param 2]
+  stack := stackExpr stack
+  needs := needs
+  ensures := [.through .all (.op .range (.num 0) (.len (.param 3)))
+    (.op .eq (.index (.param 3) (.var 0))
+      (.index (.use kCv (exprCons [
+        .param 1,
+        .index (.param 0) (.op .range
+          (.op .mul (.num 64) (.op .div (.var 0) (.num 8)))
+          (.op .add (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.num 64))),
+        .op .mod (.param 2) (.num 256),
+        .num 0,
+        .op .mod (.op .div (.param 2) (.num 256)) (.num 256)
+      ])) (.op .mod (.var 0) (.num 8))))]
+
+/-- **Machine-code soundness for `blake3_many_blk_{avx512,neon}`**:
+    any object file accepted by `Accord.verify` for `manyBlkProc` writes `len(dst) / 8`
+    independent 8-word chaining values matching `Blake3.BLAKE3_COMPRESS` from `Blake3Spec.lean`
+    with `counter = 0`, `block_len = len_flags mod 256`, and `flags = (len_flags div 256) mod 256`. -/
+theorem blake3_many_blk_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {stack : Nat} {needs : List String} {kRotr kLe32 kG kRound kPerm kCv : Nat}
+    (accepted : Accord.verify table id file = .ok a)
+    (hproc : a.contract = manyBlkProc stack needs kCv)
+    (hRotr : a.definitions[kRotr]? = some rotr32Def)
+    (hLe32 : a.definitions[kLe32]? = some le32Def)
+    (hG : a.definitions[kG]? = some (gDef kRotr))
+    (hRound : a.definitions[kRound]? = some (roundDef kG))
+    (hPerm : a.definitions[kPerm]? = some permuteDef)
+    (hCv : a.definitions[kCv]? = some (compressCvDef kLe32 kRound kPerm)) :
+    let arm := table.rows.any fun r => r.name == "svc0"
+    ∀ world : List Ode.Program, Ode.Linked world a.fns →
+      ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
+        ∀ s E n, a.contract.Called a.definitions arm q.base (Ode.InCode world) s E n →
+          ∃ may : Ode.Perm,
+            (∀ addr, may.read addr = true → a.contract.mayRead arm n s addr) ∧
+            (∀ addr, may.write addr = true → a.contract.mayWrite arm n s addr) ∧
+            Ode.RunsPlain world may q (fun s' =>
+              a.contract.Returned arm n s s' ∧
+              let r := argRegs arm
+              let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
+              let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
+              let lf := s.reg (r[3]!)
+              let blen := UInt8.ofNat (lf % 256)
+              let flg := UInt8.ofNat ((lf / 256) % 256)
+              let nwords := s.reg (r[5]!)
+              memWords s'.mem (s.reg (r[4]!)) nwords =
+                (List.range nwords).map fun k =>
+                  let blk := (src.drop (64 * (k / 8))).take 64
+                  (Blake3.BLAKE3_COMPRESS key (Blake3.wordsLE ⟨blk.toArray⟩ 0 16)
+                    0 blen.toUInt32 flg.toUInt32)[k % 8]!) s := by
+  intro arm world hlink
+  obtain ⟨o, codes, _, harm, _, _, _, _, hkept⟩ := Accord.verify_sound accepted
+  obtain ⟨q, hfind, hfits, _, hrun, _⟩ := hkept world hlink
+  rw [← harm] at hrun
+  refine ⟨q, hfind, hfits, fun s E n hcalled => ?_⟩
+  obtain ⟨may, hread, hwrite, hplain⟩ := hrun s E n hcalled
+  refine ⟨may, hread, hwrite, Ode.SoundFn.RunsPlain.weaken hplain fun s' ⟨hret, hens⟩ => ⟨hret, ?_⟩⟩
+  obtain ⟨Ea, hafter, heall⟩ := hens
+  rw [hproc] at hafter heall hret hcalled
+  have hmem := heall _ (List.mem_cons_self (a := (manyBlkProc stack needs kCv).ensures[0]!))
+  have hnotW01 : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
+      (∀ i < s.reg ((argRegs armB)[1]!), ¬ (manyBlkProc stack needs kCv).mayWrite armB n s (s.reg ((argRegs armB)[0]!) + i)) ∧
+      (∀ i < 32, ¬ (manyBlkProc stack needs kCv).mayWrite armB n s (s.reg ((argRegs armB)[2]!) + i)) := by
+    intro armB harmB
+    have hcalledB : (manyBlkProc stack needs kCv).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    constructor
+    · intro i hi; rintro (hstk | ⟨k, hk, hhold⟩)
+      · have harr := hcalledB.arrays 0 none (.unsigned 1) (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) rfl (by
+          cases armB <;> simp [Procedure.array, manyBlkProc, places, argRegs, span, Kind.bytes])
+        rcases harr.2.2.2 with h0 | hlo | hhi <;> simp only [inStack] at hstk <;> omega
+      · simp only [manyBlkProc, List.mem_singleton] at hk; subst hk
+        have h0 : (manyBlkProc stack needs kCv).holds armB s 0 (s.reg ((argRegs armB)[0]!) + i) :=
+          ⟨s.reg ((argRegs armB)[0]!), s.reg ((argRegs armB)[1]!), by
+            cases armB <;> simp [Procedure.array, manyBlkProc, places, argRegs, span, Kind.bytes], by omega, by omega⟩
+        have hap := hcalledB.apart 3 (by simp [manyBlkProc]) 0 (by decide) _ hhold h0
+        simp [Procedure.mayShare, manyBlkProc] at hap
+    · intro i hi; rintro (hstk | ⟨k, hk, hhold⟩)
+      · have harr := hcalledB.arrays 1 (some 8) (.unsigned 4) (s.reg ((argRegs armB)[2]!)) 32 rfl (by
+          cases armB <;> simp [Procedure.array, manyBlkProc, places, argRegs, span, Kind.bytes])
+        rcases harr.2.2.2 with h0 | hlo | hhi <;> simp only [inStack] at hstk <;> omega
+      · simp only [manyBlkProc, List.mem_singleton] at hk; subst hk
+        have h1 : (manyBlkProc stack needs kCv).holds armB s 1 (s.reg ((argRegs armB)[2]!) + i) :=
+          ⟨s.reg ((argRegs armB)[2]!), 32, by
+            cases armB <;> simp [Procedure.array, manyBlkProc, places, argRegs, span, Kind.bytes], by omega, by omega⟩
+        have hap := hcalledB.apart 3 (by simp [manyBlkProc]) 1 (by decide) _ hhold h1
+        simp [Procedure.mayShare, manyBlkProc] at hap
+  have hstep : ∀ (r0 r1 r2 r3 r4 r5 : Nat) (armB : Bool),
+      (table.rows.any fun r => r.name == "svc0") = armB →
+      (argRegs armB)[0]! = r0 → (argRegs armB)[1]! = r1 → (argRegs armB)[2]! = r2 →
+      (argRegs armB)[3]! = r3 → (argRegs armB)[4]! = r4 → (argRegs armB)[5]! = r5 →
+      Ea = { params := [(Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8,
+                        Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r4) (s.reg r5)],
+             old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                     Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r4) (s.reg r5)] } →
+      memWords s'.mem (s.reg r4) (s.reg r5) =
+        (List.range (s.reg r5)).map fun k =>
+          let blk := ((memBytes s.mem (s.reg r0) (s.reg r1)).drop (64 * (k / 8))).take 64
+          (Blake3.BLAKE3_COMPRESS ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+            (Blake3.wordsLE ⟨blk.toArray⟩ 0 16)
+            0 (UInt8.ofNat (s.reg r3 % 256)).toUInt32 (UInt8.ofNat ((s.reg r3 / 256) % 256)).toUInt32)[k % 8]! := by
+    intro r0 r1 r2 r3 r4 r5 armB harmB hr0 hr1 hr2 hr3 hr4 hr5 hEa
+    have hcalledB : (manyBlkProc stack needs kCv).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    have hlenEq : s.reg r1 = 64 * (s.reg r5 / 8) ∧ s.reg r5 % 8 = 0 := by
+      have hbefore := hcalledB.values
+      have hE : E.params = [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                            (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                            Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                            (Kind.unsigned 4).inMemory s.mem (s.reg r4) (s.reg r5)] := by
+        cases armB <;> simp [Procedure.before, manyBlkProc, places, argRegs, valueAt, Kind.ofRegister] at hbefore hr0 hr1 hr2 hr3 hr4 hr5 <;>
+          subst hr0 hr1 hr2 hr3 hr4 hr5 <;> rw [← hbefore] <;> simp
+      have hP0 : Has a.definitions E (.param 0) (valBytes (memBytes s.mem (s.reg r0) (s.reg r1))) :=
+        Has.param (by rw [hE]; simp [inMemory_u8])
+      have hP3 : Has a.definitions E (.param 3) (valWords (memWords s.mem (s.reg r4) (s.reg r5))) :=
+        Has.param (by rw [hE]; simp [inMemory_u32])
+      have hlen0 : Has a.definitions E (.len (.param 0)) (.int (s.reg r1)) := by
+        simpa [valBytes, memBytes] using hP0.len
+      have hlen3 : Has a.definitions E (.len (.param 3)) (.int (s.reg r5)) := by
+        simpa [valWords, memWords] using hP3.len
+      have hmod8 : Has a.definitions E (.op .mod (.len (.param 3)) (.num 8)) (.int (s.reg r5 % 8 : Nat)) :=
+        hlen3.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fmod_nat])
+      have hreq1 := hcalledB.requires _ List.mem_cons_self
+      have heq1 := Has.unique hreq1 (hmod8.op (o := .eq) (Has.num 0) rfl)
+      injection heq1 with hd1
+      have hmod0 : s.reg r5 % 8 = 0 := by
+        have hv : Val.int (s.reg r5 % 8 : Nat) = Val.int 0 := of_decide_eq_true hd1.symm
+        injection hv with hi; omega
+      have hdiv8 : Has a.definitions E (.op .div (.len (.param 3)) (.num 8)) (.int (s.reg r5 / 8 : Nat)) :=
+        hlen3.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fdiv_nat])
+      have hmul64 : Has a.definitions E (.op .mul (.num 64) (.op .div (.len (.param 3)) (.num 8))) (.int (64 * (s.reg r5 / 8) : Nat)) :=
+        (Has.num 64).op hdiv8 (by simp only [Op.apply]; norm_cast)
+      have hreq2 := hcalledB.requires _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
+      have heq2 := Has.unique hreq2 (hlen0.op (o := .eq) hmul64 rfl)
+      injection heq2 with hd2
+      have hlen64 : s.reg r1 = 64 * (s.reg r5 / 8) := by
+        have hv : Val.int (s.reg r1) = Val.int (64 * (s.reg r5 / 8) : Nat) := of_decide_eq_true hd2.symm
+        injection hv with hi; omega
+      exact ⟨hlen64, hmod0⟩
+    obtain ⟨hnw0, hnw1⟩ := hnotW01 armB harmB
+    have hsrcS : memBytes s'.mem (s.reg r0) (s.reg r1) = memBytes s.mem (s.reg r0) (s.reg r1) := by
+      simp only [memBytes]; apply List.map_congr_left; intro i hi
+      rw [hret.2.2.2.2 (s.reg r0 + i) (harmB ▸ hr0 ▸ hnw0 i (hr1 ▸ List.mem_range.mp hi))]
+    have hkeyS : memWords s'.mem (s.reg r2) 8 = memWords s.mem (s.reg r2) 8 := by
+      simp only [memWords]; apply List.map_congr_left; intro i hi
+      have hi8 : i < 8 := List.mem_range.mp hi
+      congr 1; simp only [Ode.load]
+      have hb : ∀ k < 4, s'.mem (s.reg r2 + (i * 4 + k)) = s.mem (s.reg r2 + (i * 4 + k)) := fun k hk =>
+        hret.2.2.2.2 (s.reg r2 + (i * 4 + k)) (harmB ▸ hr2 ▸ hnw1 (i * 4 + k) (by omega))
+      simp only [Nat.add_assoc]
+      have hb0 := hb 0 (by omega); simp only [Nat.add_zero] at hb0
+      rw [hb0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega)]
+    let srcL := memBytes s.mem (s.reg r0) (s.reg r1)
+    let keyVec : Vector UInt32 8 := ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+    have hsrcEq : (Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1) = valBytes srcL := by
+      rw [inMemory_u8, hsrcS]
+    have hkeyEq : (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8 = valVec keyVec := by
+      rw [inMemory_u32, hkeyS]; rfl
+    have hdstEq : (Kind.unsigned 4).inMemory s'.mem (s.reg r4) (s.reg r5) = valWords (memWords s'.mem (s.reg r4) (s.reg r5)) :=
+      inMemory_u32 s'.mem (s.reg r4) (s.reg r5)
+    have hdstP : Has a.definitions Ea (.param 3) (valWords (memWords s'.mem (s.reg r4) (s.reg r5))) :=
+      Has.param (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, hdstEq])
+    have hlenDst : Has a.definitions Ea (.len (.param 3)) (.int (s.reg r5)) := by
+      simpa [valWords, memWords] using hdstP.len
+    have hrng := Has.range_zero hlenDst
+    have hall := has_through_all_mem hmem hrng
+    apply List.ext_getElem (by simp [memWords])
+    intro k hk1 hk2
+    have hkr : k < s.reg r5 := by simpa [memWords] using hk1
+    have hvk := hall (.int k) (List.mem_map.mpr ⟨k, List.mem_range.mpr hkr, rfl⟩)
+    let Ek : Env := { Ea with vars := Ea.vars ++ [.int k] }
+    have hvar : Has a.definitions Ek (.var 0) (.int k) := Has.var (by simp [Ek, hEa])
+    have hdiv : Has a.definitions Ek (.op .div (.var 0) (.num 8)) (.int (k / 8 : Nat)) :=
+      hvar.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fdiv_nat])
+    have hmod : Has a.definitions Ek (.op .mod (.var 0) (.num 8)) (.int (k % 8 : Nat)) :=
+      hvar.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fmod_nat])
+    have hP0 : Has a.definitions Ek (.param 0) (valBytes srcL) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_zero, hsrcEq])
+    have hP1 : Has a.definitions Ek (.param 1) (valVec keyVec) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero, hkeyEq])
+    have hP2 : Has a.definitions Ek (.param 2) (.int (s.reg r3 % 2 ^ 64 : Nat)) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero])
+    have hP3 : Has a.definitions Ek (.param 3) (valWords (memWords s'.mem (s.reg r4) (s.reg r5))) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero, hdstEq])
+    have hlhs : Has a.definitions Ek (.index (.param 3) (.var 0))
+        (valU32 (memWords s'.mem (s.reg r4) (s.reg r5))[k]) := by
+      refine hP3.index hvar ?_
+      simp [Accord.element, hk1]
+    have hlo : Has a.definitions Ek (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.int (64 * (k / 8) : Nat)) :=
+      (Has.num 64).op hdiv (by simp only [Op.apply]; norm_cast)
+    have hhi : Has a.definitions Ek (.op .add (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.num 64))
+        (.int (64 * (k / 8) + 64 : Nat)) :=
+      hlo.op (Has.num 64) (by simp only [Op.apply]; norm_cast)
+    have hbound : 64 * (k / 8) + 64 ≤ srcL.length := by
+      have : srcL.length = s.reg r1 := by simp [srcL, memBytes]
+      omega
+    have hblkRng : Has a.definitions Ek
+        (.op .range (.op .mul (.num 64) (.op .div (.var 0) (.num 8)))
+          (.op .add (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.num 64)))
+        (.list ((List.range ((64 * (k / 8) + 64) - 64 * (k / 8))).map fun (t : Nat) => .int ((64 * (k / 8) : Nat) + t))) := by
+      refine hlo.op hhi ?_
+      simp only [Op.apply]
+      have : ((64 * (k / 8) + 64 : Nat) : Int) - ((64 * (k / 8) : Nat) : Int) = (((64 * (k / 8) + 64) - 64 * (k / 8) : Nat) : Int) := by omega
+      rw [this, Int.toNat_natCast]
+    have hblk : Has a.definitions Ek
+        (.index (.param 0) (.op .range (.op .mul (.num 64) (.op .div (.var 0) (.num 8)))
+          (.op .add (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.num 64))))
+        (valBytes ((srcL.drop (64 * (k / 8))).take 64)) := by
+      have h := hP0.index hblkRng (slice_bytes (by omega) hbound)
+      rwa [Nat.add_sub_cancel_left] at h
+    have hblkLen : ((srcL.drop (64 * (k / 8))).take 64).length = 64 := by
+      simp [List.length_take, List.length_drop]; omega
+    have hblen : Has a.definitions Ek (.op .mod (.param 2) (.num 256)) (valU8 (UInt8.ofNat (s.reg r3 % 256))) := by
+      refine hP2.op (Has.num 256) ?_
+      simp only [Op.apply, show (0 : Int) < (256 : Nat) by decide, ite_true, fmod_nat, valU8]
+      congr 2; simp
+    have hflg : Has a.definitions Ek (.op .mod (.op .div (.param 2) (.num 256)) (.num 256))
+        (valU8 (UInt8.ofNat ((s.reg r3 / 256) % 256))) := by
+      have hd2 : Has a.definitions Ek (.op .div (.param 2) (.num 256)) (.int ((s.reg r3 % 2 ^ 64) / 256 : Nat)) :=
+        hP2.op (Has.num 256) (by simp only [Op.apply, show (0 : Int) < (256 : Nat) by decide, ite_true, fdiv_nat])
+      refine hd2.op (Has.num 256) ?_
+      simp only [Op.apply, show (0 : Int) < (256 : Nat) by decide, ite_true, fmod_nat, valU8]
+      congr 2
+      have : ((s.reg r3 % 2 ^ 64) / 256) % 256 = (s.reg r3 / 256) % 256 := by omega
+      simp [this]
+    have hctr : Has a.definitions Ek (.num 0) (.int (0 : UInt64).toNat) := Has.num 0
+    have hcv := compress_cv_has hRotr hLe32 hG hRound hPerm hCv
+      keyVec hblkLen (UInt8.ofNat (s.reg r3 % 256)) 0 (UInt8.ofNat ((s.reg r3 / 256) % 256))
+      hP1 hblk hblen hctr hflg
+    have hrhs : Has a.definitions Ek
+        (.index (.use kCv (exprCons [
+          .param 1,
+          .index (.param 0) (.op .range
+            (.op .mul (.num 64) (.op .div (.var 0) (.num 8)))
+            (.op .add (.op .mul (.num 64) (.op .div (.var 0) (.num 8))) (.num 64))),
+          .op .mod (.param 2) (.num 256),
+          .num 0,
+          .op .mod (.op .div (.param 2) (.num 256)) (.num 256)
+        ])) (.op .mod (.var 0) (.num 8)))
+        (valU32 ((Blake3.BLAKE3_COMPRESS keyVec (Blake3.wordsLE ⟨((srcL.drop (64 * (k / 8))).take 64).toArray⟩ 0 16)
+          0 (UInt8.ofNat (s.reg r3 % 256)).toUInt32 (UInt8.ofNat ((s.reg r3 / 256) % 256)).toUInt32)[k % 8]!)) := by
+      refine hcv.index hmod ?_
+      have hm16 : k % 8 < 16 := by omega
+      simp [Accord.element, hm16, Blake3.first8, Blake3.lo]
+      exact ⟨by omega, by omega, by congr 2⟩
+    have heq := Has.unique hvk (hlhs.op (o := .eq) hrhs rfl)
+    injection heq with hd
+    have hveq : valU32 (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+        valU32 ((Blake3.BLAKE3_COMPRESS keyVec (Blake3.wordsLE ⟨((srcL.drop (64 * (k / 8))).take 64).toArray⟩ 0 16)
+          0 (UInt8.ofNat (s.reg r3 % 256)).toUInt32 (UInt8.ofNat ((s.reg r3 / 256) % 256)).toUInt32)[k % 8]!) :=
+      of_decide_eq_true hd.symm
+    have hw : (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+        (Blake3.BLAKE3_COMPRESS keyVec (Blake3.wordsLE ⟨((srcL.drop (64 * (k / 8))).take 64).toArray⟩ 0 16)
+          0 (UInt8.ofNat (s.reg r3 % 256)).toUInt32 (UInt8.ofNat ((s.reg r3 / 256) % 256)).toUInt32)[k % 8]! := by
+      simp only [valU32] at hveq; injection hveq with hi; exact UInt32.toNat_inj.mp (by omega)
+    simpa [List.getElem_map, List.getElem_range] using hw
+  cases harmB : (table.rows.any fun r => r.name == "svc0")
+  · simpa [arm, harmB, argRegs] using
+      hstep 7 6 2 1 8 9 false harmB rfl rfl rfl rfl rfl rfl (by
+        simp [harmB, Procedure.after, Procedure.returned, manyBlkProc, places, argRegs, valueAt, Kind.ofRegister] at hafter
+        exact hafter.symm)
+  · simpa [arm, harmB, argRegs] using
+      hstep 0 1 2 3 31 5 true harmB rfl rfl rfl rfl rfl rfl (by
+        simp [harmB, Procedure.after, Procedure.returned, manyBlkProc, places, argRegs, valueAt, Kind.ofRegister] at hafter
+        exact hafter.symm)
+
 end AccordBlake3

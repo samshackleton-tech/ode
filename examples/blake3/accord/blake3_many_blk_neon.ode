@@ -1,0 +1,176 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use sri = "ubfzcx67ahcajzwis6fxpqk7x2ah2qybswpel57lf4moswng5ehq"
+use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
+use n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+
+inline fn g_gpr(mut a: u32, mut b: u32, mut c: u32, mut d: u32, mx: u32, my: u32) {
+    a := a +% b +% mx; d := (d ^ a) >>> 16
+    c := c +% d; b := (b ^ c) >>> 12
+    a := a +% b +% my; d := (d ^ a) >>> 8
+    c := c +% d; b := (b ^ c) >>> 7
+}
+
+inline fn round_gpr(mut v0: u32, mut v1: u32, mut v2: u32, mut v3: u32,
+                    mut v4: u32, mut v5: u32, mut v6: u32, mut v7: u32,
+                    mut v8: u32, mut v9: u32, mut v10: u32, mut v11: u32,
+                    mut v12: u32, mut v13: u32, mut v14: u32, mut v15: u32,
+                    m: [64]u8,
+                    comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
+                    comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64,
+                    comptime p8: u64, comptime p9: u64, comptime p10: u64, comptime p11: u64,
+                    comptime p12: u64, comptime p13: u64, comptime p14: u64, comptime p15: u64) {
+    g_gpr(v0, v4, v8, v12, m.u32(4 * p0), m.u32(4 * p1))
+    g_gpr(v1, v5, v9, v13, m.u32(4 * p2), m.u32(4 * p3))
+    g_gpr(v2, v6, v10, v14, m.u32(4 * p4), m.u32(4 * p5))
+    g_gpr(v3, v7, v11, v15, m.u32(4 * p6), m.u32(4 * p7))
+    g_gpr(v0, v5, v10, v15, m.u32(4 * p8), m.u32(4 * p9))
+    g_gpr(v1, v6, v11, v12, m.u32(4 * p10), m.u32(4 * p11))
+    g_gpr(v2, v7, v8, v13, m.u32(4 * p12), m.u32(4 * p13))
+    g_gpr(v3, v4, v9, v14, m.u32(4 * p14), m.u32(4 * p15))
+}
+
+inline fn bcast_word(w: u32) -> u32x4 {
+    let u: u64 = u64(w) | (u64(w) << 32)
+    let t: u32x4 = u64_to_vec(u)
+    return unpacklo64(t, t)
+}
+
+fn blk1(src: [64]u8, key: [8]u32, len_flags: u64, out dst: [8]u32)
+    ensures dst == compress_cv_tjqrwfkw(key, src, u8(len_flags), 0, u8(len_flags >> 8))
+    stack(128)
+{
+    var v0: u32 := key[0]; var v1: u32 := key[1]; var v2: u32 := key[2]; var v3: u32 := key[3]
+    var v4: u32 := key[4]; var v5: u32 := key[5]; var v6: u32 := key[6]; var v7: u32 := key[7]
+    var v8: u32 := 0x6A09E667; var v9: u32 := 0xBB67AE85; var v10: u32 := 0x3C6EF372; var v11: u32 := 0xA54FF53A
+    var v12: u32 := 0; var v13: u32 := 0
+    var v14: u32 := u32(len_flags & 255)
+    var v15: u32 := u32((len_flags >> 8) & 255)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7)
+    round_gpr(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, src, 11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13)
+    dst[0] := v0 ^ v8; dst[1] := v1 ^ v9; dst[2] := v2 ^ v10; dst[3] := v3 ^ v11
+    dst[4] := v4 ^ v12; dst[5] := v5 ^ v13; dst[6] := v6 ^ v14; dst[7] := v7 ^ v15
+}
+
+fn blk4(src: [256]u8, key: [8]u32, len_flags: u64, out dst: [32]u32)
+    ensures dst[0..8] == compress_cv_tjqrwfkw(key, src[0..64], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[8..16] == compress_cv_tjqrwfkw(key, src[64..128], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[16..24] == compress_cv_tjqrwfkw(key, src[128..192], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[24..32] == compress_cv_tjqrwfkw(key, src[192..256], u8(len_flags), 0, u8(len_flags >> 8))
+    stack(512)
+{
+    var m0: u32x4 := src.u32x4(0); var m1: u32x4 := src.u32x4(64)
+    var m2: u32x4 := src.u32x4(128); var m3: u32x4 := src.u32x4(192)
+    n4.transpose4(m0, m1, m2, m3)
+    var m4: u32x4 := src.u32x4(16); var t5: u32x4 := src.u32x4(80)
+    var t6: u32x4 := src.u32x4(144); var t7: u32x4 := src.u32x4(208)
+    n4.transpose4(m4, t5, t6, t7)
+    frame let b5: u32x4 = t5; frame let b6: u32x4 = t6; frame let b7: u32x4 = t7
+    var t8: u32x4 := src.u32x4(32); var t9: u32x4 := src.u32x4(96)
+    var t10: u32x4 := src.u32x4(160); var t11: u32x4 := src.u32x4(224)
+    n4.transpose4(t8, t9, t10, t11)
+    frame let b8: u32x4 = t8; frame let b9: u32x4 = t9; frame let b10: u32x4 = t10; frame let b11: u32x4 = t11
+    var t12: u32x4 := src.u32x4(48); var t13: u32x4 := src.u32x4(112)
+    var t14: u32x4 := src.u32x4(176); var t15: u32x4 := src.u32x4(240)
+    n4.transpose4(t12, t13, t14, t15)
+    frame let b12: u32x4 = t12; frame let b13: u32x4 = t13; frame let b14: u32x4 = t14; frame let b15: u32x4 = t15
+    var v0: u32x4 := n4.bcast32(key[0]); var v1: u32x4 := n4.bcast32(key[1])
+    var v2: u32x4 := n4.bcast32(key[2]); var v3: u32x4 := n4.bcast32(key[3])
+    var v4: u32x4 := n4.bcast32(key[4]); var v5: u32x4 := n4.bcast32(key[5])
+    var v6: u32x4 := n4.bcast32(key[6]); var v7: u32x4 := n4.bcast32(key[7])
+    var v8: u32x4 := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
+    var v9: u32x4 := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
+    var v10: u32x4 := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
+    var v11: u32x4 := vec.const_u32x4(0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A)
+    var v12: u32x4 := vec.const_u32x4(0, 0, 0, 0)
+    var v13: u32x4 := vec.const_u32x4(0, 0, 0, 0)
+    var v14: u32x4 := bcast_word(u32(len_flags & 255))
+    var v15: u32x4 := bcast_word(u32((len_flags >> 8) & 255))
+    n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+               m0, m1, m2, m3, m4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15)
+    v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
+    v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
+    n4.transpose4(v0, v1, v2, v3); n4.transpose4(v4, v5, v6, v7)
+    dst.u32x4(0) := v0; dst.u32x4(16) := v4; dst.u32x4(32) := v1; dst.u32x4(48) := v5
+    dst.u32x4(64) := v2; dst.u32x4(80) := v6; dst.u32x4(96) := v3; dst.u32x4(112) := v7
+}
+
+fn blk8(src: [512]u8, key: [8]u32, len_flags: u64, out dst: [64]u32)
+    ensures dst[0..8] == compress_cv_tjqrwfkw(key, src[0..64], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[8..16] == compress_cv_tjqrwfkw(key, src[64..128], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[16..24] == compress_cv_tjqrwfkw(key, src[128..192], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[24..32] == compress_cv_tjqrwfkw(key, src[192..256], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[32..40] == compress_cv_tjqrwfkw(key, src[256..320], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[40..48] == compress_cv_tjqrwfkw(key, src[320..384], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[48..56] == compress_cv_tjqrwfkw(key, src[384..448], u8(len_flags), 0, u8(len_flags >> 8))
+    ensures dst[56..64] == compress_cv_tjqrwfkw(key, src[448..512], u8(len_flags), 0, u8(len_flags >> 8))
+    stack(1280)
+{
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { n8.columns(out m, src, q, k, 64) }
+    }
+    unroll i in 0..4 {
+        let kw: u32x4 = bcast_word(key[i])
+        s.u32x4(16 * i) := kw
+        s.u32x4(192 + 16 * i) := kw
+    }
+    var b0: u32x4 := bcast_word(key[4]); var b1: u32x4 := bcast_word(key[5])
+    var b2: u32x4 := bcast_word(key[6]); var b3: u32x4 := bcast_word(key[7])
+    var e0: u32x4 := b0; var e1: u32x4 := b1; var e2: u32x4 := b2; var e3: u32x4 := b3
+    n8.row_c(mut s)
+    let z: u32x4 = u64_to_vec(0)
+    let z4: u32x4 = unpacklo64(z, z)
+    s.u32x4(128) := z4; s.u32x4(144) := z4; s.u32x4(320) := z4; s.u32x4(336) := z4
+    let bl4: u32x4 = bcast_word(u32(len_flags & 255))
+    s.u32x4(160) := bl4; s.u32x4(352) := bl4
+    let f4: u32x4 = bcast_word(u32((len_flags >> 8) & 255))
+    s.u32x4(176) := f4; s.u32x4(368) := f4
+    sri.rounds8_sri(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    var a0: u32x4 := s.u32x4(0) ^ s.u32x4(64); var a1: u32x4 := s.u32x4(16) ^ s.u32x4(80)
+    var a2: u32x4 := s.u32x4(32) ^ s.u32x4(96); var a3: u32x4 := s.u32x4(48) ^ s.u32x4(112)
+    n4.transpose4(a0, a1, a2, a3)
+    b0 := b0 ^ s.u32x4(128); b1 := b1 ^ s.u32x4(144); b2 := b2 ^ s.u32x4(160); b3 := b3 ^ s.u32x4(176)
+    n4.transpose4(b0, b1, b2, b3)
+    dst.u32x4(0) := a0; dst.u32x4(16) := b0; dst.u32x4(32) := a1; dst.u32x4(48) := b1
+    dst.u32x4(64) := a2; dst.u32x4(80) := b2; dst.u32x4(96) := a3; dst.u32x4(112) := b3
+    var c0: u32x4 := s.u32x4(192) ^ s.u32x4(256); var c1: u32x4 := s.u32x4(208) ^ s.u32x4(272)
+    var c2: u32x4 := s.u32x4(224) ^ s.u32x4(288); var c3: u32x4 := s.u32x4(240) ^ s.u32x4(304)
+    n4.transpose4(c0, c1, c2, c3)
+    e0 := e0 ^ s.u32x4(320); e1 := e1 ^ s.u32x4(336); e2 := e2 ^ s.u32x4(352); e3 := e3 ^ s.u32x4(368)
+    n4.transpose4(e0, e1, e2, e3)
+    dst.u32x4(128) := c0; dst.u32x4(144) := e0; dst.u32x4(160) := c1; dst.u32x4(176) := e1
+    dst.u32x4(192) := c2; dst.u32x4(208) := e2; dst.u32x4(224) := c3; dst.u32x4(240) := e3
+}
+
+extern "C" fn blake3_many_blk_neon(src, key, len_flags, dst) = "3xr6ftddbevfgvew7l5zuudgz7ouzsv2axzgnke5pgjgk7vgb2va" {
+    frame(arm64) let n: u64 = dst.len >> 3
+    frame(arm64) var i: u64 := 0
+    while (i << 3) + 64 <= dst.len
+        invariant i <= n
+        invariant 8 * n = len(dst)
+        invariant every k in 0..<8 * i has dst[k] = compress_cv(key, src[64 * (k div 8)..<64 * (k div 8) + 64], len_flags mod 256, 0, (len_flags div 256) mod 256)[k mod 8]
+        decreases n - i
+    {
+        blk8(src + (i << 6), key, len_flags, out dst + (i << 5))
+        i := i + 8
+    }
+    if (i << 3) + 32 <= dst.len {
+        blk4(src + (i << 6), key, len_flags, out dst + (i << 5))
+        i := i + 4
+    }
+    while (i << 3) + 8 <= dst.len
+        invariant i <= n
+        invariant 8 * n = len(dst)
+        invariant every k in 0..<8 * i has dst[k] = compress_cv(key, src[64 * (k div 8)..<64 * (k div 8) + 64], len_flags mod 256, 0, (len_flags div 256) mod 256)[k mod 8]
+        decreases n - i
+    {
+        blk1(src + (i << 6), key, len_flags, out dst + (i << 5))
+        i := i + 1
+    }
+}
