@@ -4913,6 +4913,39 @@ def Listed.before (m : Listed) (s : Sym) (t : Row) : Option (Row × Nat) :=
   | none => (((s.mem.filter (·.area == m.a)).flatMap fun p => [p.lo, p.hi]) ++ s.facts.list.map (Lin.sub t)).findSome? fun e =>
       if constOf s.facts (Lin.sub t e) == some 0 then of_ e else none
 
+/-- Two symbolic values that denote the same semantic value under `facts`. -/
+def SVal.sameAs (facts : Facts) : SVal → SVal → Bool
+  | .lin a, .lin b => plainEq facts a b
+  | a, b => a == b
+
+/-- Two specification expressions that evaluate identically in `(env1, env2)` under `facts`, up to alpha-renaming of bound names in `pairs`. -/
+def SExpr.sameAs (facts : Facts) (env1 env2 : List (String × SVal)) : List (String × String) → SExpr → SExpr → Bool
+  | _, .num a, .num b => a == b
+  | _, .nil, .nil => true
+  | pairs, .name x, .name y =>
+    match pairs.find? fun p => p.1 == x || p.2 == y with
+    | some (a, b) => a == x && b == y
+    | none => match env1.lookup x, env2.lookup y with
+      | some v1, some v2 => v1.sameAs facts v2
+      | none, none => true
+      | _, _ => false
+  | pairs, .bin o1 a1 b1, .bin o2 a2 b2 => o1 == o2 && sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs b1 b2
+  | pairs, .ifx c1 a1 b1, .ifx c2 a2 b2 => sameAs facts env1 env2 pairs c1 c2 && sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs b1 b2
+  | pairs, .index a1 b1, .index a2 b2 => sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs b1 b2
+  | pairs, .call f1 a1, .call f2 a2 => f1 == f2 && sameAs facts env1 env2 pairs a1 a2
+  | pairs, .list a1, .list a2 => sameAs facts env1 env2 pairs a1 a2
+  | pairs, .cons a1 b1, .cons a2 b2 => sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs b1 b2
+  | pairs, .letx x1 r1 b1, .letx x2 r2 b2 => sameAs facts env1 env2 pairs r1 r2 && sameAs facts env1 env2 ((x1, x2) :: pairs) b1 b2
+  | pairs, .each b1 x1 lo1 hi1, .each b2 x2 lo2 hi2 =>
+    sameAs facts env1 env2 pairs lo1 lo2 && sameAs facts env1 env2 pairs hi1 hi2 && sameAs facts env1 env2 ((x1, x2) :: pairs) b1 b2
+  | pairs, .slice a1 lo1 hi1, .slice a2 lo2 hi2 => sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs lo1 lo2 && sameAs facts env1 env2 pairs hi1 hi2
+  | pairs, .withx a1 p1, .withx a2 p2 => sameAs facts env1 env2 pairs a1 a2 && sameAs facts env1 env2 pairs p1 p2
+  | _, _, _ => false
+
+/-- `l` evaluates to the same elements as `m` on `0 ..< m.n`: same element width, at least as long, and alpha-equivalent bodies under `facts`. -/
+def Each.sameAs (facts : Facts) (l m : Each) : Bool :=
+  l.eb == m.eb && decide (m.n ≤ l.n) && SExpr.sameAs facts l.env m.env [(l.x, m.x)] l.b m.b
+
 /-- What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or it was
 written as numbers or words, and its elements are shown one by one, but those of an array that were written as one number together, as
 one read of the array; or one element stands for all of those that lie in the stretch as a whole, and is compared with that of the list which the
@@ -4931,7 +4964,7 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
     let last := if over = 0 || inside.any (· < 0) then [] else [Owed.element z]
     let j := Lin.var s.nvars                                        -- (one that stands for all of these)
     let own (_ : Unit) : Sym := { s with nvars := s.nvars + 1, facts := [j, Lin.sub (Lin.const ((m.list.n : Int) - 1)) j, Lin.sub j first, Lin.sub (Lin.sub z j) (Lin.const 1)] ++ s.facts }
-    if p.says.any fun y => y.list? ctx == some (m.list, Lin.const m.o) then pure last
+    if p.says.any fun y => (y.list? ctx).any fun (l, st) => l.sameAs s.facts m.list && st == Lin.const m.o then pure last
     else match p.says.findSome? fun y => (y.list? ctx).filter fun (l, st) =>
         l.eb == m.list.eb && decide (m.list.n ≤ l.n) && st == Lin.const m.o && !l.writtenOut && !m.list.writtenOut, inside with
     | none, some n =>
@@ -7371,14 +7404,24 @@ def promisedDyn (ctx : Ctx) (env : List (String × SVal)) (a : Area) (base len :
     each (entail s.facts) ([Lin.sub ef elo, Lin.sub elo ef, Lin.sub el ehi, Lin.sub ehi el].filter fun r => Lin.isConst r != some 0)
     each (entail s.facts) ([elo, Lin.sub ehi elo, Lin.sub len ehi].filter fun r => !(Lin.isConst r).any (0 ≤ ·))
     pure (s.write ⟨a, Lin.add base elo, Lin.sub ehi elo, [.made ⟨env, x, b, ANY / of, of⟩ none base], quiet⟩)
-  | none => refuse "a called function's `ensures` of an array whose length is given with it has to say each element by its number"
+  | none =>
+    match e.part with
+    | some (o, n) => do
+      let (elo, ehi) := (Lin.const (o : Int), Lin.const ((o + n : Nat) : Int))
+      each (entail s.facts) ([Lin.sub len ehi].filter fun r => !(Lin.isConst r).any (0 ≤ ·))
+      match ← evalMut ctx n (.place true) MUT_FUEL env s e.value with
+      | (.inl v, s) =>
+        let start := Lin.add base elo
+        pure (s.write ⟨a, start, Lin.const (n : Int), [.value v start], quiet⟩)
+      | (.inr _, _) => refuse "a called function's `ensures` of an array whose length is given with it has to say each element by its number"
+    | none => refuse "a called function's `ensures` of an array whose length is given with it has to say each element by its number"
 
 /-- A call of a function that writes one array whose length is given with it (or whose `ensures` bounds are not constants), and may read it. -/
 def symCallDyn (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) (quiet : Bool) : V Sym :=
   let no := "a called function that writes for its caller, but not one array of which its contract says by numbers what each part holds: not here yet"
   match c.outs with
   | [(run, r, len)] =>
-    if c.result.isSome || !c.ensures.all (fun e => e.run == run && e.value.each?.isSome) then refuse no
+    if c.result.isSome || !c.ensures.all (fun e => e.run == run && (e.value.each?.isSome || e.part.isSome)) then refuse no
     else do
       let lenRow := len.rowIn s
       let (a, lo) ← dynPlace ctx s sp r lenRow
@@ -7401,7 +7444,14 @@ def symCallWrites (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
   | some sp, none => symCallDyn ctx s sp c quiet
   | some sp, some (r, n, parts) =>
     match arrayPlace ctx s sp r n with
-    | none => refuse s!"a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"
+    | none =>
+      let dynOut : Bool := match findOut (s.reg r) ctx.contract.outs 0 with
+        | some (.out w off) => match ctx.contract.outs[w]? with
+          | some (_, _, cap) => (Lin.isConst off).isNone || (Lin.isConst cap.row).isNone
+          | none => false
+        | _ => false
+      if dynOut then symCallDyn ctx s sp c quiet
+      else refuse s!"a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"
     | some (a, lo) =>
       let changes := !c.inouts.isEmpty
       if changes && !a.readable ctx then refuse "a called function is given an array to change that this function is given only to write"
@@ -7427,7 +7477,7 @@ def spanRow (c : Contract) (reg : Nat → Row) (name : String) : Option (Row × 
 def subSpanOf (ctx : Ctx) (s : Sym) (b l : Row) (name : String) : Bool :=
   match spanRow ctx.contract Lin.var name with
   | some (bu, lu) =>
-    plain s.facts (Lin.sub b bu) && plain s.facts (Lin.sub (Lin.add bu lu) (Lin.add b l))
+    atOnce s.facts (Lin.sub b bu) && atOnce s.facts (Lin.sub (Lin.add bu lu) (Lin.add b l))
   | none => false
 
 /-- Check that `[b, b + l)` lies inside this function's stack frame `[sp, 0)`. -/

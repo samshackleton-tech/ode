@@ -850,6 +850,31 @@ impl<'a> Known<'a> {
                 (Op("div"), [a, b]) => b.constant().is_some_and(|m| {
                     Int::from(0) < m && [1usize, 2, 4, 8].into_iter().any(|u| power(8 * u) <= &m * power(8 * w) && self.fits(depth, u, a))
                 }),
+                (Op("+"), [a, rhs]) => match rhs.view() {
+                    (Op("div"), [x, b]) => {
+                        self.natural(a)
+                            && self.natural(x)
+                            && b.constant().is_some_and(|m| {
+                                Int::from(0) < m
+                                    && self.given.iter().any(|g| match g.view() {
+                                        (Op("<"), [lhs, top]) => match lhs.view() {
+                                            (Op("+"), [a2, rhs2]) => match rhs2.view() {
+                                                (Op("div"), [hi, b2]) => {
+                                                    a2 == a
+                                                        && b2 == b
+                                                        && top.constant().is_some_and(|t| t <= power(8 * w))
+                                                        && self.given.contains(&op("<", x, hi))
+                                                }
+                                                _ => false,
+                                            },
+                                            _ => false,
+                                        },
+                                        _ => false,
+                                    })
+                            })
+                    }
+                    _ => false,
+                },
                 (Op("xor" | "bitand" | "bitor"), [a, b]) | (If, [_, a, b]) => fits(a) && fits(b),
                 (Here(k), _) => self.here.get(*k).is_some_and(|e| self.closed().fits(depth, w, e)),
                 (Use(k), args) => self.definitions.get(*k).and_then(|d| d.body.put(args)).is_some_and(|e| fits(&e)),
@@ -1118,6 +1143,31 @@ impl<'a> Known<'a> {
             Some(Known { names: self.bindings(DEPTH, &d.params, args)?, ..self.clone() }.number(DEPTH, e, &d.body))
         };
         self.number(DEPTH, e, s) || opened() == Some(true)
+    }
+
+    /// Does `s` give the element `e` of `w` bytes: directly via `gives`, or as a `w`-byte little-endian read of a byte-packed list `bytes`?
+    fn gives_word(&self, w: usize, e: &Expr, s: &SExpr) -> bool {
+        self.gives(e, s)
+            || match (e.view(), parts(s)) {
+                ((Index, [a, j]), ("call", [f, arr_s, idx])) => {
+                    let u = match f {
+                        SExpr::Atom(v) if v == ".u16" => 2,
+                        SExpr::Atom(v) if v == ".u32" => 4,
+                        SExpr::Atom(v) if v == ".u64" => 8,
+                        _ => 0,
+                    };
+                    let first_byte = match parts(idx) {
+                        ("num", _) => j.constant().is_some_and(|j| num(idx) == Some(j * u)),
+                        ("bin", [o, k, i]) => is(o, "*") && is_num(k, u) && self.number(DEPTH, j, i),
+                        _ => false,
+                    };
+                    u > 1
+                        && u == w
+                        && first_byte
+                        && self.shape_of(32, arr_s).is_some_and(|(m, u2)| m > 0 && u2 == u && self.bytes(DEPTH, m, u, a, arr_s))
+                }
+                _ => false,
+            }
     }
 
     /// Is this true wherever all these assertions hold? It is found in each case of one of them, with what is so by those that have one case.
@@ -1434,7 +1484,7 @@ impl Chosen {
         let Some((_, &Kind::Unsigned(w))) = known.array(&leaf(Old(*k))) else { return false };
         f.ensures.iter().any(|(run, from, _, value)| {
             let said = things(w, from, value).filter(|_| known.names.get(run) == Some(&Array(leaf(Old(*k)), w)));
-            said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).gives(y, b))
+            said.is_some_and(|(v, b, lo, hi)| known.between(t, lo, hi) && known.with(v, Means::number(t.clone())).gives_word(w, y, b))
         })
     }
 

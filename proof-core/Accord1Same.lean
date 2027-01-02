@@ -519,6 +519,11 @@ def fits (defs : List Definition) (w : Nat) : Nat → Known → Expr → Bool
     | .index (.here k) _ => kind (K.element (.here k))
     | .op .mod _ m => m.const.any fun n => 0 < n && n ≤ 256 ^ w
     | .op .div a b => b.const.any fun m => 0 < m && [1, 2, 4, 8].any fun u => 256 ^ u ≤ m * 256 ^ w && fits defs u fuel K a
+    | .op .add a (.op .div x b) =>
+      natural K a && natural K x && b.const.any fun m => 0 < m && K.given.any fun g => match g with
+        | .op .lt (.op .add a' (.op .div hi b')) top =>
+          a' == a && b' == b && top.const.any (· ≤ 256 ^ w) && K.given.contains (.op .lt x hi)
+        | _ => false
     | .op .xor a b | .op .bitand a b | .op .bitor a b | .ite _ a b => fits defs w fuel K a && fits defs w fuel K b
     | .here k => K.here[k]?.any (fits defs w fuel K.closed)
     | .use k args => match defs[k]?, args.toList with | some d, some as => (d.body.put as).any (fits defs w fuel K) | _, _ => false
@@ -943,6 +948,16 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
         | _ => false
 end
 
+/-- Does `b` give the element `y` of `w` bytes: directly via `gives`, or as a `w`-byte little-endian read of a byte-packed list `bytes`? -/
+def givesWord (defs : List Definition) (olds : List Def) (fuel depth : Nat) (K : Known) (w : Nat) (y : Expr) (b : SExpr) : Bool :=
+  gives defs olds fuel K y b || match y, b with
+    | .index a j, .call f (.cons arrS (.cons idx .nil)) =>
+      let u := if f == ".u16" then 2 else if f == ".u32" then 4 else if f == ".u64" then 8 else 0
+      1 < u && u == w && placed.at_ (number defs olds fuel K) u j idx && match shapeOf olds 32 arrS with
+        | some (m, u') => 0 < m && u' == u && bytes defs olds fuel depth K m u a arrS
+        | none => false
+    | _, _ => false
+
 /-! ## The whole contract -/
 
 /-- What the restated contract says that the function does with the array `k`. -/
@@ -1093,7 +1108,7 @@ where
     match x with
     | .index (.param k) t => match p.takes[k]? with
       | some (.list _ (.unsigned w)) => c.ensures.any fun s => K.names.lookup s.run == some (.array (.old k) w) && (things w s).any fun (v, b, lo, hi) =>
-          between defs olds fuel K t lo hi && gives defs olds fuel { K with names := (v, .value t 0) :: K.names } y b
+          between defs olds fuel K t lo hi && givesWord defs olds fuel fuel { K with names := (v, .value t 0) :: K.names } w y b
       | _ => false
     | _ => false
   /-- What this says that the result is. -/

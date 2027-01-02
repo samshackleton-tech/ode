@@ -908,7 +908,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
         obtain ⟨room, is⟩ := all i h1 h2
         have R' : Related { K with names := (v, .value t 0) :: K.names } defs E ((v, .int (i : Int)) :: c.envAfter s s') :=
           R.name (v := .int (i : Int)) (by simp) ⟨_, rfl, by rw [Int.sub_zero]; exact hj⟩ fun y u ne h => by simp only [List.lookup_cons, ne]; exact h
-        obtain ⟨n, e, hy⟩ := gives_right R' h is
+        obtain ⟨n, e, hy⟩ := givesWord_right R' h is
         cases e
         have lt : i < m.val s / w := show i + 1 ≤ _ from (Nat.le_div_iff_mul_le w0).mpr (by omega)
         exact ⟨_, has.index hj (by simp [element, numbers, lt]), hy⟩

@@ -1559,8 +1559,8 @@ theorem subSpanOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
       have hrlt : r < ctx.nreg := argRegs_lt hr
       rw [ev_var, H.entry r hrlt]
     obtain ⟨bu, lu, hbu, hbe, hle⟩ := spanRow_sound hreg0 hsp
-    have p1 := plain_sound h1 ρ H.facts
-    have p2 := plain_sound h2 ρ H.facts
+    have p1 := atOnce_sound h1 H.facts
+    have p2 := atOnce_sound h2 H.facts
     simp only [ev_sub, ev_add] at p1 p2
     exact ⟨bu, lu, hbu, by omega, by omega⟩
 
@@ -3022,7 +3022,92 @@ private theorem promisedDyn_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
         MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' s'.mem m := by
   unfold promisedDyn at h
   cases heach : e.value.each? with
-  | none => rw [heach] at h; exact (refuse_ok h).elim
+  | none =>
+    rw [heach] at h; dsimp only at h
+    cases hpt : e.part with
+    | none => rw [hpt] at h; exact (refuse_ok h).elim
+    | some on =>
+      obtain ⟨o, n⟩ := on
+      rw [hpt] at h; dsimp only at h
+      obtain ⟨_, _, ge, h⟩ := V.bind_ok h
+      obtain ⟨⟨r_ev, s1⟩, _, hev, h⟩ := V.bind_ok h
+      cases r_ev with
+      | inr _ => exact (refuse_ok h).elim
+      | inl v =>
+      have := V.pure_ok h; injection this with h5 _; subst h5
+      unfold Ensure.part at hpt
+      cases hlo : e.lo <;> first | (simp [hlo] at hpt; done) | simp only [hlo] at hpt
+      case num z_lo =>
+      cases z_lo <;> first | (simp at hpt; done) | skip
+      case ofNat a0 =>
+      cases hhi : e.hi <;> first | (simp [hhi] at hpt; done) | simp only [hhi] at hpt
+      case num z_hi =>
+      cases z_hi <;> first | (simp at hpt; done) | skip
+      case ofNat b0 =>
+      by_cases hlt : a0 < b0
+      · simp only [hlt, ite_true, Option.some.injEq, Prod.mk.injEq] at hpt
+        obtain ⟨rfl, rfl⟩ := hpt
+        have r_len := each_entail_sound ge H.facts fun r hr => by
+          cases hc : Lin.isConst r with
+          | none => simp [hc] at hr
+          | some k => rw [ev_isConst hc]; simpa [hc] using hr
+        simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true, ev_sub, ev_const] at r_len
+        have hb0_le : a0 + (b0 - a0) ≤ ml.val entry := by omega
+        obtain ⟨r', n', a1, b1, lbytes, hm_out, vlo', vhi', hval_e, ha1, hlen_ab, hb1, hmem_e⟩ := held
+        rw [ho, List.mem_singleton] at hm_out; injection hm_out with _ hm_out; injection hm_out with er en; subst r' n'
+        have env_eq : c.envAfter entry st = c.env entry := by simp [Contract.envAfter, hres]
+        rw [env_eq] at vlo' vhi' hval_e
+        have ea1 : a1 = (a0 : Int) := by
+          have := Value.unique vlo' ⟨1, by rw [hlo]; simp only [evalSpec, Int.ofNat_nonneg a0, ite_true]; rfl⟩
+          injection this
+        have eb1 : b1 = (b0 : Int) := by
+          have := Value.unique vhi' ⟨1, by rw [hhi]; simp only [evalSpec, Int.ofNat_nonneg b0, ite_true]; rfl⟩
+          injection this
+        subst ea1 eb1
+        have hval_s : Value ctx.defs (semEnv ctx s0 ρ env) e.value (.bytes lbytes) := by rw [henv]; exact hval_e
+        have hlen_l : lbytes.length = b0 - a0 := by omega
+        have hsm_l : ∀ b ∈ lbytes, b < 256 := fun b hb => by
+          obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hb
+          rw [← hmem_e k hk]; exact (st.mem _).isLt
+        obtain ⟨ρ1, c1, hv_b, hv_v, hv_sem⟩ := evalMut_sound E (.place true) MUT_FUEL hev H wf hb hv (fun _ => ⟨lbytes, hlen_l, hsm_l, hval_s⟩)
+        have hv_eq : semv ctx s0 ρ1 v = .bytes lbytes := Value.unique hv_sem.2 (by rwa [semEnv_agree hb c1.agree] at hval_s)
+        have sh1 : s1.shape = s.shape := evalMut_shape (.place true) MUT_FUEL hev
+        have ebase1 : ev ρ1 base = ev ρ base := (ev_agree bbase c1.agree).symm
+        let start : Row := Lin.add base (Lin.const (a0 : Int))
+        let pc : Piece := ⟨a, start, Lin.const ((b0 - a0 : Nat) : Int), [.value v start], quiet⟩
+        have hpc_len : ev ρ1 pc.len = ((b0 - a0 : Nat) : Int) := by simp [pc, ev_const]
+        have hpc_in : ∀ k : Nat, k < b0 - a0 → a.inside ctx s0 (ev ρ1 pc.lo + k) := fun k hk => by
+          simp only [pc, start, ev_add, ev_const]
+          have := hin (a0 + k) (by omega); rw [← ebase1] at this
+          simpa [Int.natCast_add, Int.add_assoc] using this
+        have hpc_ad : ∀ k : Nat, k < b0 - a0 → a.addr ctx s0 (ev ρ1 pc.lo + k) = entry.reg r + (a0 + k) := fun k hk => by
+          simp only [pc, start, ev_add, ev_const]
+          have := haddr (a0 + k) (by omega); rw [← ebase1] at this
+          simpa [Int.natCast_add, Int.add_assoc] using this
+        have hso : ∀ k : Nat, k < b0 - a0 → (Says.value v start).so ctx s0 ρ1 s1.terms (ev ρ1 pc.lo) (ev ρ1 pc.lo + k) (st.mem (a.addr ctx s0 (ev ρ1 pc.lo + k))) := by
+          intro k hk bs hs i hi_eq bv hbv
+          simp only [pc, start, ev_const, ev_add] at hi_eq ⊢
+          have := Val.bytes_inj (hs.symm.trans hv_eq); subst this
+          have ei : i = k := by omega
+          subst ei
+          have hk' : i < bs.length := by omega
+          have hm := hmem_e i hk'
+          have hget : bs[i]? = some bs[i] := List.getElem?_eq_getElem hk'
+          rw [hbv] at hget; injection hget with hget; subst hget
+          have had := hpc_ad i hk; simp only [pc, start, ev_add, ev_const] at had
+          rw [had, ← Nat.add_assoc]; simp only [Int.toNat_natCast] at hm; exact hm
+        have hholds : Holds ctx s0 ρ1 (s1.write pc) st := Holds.write E c1.holds (mem := st.mem) hpc_len hpc_in (fun _ _ => rfl)
+          (fun y my => by rw [List.mem_singleton.mp my]; exact hv_v)
+          (fun k hk y my => by rw [List.mem_singleton.mp my]; exact hso k hk)
+        have hstart_b : bounded s1.nvars start := bounded_add (bounded_mono c1.mono bbase) (bounded_const _ _)
+        have hwf : WF ctx (s1.write pc) := c1.wf.write ⟨hstart_b, bounded_const _ _, fun y my => by rw [List.mem_singleton.mp my]; exact ⟨hv_b, hstart_b⟩⟩
+        refine ⟨ρ1, ⟨c1.agree, c1.mono, hholds, hwf, c1.ext⟩, fun m hq Mm => ?_⟩
+        exact MemMarksOk.write E c1.holds hpc_len hpc_in (fun _ _ => rfl)
+          (fun hqt k hk => by
+            have := hq hqt (a0 + k) (by omega)
+            rw [haddr (a0 + k) (by omega)] at this
+            rwa [hpc_ad k hk]) (Mm.carry sh1 wf c1.agree)
+      · simp [hlt] at hpt
   | some parts =>
     obtain ⟨of, b, x, first, last⟩ := parts
     rw [heach] at h; dsimp only at h

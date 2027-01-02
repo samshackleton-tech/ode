@@ -1254,7 +1254,21 @@ theorem symCallWrites_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
   obtain ⟨r, n, parts⟩ := x
   simp only [hsp, hwr] at h
   cases hpl : arrayPlace ctx s sp r n with
-  | none => simp only [hpl] at h; exact (refuse_ok h).elim
+  | none =>
+    simp only [hpl] at h
+    cases hf : findOut (s.reg r) ctx.contract.outs 0 with
+    | none => simp only [hf, Bool.false_eq_true, ite_false] at h; exact (refuse_ok h).elim
+    | some p =>
+      cases p with
+      | out w off =>
+        cases ho : ctx.contract.outs[w]? with
+        | none => simp only [hf, ho, Bool.false_eq_true, ite_false] at h; exact (refuse_ok h).elim
+        | some entry =>
+          simp only [hf, ho] at h
+          split at h
+          · exact symCallDyn_sound E hsp h H wf hq W X
+          · exact (refuse_ok h).elim
+      | _ => simp only [hf, Bool.false_eq_true, ite_false] at h; exact (refuse_ok h).elim
   | some x =>
   obtain ⟨a, lo⟩ := x
   simp only [hpl] at h

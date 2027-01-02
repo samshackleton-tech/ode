@@ -826,6 +826,149 @@ theorem Listed.before_spec {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {m : List
       exact ⟨b, lt, by omega⟩
     · cases h
 
+private theorem semEnv_lookup (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (v : String) :
+    ∀ (env : List (String × SVal)), (semEnv ctx s0 ρ env).lookup v = (env.lookup v).map (semv ctx s0 ρ)
+  | [] => rfl
+  | (k, val) :: rest => by
+    simp only [semEnv, List.map_cons, List.lookup]
+    split
+    · rfl
+    · exact semEnv_lookup ctx s0 ρ v rest
+
+private theorem SVal.sameAs_sem {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts} {a b : SVal}
+    (hf : ∀ f ∈ facts, f.holds ρ) (hs : a.sameAs facts b = true) : semv ctx s0 ρ a = semv ctx s0 ρ b := by
+  cases a with
+  | lin r1 =>
+    cases b with
+    | lin r2 => simp only [SVal.sameAs] at hs; simp only [semv, plainEq_sound hs ρ hf]
+    | _ => simp [SVal.sameAs] at hs
+  | _ =>
+    cases b with
+    | lin _ => simp [SVal.sameAs] at hs
+    | _ => simp only [SVal.sameAs, beq_iff_eq] at hs; rw [hs]
+
+private theorem lookup_sameAs {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
+    (hf : ∀ f ∈ facts, f.holds ρ) {senv1 senv2 : List (String × SVal)} :
+    ∀ (b : List (String × String × Val)) (x y : String),
+      (match (b.map fun t => (t.1, t.2.1)).find? fun p => p.1 == x || p.2 == y with
+        | some (a, c) => a == x && c == y
+        | none => match senv1.lookup x, senv2.lookup y with
+          | some v1, some v2 => v1.sameAs facts v2
+          | none, none => true
+          | _, _ => false) = true →
+      ((b.map fun t => (t.1, t.2.2)) ++ semEnv ctx s0 ρ senv1).lookup x =
+      ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2).lookup y
+  | [], x, y, h => by
+    simp only [List.map_nil, List.find?_nil, List.nil_append, semEnv_lookup] at h ⊢
+    cases h1 : senv1.lookup x <;> cases h2 : senv2.lookup y <;> simp only [h1, h2] at h
+    · rfl
+    · cases h
+    · cases h
+    · exact congrArg some (SVal.sameAs_sem hf h)
+  | (a, c, v) :: rest, x, y, h => by
+    simp only [List.map_cons, List.find?_cons, List.cons_append, List.lookup] at h ⊢
+    cases hcond : (a == x || c == y) with
+    | true =>
+      rw [hcond] at h; dsimp only at h
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [beq_self_eq_true]
+    | false =>
+      rw [hcond] at h
+      simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hcond
+      have h1 : (x == a) = false := beq_false_of_ne (Ne.symm hcond.1)
+      have h2 : (y == c) = false := beq_false_of_ne (Ne.symm hcond.2)
+      simp only [h1, h2]
+      exact lookup_sameAs hf rest x y h
+
+private theorem evalEach_congr {f g : Int → Option Val} (h : ∀ i, f i = g i) :
+    ∀ (n : Nat) (lo : Int), evalEach f n lo = evalEach g n lo
+  | 0, _ => rfl
+  | n + 1, lo => by simp only [evalEach, h lo, evalEach_congr h n (lo + 1)]
+
+private theorem evalSpec_sameAs {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts}
+    (hf : ∀ f ∈ facts, f.holds ρ) {senv1 senv2 : List (String × SVal)} :
+    ∀ (fuel : Nat) (b : List (String × String × Val)) (e1 e2 : SExpr),
+      SExpr.sameAs facts senv1 senv2 (b.map fun t => (t.1, t.2.1)) e1 e2 = true →
+      evalSpec ctx.defs fuel ((b.map fun t => (t.1, t.2.2)) ++ semEnv ctx s0 ρ senv1) e1 =
+      evalSpec ctx.defs fuel ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2) e2 := by
+  intro fuel
+  induction fuel with
+  | zero => intros; rfl
+  | succ fuel ih =>
+    have ihList : ∀ (b : List (String × String × Val)) (a1 a2 : SExpr),
+        SExpr.sameAs facts senv1 senv2 (b.map fun t => (t.1, t.2.1)) a1 a2 = true →
+        evalList (evalSpec ctx.defs fuel ((b.map fun t => (t.1, t.2.2)) ++ semEnv ctx s0 ρ senv1)) a1 =
+        evalList (evalSpec ctx.defs fuel ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2)) a2 := by
+      intro b a1
+      induction a1 with
+      | nil =>
+        intro a2 h; cases a2 <;> first | (simp [SExpr.sameAs] at h; done) | rfl
+      | cons x1 r1 _ ihr =>
+        intro a2 h; cases a2 <;> first | (simp [SExpr.sameAs] at h; done) | simp only [SExpr.sameAs] at h
+        simp only [Bool.and_eq_true] at h
+        simp only [evalList, ih b x1 _ h.1, ihr _ h.2]
+      | _ =>
+        intro a2 h; cases a2 <;> first | (simp [SExpr.sameAs] at h; done) | rfl
+    intro b e1 e2 h
+    cases e1 <;> cases e2 <;> first | (simp [SExpr.sameAs] at h; done) | simp only [SExpr.sameAs] at h
+    case num.num n1 n2 => simp only [beq_iff_eq] at h; subst h; rfl
+    case nil.nil => rfl
+    case name.name x y => exact lookup_sameAs hf b x y h
+    case bin.bin o1 a1 b1 o2 a2 b2 =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨rfl, ha⟩, hb⟩ := h
+      simp only [evalSpec, ih b a1 a2 ha, ih b b1 b2 hb]
+    case ifx.ifx c1 a1 b1 c2 a2 b2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b c1 c2 h.1.1, ih b a1 a2 h.1.2, ih b b1 b2 h.2]
+    case index.index a1 i1 a2 i2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b a1 a2 h.1, ih b i1 i2 h.2]
+    case call.call f1 a1 f2 a2 =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨rfl, ha⟩ := h
+      simp only [evalSpec, ihList b a1 a2 ha]
+    case list.list a1 a2 => simp only [evalSpec, ihList b a1 a2 h]
+    case cons.cons => rfl
+    case letx.letx x1 r1 bd1 x2 r2 bd2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b r1 r2 h.1]
+      cases evalSpec ctx.defs fuel ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2) r2 with
+      | none => rfl
+      | some v => exact ih ((x1, x2, v) :: b) bd1 bd2 h.2
+    case each.each bd1 x1 lo1 hi1 bd2 x2 lo2 hi2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b lo1 lo2 h.1.1, ih b hi1 hi2 h.1.2]
+      cases evalSpec ctx.defs fuel ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2) lo2 with
+      | none => rfl
+      | some vlo =>
+        cases vlo with
+        | int lo =>
+          cases evalSpec ctx.defs fuel ((b.map fun t => (t.2.1, t.2.2)) ++ semEnv ctx s0 ρ senv2) hi2 with
+          | none => rfl
+          | some vhi =>
+            cases vhi with
+            | int hi =>
+              exact congrArg (Option.map Val.list) (evalEach_congr (fun i => ih ((x1, x2, .int i) :: b) bd1 bd2 h.2) _ _)
+            | _ => rfl
+        | _ => rfl
+    case slice.slice a1 lo1 hi1 a2 lo2 hi2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b a1 a2 h.1.1, ih b lo1 lo2 h.1.2, ih b hi1 hi2 h.2]
+    case withx.withx a1 p1 a2 p2 =>
+      simp only [Bool.and_eq_true] at h
+      simp only [evalSpec, ih b a1 a2 h.1, ihList b p1 p2 h.2]
+
+private theorem Each.sameAs_elem {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Facts} {l m : Each}
+    (hf : ∀ f ∈ facts, f.holds ρ) (hs : l.sameAs facts m = true) {j v : Nat} :
+    l.elem ctx s0 ρ j v → m.elem ctx s0 ρ j v := by
+  simp only [Each.sameAs, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hs
+  intro ⟨fuel, hev⟩
+  refine ⟨fuel, ?_⟩
+  have hag := evalSpec_sameAs (ctx := ctx) (s0 := s0) (ρ := ρ) hf fuel [(l.x, m.x, .int j)] l.b m.b hs.2
+  exact hag.symm.trans hev
+
 /-- One stretch: what is left owed speaks of what is there, and where it is so, the elements that begin in the stretch stand at their places. -/
 theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {s : Sym} {t : Stretch} {owed : List Owed}
     {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.stretch ctx s t items = .ok (owed, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars)
@@ -973,8 +1116,15 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       have := V.pure_ok h; injection this with h1 _; subst h1
       refine rest_ (l' := []) (fun _ m => (nomatch m)) fun _ j _ _ lt hin => ?_
       obtain ⟨y, my, hy⟩ := List.any_eq_true.mp hc
-      obtain ⟨v, small, el, ins, bytes⟩ := said my (by simpa using hy) rfl rfl j lt hin
-      exact Listed.right_of E pos small el ins bytes
+      cases hyl : y.list? ctx with
+      | none => simp [hyl] at hy
+      | some pair =>
+        obtain ⟨ly, sty⟩ := pair
+        simp only [hyl, Option.any_some, Bool.and_eq_true, beq_iff_eq] at hy
+        have hmeta := hy.1
+        simp only [Each.sameAs, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hmeta
+        obtain ⟨v, small, el, ins, bytes⟩ := said my hyl hy.2 hmeta.1.1 j (Nat.lt_of_lt_of_le lt hmeta.1.2) hin
+        exact Listed.right_of E pos small (Each.sameAs_elem H.facts hy.1 el) ins bytes
     · vsplit at h
       · next n _ hn =>
           have en := constOf_sound hn ρ H.facts; rw [ev_sub] at en

@@ -779,6 +779,78 @@ theorem bytes_right {defs : List Definition} {olds : List Def} {fuel : Nat} {dep
   cases he
   exact ⟨ds, hds, hlen, by simpa [hlen] using hblen, fun idx hidx => hdig idx hidx⟩
 
+/-- **What `givesWord` gives is the element `y`, either directly (`gives`) or via a `w`-byte little-endian read of `bytes`.** -/
+theorem givesWord_right {defs : List Definition} {olds : List Def} {fuel depth : Nat} {K : Known} {E : Env} {env : List (String × Ode.Val)} {w : Nat} {y : Expr} {b : SExpr} {u : Ode.Val}
+    (R : Related K defs E env) (h : givesWord defs olds fuel depth K w y b = true) (is : Is olds env b u) :
+    ∃ n : Int, u = .int n ∧ Has defs E y (.int n) := by
+  unfold givesWord at h
+  rcases Bool.or_eq_true_iff.mp h with hg | hidx
+  · exact gives_right R hg is
+  · split at hidx
+    · rename_i a j v arrS idx
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hidx
+      obtain ⟨⟨⟨hu1, hw_eq⟩, hat⟩, hsh⟩ := hidx
+      rw [hw_eq] at hu1 hat hsh
+      cases hshape : shapeOf olds 32 arrS with
+      | none => simp [hshape] at hsh
+      | some mu =>
+        obtain ⟨m, u'⟩ := mu
+        simp only [hshape, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hsh
+        obtain ⟨⟨hm0, hu'eq⟩, hbytes⟩ := hsh
+        have view : Ode.own.contains v = true ∧ Ode.viewWidth v = w := by
+          by_cases h1 : v = ".u16"
+          · subst h1; simp at hw_eq; subst hw_eq; decide
+          · by_cases h2 : v = ".u32"
+            · subst h2; simp at hw_eq; subst hw_eq; decide
+            · by_cases h3 : v = ".u64"
+              · subst h3; simp at hw_eq; subst hw_eq; decide
+              · exfalso; simp [h1, h2, h3] at hw_eq; omega
+        obtain ⟨bs, k, d, harr, hki, k0, hdig, hexs⟩ := is.view view.1 (by rw [view.2]; omega)
+        rw [view.2] at hdig
+        obtain ⟨bs', ds, hebs, has, hlen, _, hblen, hdigs⟩ :=
+          (arrays_bytes_right depth).2.2 hbytes R hm0 (by omega) (fun h1 => by omega) harr
+        cases hebs
+        obtain ⟨idxN, hki_eq, hj_has⟩ : ∃ idxN : Nat, k = ((w * idxN : Nat) : Int) ∧ Has defs E j (.int idxN) := by
+          unfold placed.at_ at hat
+          rcases Bool.or_eq_true_iff.mp hat with hc | hm
+          · split at hc
+            · cases hjc : j.const with
+              | none => simp [hjc] at hc
+              | some c =>
+                simp only [hjc, Option.any_some, beq_iff_eq] at hc
+                cases (Is.num hki).1
+                exact ⟨c, hc, Expr.const_has hjc⟩
+            · cases hc
+          · split at hm
+            · rename_i op_s n_s i_s
+              simp only [Bool.and_eq_true, beq_iff_eq] at hm
+              obtain ⟨⟨rfl, rfl⟩, hs⟩ := hm
+              obtain ⟨u1, u2, hu1', hu2', hbin⟩ := hki.bin
+              cases (Is.num hu1').1
+              obtain ⟨jv, rfl, hjv⟩ := number_right R fuel hs hu2'
+              have hv : (w : Int) * jv = k := by
+                simpa only [Ode.binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true, Option.some.injEq, Ode.Val.int.injEq] using hbin
+              have j0 : 0 ≤ jv := by
+                rcases Int.lt_or_le jv 0 with neg | ok
+                · have := Int.mul_neg_of_pos_of_neg (show (0 : Int) < w by omega) neg; omega
+                · exact ok
+              obtain ⟨jv, rfl⟩ := Int.eq_ofNat_of_zero_le j0
+              exact ⟨jv, by rw [← hv]; rfl, hjv⟩
+            · cases hm
+        subst hki_eq
+        rw [Int.toNat_natCast] at hdig
+        have hbound := digits_length_lt (by omega) hdig
+        have hlt : idxN < m := by
+          have hmul : w * (idxN + 1) ≤ w * m := by rw [Nat.mul_succ]; omega
+          have := Nat.le_of_mul_le_mul_left hmul (by omega)
+          omega
+        have hdig_eq := hdigs idxN (by omega)
+        have hd_eq : d = (ds[idxN]'(by omega) : Int) := Option.some.inj (hdig.symm.trans hdig_eq)
+        refine ⟨d, hexs, ?_⟩
+        rw [hd_eq]
+        exact has.index hj_has (by simp [element, hlen, hlt])
+    · cases hidx
+
 /-! ## Elements, one by one -/
 
 /-- A list that is made one by one has a thing for each number from its first to before its last. -/

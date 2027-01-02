@@ -1863,6 +1863,94 @@ theorem leWord_right (R : Related K defs E env) {fuel : Nat} {same : Expr → SE
         | _ => simp [hlook] at h
   · cases h
 
+/-- What is `natural` is not below 0. -/
+theorem natural_right (R : Related K defs E env) : ∀ {e : Expr} {n : Int}, natural K e = true → Has defs E e (.int n) → 0 ≤ n := by
+  have number {κ : Option Kind} (h : natural.number κ = true) {n : Int} (there : ∀ k, κ = some k → k.has (.int n) = true) : 0 ≤ n := by
+    unfold natural.number at h
+    split at h
+    · obtain ⟨m, e, _⟩ := Kind.number (there _ rfl); cases e; exact Int.natCast_nonneg _
+    · cases h
+  have element_ {k : Nat} {a i : Expr} {n : Int} (ha : ∀ l, Has defs E a (.list l) → E.params[k]? = some (.list l) ∨ E.old[k]? = some (.list l)) (x : Has defs E (.index a i) (.int n))
+      (h : (match K.takes[k]? with | some (.list _ k) => natural.number (some k) | _ => false) = true) : 0 ≤ n := by
+    split at h
+    · rename_i l κ hk
+      unfold natural.number at h
+      split at h
+      · rename_i u e; cases e
+        obtain ⟨l', j, ha', _, e⟩ := x.index_inv
+        obtain ⟨vs, same, _, _⟩ := R.small hk _ (ha _ ha')
+        cases same
+        cases j with
+        | int j =>
+          simp only [element] at e
+          split at e
+          · obtain ⟨y, _, ey⟩ := List.mem_map.mp (List.mem_of_getElem? e); cases ey; exact Int.natCast_nonneg _
+          · cases e
+        | list js => simp only [element, Option.map_eq_some_iff, reduceCtorEq, and_false, exists_false] at e
+        | _ => simp [element] at e
+      · cases h
+    · cases h
+  intro e
+  induction e with
+  | num m => intro n _ x; cases x.unique (Has.num m); exact Int.natCast_nonneg _
+  | len a =>
+    intro n _ x
+    obtain ⟨fuel, hf⟩ := x
+    cases fuel with
+    | zero => cases hf
+    | succ fuel =>
+      simp only [eval] at hf
+      cases hev : eval defs fuel E a with
+      | none => simp [hev] at hf
+      | some v =>
+        cases v <;> simp [hev] at hf
+        cases hf; exact Int.natCast_nonneg _
+  | param k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inl x.param_inv)
+  | old k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inr x.old_inv)
+  | result => intro n h x; exact number (by simpa only [natural] using h) fun k hk => by obtain ⟨v, hv, kv⟩ := R.result hk; cases hv.symm.trans x.result_inv; exact kv
+  | index a i =>
+    intro n h x
+    cases a <;> simp only [natural, Bool.false_eq_true] at h
+    · exact element_ (fun l hl => .inl hl.param_inv) x h
+    · exact element_ (fun l hl => .inr hl.old_inv) x h
+  | var k =>
+    intro n h x
+    simp only [natural, List.any_eq_true] at h
+    obtain ⟨g, hg, h⟩ := h
+    split at h
+    · rename_i m j
+      cases eq_of_beq h
+      obtain ⟨u, v, hu, hv, e⟩ := (R.given hg).2.op_inv (by decide) (by decide)
+      cases hu.unique (Has.num m); cases hv.unique x
+      simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
+      omega
+    · cases h
+  | ite c a b _ iha ihb =>
+    intro n h x
+    simp only [natural, Bool.and_eq_true] at h
+    obtain ⟨t, _, x⟩ := x.ite_inv
+    cases t
+    · exact ihb h.2 (by simpa using x)
+    · exact iha h.1 (by simpa using x)
+  | op o a b iha ihb =>
+    intro n h x
+    cases o <;> simp only [natural, Bool.and_eq_true, Bool.false_eq_true] at h
+    case mod =>
+      obtain ⟨u, v, _, _, e⟩ := x.op_inv (by decide) (by decide)
+      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
+      split at e <;> cases e
+      rename_i pos
+      rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]; exact Int.emod_nonneg _ (Int.ne_of_gt pos)
+    all_goals
+      obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
+      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
+      have a0 := iha h.1 hu; have b0 := ihb h.2 hv
+    · cases e; omega
+    · cases e; exact Int.mul_nonneg a0 b0
+    · split at e <;> cases e
+      rw [Int.fdiv_eq_ediv_of_nonneg _ b0]; exact Int.ediv_nonneg a0 b0
+  | _ => intro n h; simp [natural] at h
+
 /-- **What `fits` is a number of so many bytes.** -/
 theorem fits_right : ∀ {fuel w : Nat} {K : Known} {E : Env} {e : Expr} {n : Int}, Related K defs E env → fits defs w fuel K e = true → Has defs E e (.int n) → 0 ≤ n ∧ n < (256 ^ w : Nat) := by
   intro fuel
@@ -2029,6 +2117,72 @@ theorem fits_right : ∀ {fuel w : Nat} {K : Known} {E : Env} {e : Expr} {n : In
           have hdiv : a' / m < 256 ^ w := Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_le ha' hle)
           rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt pos)]
           exact ⟨Int.ediv_nonneg (Int.natCast_nonneg _) (Int.le_of_lt pos), by exact_mod_cast hdiv⟩
+      · rename_i a x b
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨⟨hna, hnx⟩, hb⟩ := h
+        cases hbc : b.const with
+        | none => simp [hbc] at hb
+        | some m =>
+          simp only [hbc, Option.any_some, Bool.and_eq_true, decide_eq_true_eq] at hb
+          obtain ⟨mpos, hg⟩ := hb
+          obtain ⟨g, mg, hgm⟩ := List.any_eq_true.mp hg
+          cases g with
+          | op o1 lhs top =>
+            cases o1 <;> try cases hgm
+            cases lhs with
+            | op o2 a' rhs =>
+              cases o2 <;> try cases hgm
+              cases rhs with
+              | op o3 hi b' =>
+                cases o3 <;> try cases hgm
+                simp only [Bool.and_eq_true, beq_iff_eq] at hgm
+                obtain ⟨⟨⟨rfl, rfl⟩, htop⟩, hlt⟩ := hgm
+                cases htc : top.const with
+                | none => simp [htc] at htop
+                | some tval =>
+                  simp only [htc, Option.any_some, decide_eq_true_eq] at htop
+                  have mpos' : (0 : Int) < m := Int.natCast_pos.mpr mpos
+                  obtain ⟨va, vdiv, hva, hvdiv, hadd⟩ := x.op_inv (by decide) (by decide)
+                  obtain ⟨vx, vb, hvx, hvb, hdiv⟩ := hvdiv.op_inv (by decide) (by decide)
+                  cases hvb.unique (Expr.const_has hbc)
+                  cases vx <;> simp only [Op.apply, mpos', ite_true, reduceCtorEq] at hdiv
+                  cases hdiv
+                  rename_i vx'
+                  cases va <;> simp only [Op.apply, reduceCtorEq] at hadd
+                  cases hadd
+                  rename_i va'
+                  have ha0 : 0 ≤ va' := natural_right R hna hva
+                  have hx0 : 0 ≤ vx' := natural_right R hnx hvx
+                  have hg_has := (R.given mg).2
+                  obtain ⟨vlhs, vtop, hvlhs, hvtop, hltg⟩ := hg_has.op_inv (by decide) (by decide)
+                  cases hvtop.unique (Expr.const_has htc)
+                  obtain ⟨va2, vd2, hva2, hvd2, hadd2⟩ := hvlhs.op_inv (by decide) (by decide)
+                  cases hva.unique hva2
+                  obtain ⟨vhi, vb2, hvhi, hvb2, hdiv2⟩ := hvd2.op_inv (by decide) (by decide)
+                  cases hvb.unique hvb2
+                  cases vhi <;> simp only [Op.apply, mpos', ite_true, reduceCtorEq] at hdiv2
+                  cases hdiv2
+                  rename_i vhi'
+                  cases hadd2
+                  simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at hltg
+                  have hlt_has := (R.given (List.contains_iff_mem.mp hlt)).2
+                  obtain ⟨vx2, vhi2, hvx2, hvhi2, hlt_ok⟩ := hlt_has.op_inv (by decide) (by decide)
+                  cases hvx.unique hvx2; cases hvhi.unique hvhi2
+                  simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at hlt_ok
+                  obtain ⟨vxN, rfl⟩ := Int.eq_ofNat_of_zero_le hx0
+                  obtain ⟨vhiN, rfl⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ vhi' by omega)
+                  have hdiv_le : vxN / m ≤ vhiN / m := Nat.div_le_div_right (by omega)
+                  have hf1 : Int.fdiv (vxN : Int) (m : Int) = ((vxN / m : Nat) : Int) := by
+                    rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt mpos')]; rfl
+                  have hf2 : Int.fdiv (vhiN : Int) (m : Int) = ((vhiN / m : Nat) : Int) := by
+                    rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt mpos')]; rfl
+                  have hge0 : (0 : Int) ≤ ((vxN / m : Nat) : Int) := Int.natCast_nonneg _
+                  rw [hf1] at *
+                  rw [hf2] at hltg
+                  omega
+              | _ => simp at hgm
+            | _ => simp at hgm
+          | _ => simp at hgm
       · exact bits (.inl rfl) h x
       · exact bits (.inr (.inl rfl)) h x
       · exact bits (.inr (.inr rfl)) h x
@@ -2616,83 +2770,6 @@ theorem Has.len_inv {a : Expr} {v : Val} (h : Has defs E (.len a) v) : ∃ l : L
   simp only [eval] at hn
   split at hn <;> cases hn
   exact ⟨_, ⟨n, by assumption⟩, rfl⟩
-
-/-- What is `natural` is not below 0. -/
-theorem natural_right (R : Related K defs E env) : ∀ {e : Expr} {n : Int}, natural K e = true → Has defs E e (.int n) → 0 ≤ n := by
-  have number {κ : Option Kind} (h : natural.number κ = true) {n : Int} (there : ∀ k, κ = some k → k.has (.int n) = true) : 0 ≤ n := by
-    unfold natural.number at h
-    split at h
-    · obtain ⟨m, e, _⟩ := Kind.number (there _ rfl); cases e; exact Int.natCast_nonneg _
-    · cases h
-  have element_ {k : Nat} {a i : Expr} {n : Int} (ha : ∀ l, Has defs E a (.list l) → E.params[k]? = some (.list l) ∨ E.old[k]? = some (.list l)) (x : Has defs E (.index a i) (.int n))
-      (h : (match K.takes[k]? with | some (.list _ k) => natural.number (some k) | _ => false) = true) : 0 ≤ n := by
-    split at h
-    · rename_i l κ hk
-      unfold natural.number at h
-      split at h
-      · rename_i u e; cases e
-        obtain ⟨l', j, ha', _, e⟩ := x.index_inv
-        obtain ⟨vs, same, _, _⟩ := R.small hk _ (ha _ ha')
-        cases same
-        cases j with
-        | int j =>
-          simp only [element] at e
-          split at e
-          · obtain ⟨y, _, ey⟩ := List.mem_map.mp (List.mem_of_getElem? e); cases ey; exact Int.natCast_nonneg _
-          · cases e
-        | list js => simp only [element, Option.map_eq_some_iff, reduceCtorEq, and_false, exists_false] at e
-        | _ => simp [element] at e
-      · cases h
-    · cases h
-  intro e
-  induction e with
-  | num m => intro n _ x; cases x.unique (Has.num m); exact Int.natCast_nonneg _
-  | len a => intro n _ x; obtain ⟨l, _, e⟩ := x.len_inv; cases e; exact Int.natCast_nonneg _
-  | param k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inl x.param_inv)
-  | old k => intro n h x; exact number (by simpa only [natural] using h) fun k hk => R.kinds hk (.inr x.old_inv)
-  | result => intro n h x; exact number (by simpa only [natural] using h) fun k hk => by obtain ⟨v, hv, kv⟩ := R.result hk; cases hv.symm.trans x.result_inv; exact kv
-  | index a i =>
-    intro n h x
-    cases a <;> simp only [natural, Bool.false_eq_true] at h
-    · exact element_ (fun l hl => .inl hl.param_inv) x h
-    · exact element_ (fun l hl => .inr hl.old_inv) x h
-  | var k =>
-    intro n h x
-    simp only [natural, List.any_eq_true] at h
-    obtain ⟨g, hg, h⟩ := h
-    split at h
-    · rename_i m j
-      cases eq_of_beq h
-      obtain ⟨u, v, hu, hv, e⟩ := (R.given hg).2.op_inv (by decide) (by decide)
-      cases hu.unique (Has.num m); cases hv.unique x
-      simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at e
-      omega
-    · cases h
-  | ite c a b _ iha ihb =>
-    intro n h x
-    simp only [natural, Bool.and_eq_true] at h
-    obtain ⟨t, _, x⟩ := x.ite_inv
-    cases t
-    · exact ihb h.2 (by simpa using x)
-    · exact iha h.1 (by simpa using x)
-  | op o a b iha ihb =>
-    intro n h x
-    cases o <;> simp only [natural, Bool.and_eq_true, Bool.false_eq_true] at h
-    case mod =>
-      obtain ⟨u, v, _, _, e⟩ := x.op_inv (by decide) (by decide)
-      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
-      split at e <;> cases e
-      rename_i pos
-      rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)]; exact Int.emod_nonneg _ (Int.ne_of_gt pos)
-    all_goals
-      obtain ⟨u, v, hu, hv, e⟩ := x.op_inv (by decide) (by decide)
-      cases u <;> cases v <;> simp only [Op.apply, reduceCtorEq] at e
-      have a0 := iha h.1 hu; have b0 := ihb h.2 hv
-    · cases e; omega
-    · cases e; exact Int.mul_nonneg a0 b0
-    · split at e <;> cases e
-      rw [Int.fdiv_eq_ediv_of_nonneg _ b0]; exact Int.ediv_nonneg a0 b0
-  | _ => intro n h; simp [natural] at h
 
 /-- What is `isPlace` is a place of an element. -/
 theorem isPlace_right (R : Related K defs E env) {a i : Expr} {n : Int} (h : isPlace K a i = true) (hi : Has defs E i (.int n)) :

@@ -11,8 +11,8 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, byte_num, check_facts, entail, eval_sexpr_assume, eval_sexpr_num, flat_keys, is_native, is_word32_row, key_ok, pop_next, pop_words,
-    quot_rem, row_plain_eq, suppose, weval,
+    as_num_with_row, byte_num, check_facts, entail, eval_mut, eval_sexpr_assume, eval_sexpr_num, flat_keys, is_native, is_word32_row, key_ok, pop_next, pop_words,
+    quot_rem, row_plain_eq, suppose, weval, Followed, MutMode,
 };
 use crate::lists::{each_parts, in_order, indexed, lists_by, promised, Each, ANY};
 use crate::memory::{as_at_entry, at_once, number, quiet_at, readable, still, stretches, value_at, whole_at, Area, Piece, Says};
@@ -199,7 +199,7 @@ fn sub_span_of(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row, nm: &str) -> bo
     let Some((bu, lu)) = span_row(ctx.fn_decl, &ctx.arg_regs, &ctx.entry_regs, nm) else {
         return false;
     };
-    st.facts.plain(&r_sub(b, &bu)) && st.facts.plain(&r_sub(&r_add(&bu, &lu), &r_add(b, l)))
+    at_once(&st.facts, &r_sub(b, &bu)) && at_once(&st.facts, &r_sub(&r_add(&bu, &lu), &r_add(b, l)))
 }
 
 fn any_buf_sub_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
@@ -1565,7 +1565,13 @@ impl<'a> Call<'a> {
     fn dyn_array(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         let no = "a called function that writes for its caller, but not one array of which its contract says by numbers what each part holds: not here yet";
         let [(run, r, ext)] = self.runs.outs.as_slice() else { return Err(no.to_string()) };
-        if self.c.result.is_some() || !self.c.ensures.iter().all(|(x, _, _, v)| x == run && each_parts(v).is_some()) {
+        let ensure_part = |lo: &SExpr, hi: &SExpr| -> Option<(usize, usize)> {
+            let (a, b) = (sexpr_num(lo)?, sexpr_num(hi)?);
+            (a < b).then_some((a, b - a))
+        };
+        if self.c.result.is_some()
+            || !self.c.ensures.iter().all(|(x, lo, hi, v)| x == run && (each_parts(v).is_some() || ensure_part(lo, hi).is_some()))
+        {
             return Err(no.to_string());
         }
         let (len_row, _) = bytes_len_row(ext, &self.runs.rmap, &st.regs).ok_or(no)?;
@@ -1581,24 +1587,41 @@ impl<'a> Call<'a> {
         assume_result(self.ctx, self.c, &env, st, stream)?;
         st.write(Piece::new(area, lo.clone(), len_row.clone(), Vec::new(), false));
         for (_, e_lo, e_hi, value) in &self.c.ensures {
-            let Some((of, [body, x, first, last])) = each_parts(value) else {
+            if let Some((of, [body, x, first, last])) = each_parts(value) {
+                let elo = eval_sexpr_num(self.ctx, e_lo, &env, st, Some(stream))?;
+                let ehi = eval_sexpr_num(self.ctx, e_hi, &env, st, Some(stream))?;
+                let efirst = eval_sexpr_num(self.ctx, first, &env, st, Some(stream))?;
+                let elast = eval_sexpr_num(self.ctx, last, &env, st, Some(stream))?;
+                let (ef, el) = (r_scale(&Int::from(of), &efirst), r_scale(&Int::from(of), &elast));
+                let same = [r_sub(&ef, &elo), r_sub(&elo, &ef), r_sub(&el, &ehi), r_sub(&ehi, &el)];
+                let inside = [elo.clone(), r_sub(&ehi, &elo), r_sub(&len_row, &ehi)];
+                for row in same.iter().filter(|r| number(r).is_none_or(|n| !n.is_zero()))
+                    .chain(inside.iter().filter(|r| number(r).is_none_or(|n| n.is_negative())))
+                {
+                    entail(&st.facts, row, stream)?;
+                }
+                let x_nm = x.as_atom().ok_or("a called function's `ensures`: bad comprehension variable")?.to_string();
+                let each = Rc::new(Each { env: in_order(&env), x: x_nm, body: body.clone(), count: ANY / of as u128, elem: of });
+                st.write(Piece::new(area, r_add(&lo, &elo), r_sub(&ehi, &elo), vec![Says::Made(each, None, lo.clone())], self.quiet));
+            } else if let Some((o, n)) = ensure_part(e_lo, e_hi) {
+                let elo = r_const_u64(o as u64);
+                let ehi = r_const_u64((o + n) as u64);
+                let need = r_sub(&len_row, &ehi);
+                if number(&need).is_none_or(|v| v.is_negative()) {
+                    entail(&st.facts, &need, stream)?;
+                }
+                match eval_mut(self.ctx, n, MutMode::Place(true), 200, &env, st, value, stream)? {
+                    Followed::Value(v) => {
+                        let start = r_add(&lo, &elo);
+                        st.write(Piece::new(area, start.clone(), r_const_u64(n as u64), vec![Says::Value(v, start)], self.quiet));
+                    }
+                    Followed::List(_) => {
+                        return Err("a called function's `ensures` of an array whose length is given with it has to say each element by its number".to_string());
+                    }
+                }
+            } else {
                 return Err("a called function's `ensures` of an array whose length is given with it has to say each element by its number".to_string());
-            };
-            let elo = eval_sexpr_num(self.ctx, e_lo, &env, st, Some(stream))?;
-            let ehi = eval_sexpr_num(self.ctx, e_hi, &env, st, Some(stream))?;
-            let efirst = eval_sexpr_num(self.ctx, first, &env, st, Some(stream))?;
-            let elast = eval_sexpr_num(self.ctx, last, &env, st, Some(stream))?;
-            let (ef, el) = (r_scale(&Int::from(of), &efirst), r_scale(&Int::from(of), &elast));
-            let same = [r_sub(&ef, &elo), r_sub(&elo, &ef), r_sub(&el, &ehi), r_sub(&ehi, &el)];
-            let inside = [elo.clone(), r_sub(&ehi, &elo), r_sub(&len_row, &ehi)];
-            for row in same.iter().filter(|r| number(r).is_none_or(|n| !n.is_zero()))
-                .chain(inside.iter().filter(|r| number(r).is_none_or(|n| n.is_negative())))
-            {
-                entail(&st.facts, row, stream)?;
             }
-            let x_nm = x.as_atom().ok_or("a called function's `ensures`: bad comprehension variable")?.to_string();
-            let each = Rc::new(Each { env: in_order(&env), x: x_nm, body: body.clone(), count: ANY / of as u128, elem: of });
-            st.write(Piece::new(area, r_add(&lo, &elo), r_sub(&ehi, &elo), vec![Says::Made(each, None, lo.clone())], self.quiet));
         }
         Ok(())
     }
@@ -1607,8 +1630,15 @@ impl<'a> Call<'a> {
         let Some((r, n, parts)) = writes(self.c, self.runs) else {
             return self.dyn_array(st, stream);
         };
-        let (area, at) = array_place(self.ctx, st, r, n)
-            .ok_or_else(|| format!("a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"))?;
+        let Some((area, at)) = array_place(self.ctx, st, r, n) else {
+            let dyn_out = find_in_runs(self.ctx, &st.regs[r]).is_some_and(|(w, off)| {
+                self.ctx.outs_list.get(w).is_some_and(|o| number(&off).is_none() || number(&o.len.row()).is_none())
+            });
+            if dyn_out {
+                return self.dyn_array(st, stream);
+            }
+            return Err(format!("a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"));
+        };
         let changes = !self.runs.inouts.is_empty();
         if changes && !readable(self.ctx, area) {
             return Err("a called function is given an array to change that this function is given only to write".to_string());

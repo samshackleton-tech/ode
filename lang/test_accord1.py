@@ -753,6 +753,213 @@ extern "C" fn compress4_neon(cv, msg, meta) = "{{CID}}" {{
                 self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
                 self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
 
+    def test_blake3_dynamic_xof_loop(self):
+        """Dynamic-length BLAKE3 XOF loop over []u32 calling fixed-size SIMD one_xof (arm64 NEON & x86_64 AVX-512) + causal refusals."""
+        root = os.path.dirname(HERE)
+        fast_dir = os.path.join(root, "examples", "b3stdin", "fast")
+        lib_dir = os.path.join(root, "examples", "lib")
+        defs = """accord 1
+
+definition rot32(x: u32, n: int) =
+    (x * 2**(32 - n)) mod 2**32 + x div 2**n
+    requires 0 < n < 32
+
+definition le32(b: [64]u8, i: int) =
+    b[4 * i] + 256 * b[4 * i + 1] + 65536 * b[4 * i + 2] + 16777216 * b[4 * i + 3]
+    requires 0 <= i < 16
+
+definition g(s: [4]u32, mx: u32, my: u32) =
+    [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1] + mx) mod 2**32
+          d1 = rot32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rot32(s[1] xor c1, 12)
+          a2 = (a1 + b1 + my) mod 2**32
+          d2 = rot32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rot32(b1 xor c2, 7)
+
+definition round(s: [16]u32, m: [16]u32) =
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1],
+     v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
+    where v0 = g([s[0], s[4], s[8], s[12]], m[0], m[1])
+          v1 = g([s[1], s[5], s[9], s[13]], m[2], m[3])
+          v2 = g([s[2], s[6], s[10], s[14]], m[4], m[5])
+          v3 = g([s[3], s[7], s[11], s[15]], m[6], m[7])
+          v4 = g([v0[0], v1[1], v2[2], v3[3]], m[8], m[9])
+          v5 = g([v1[0], v2[1], v3[2], v0[3]], m[10], m[11])
+          v6 = g([v2[0], v3[1], v0[2], v1[3]], m[12], m[13])
+          v7 = g([v3[0], v0[1], v1[2], v2[3]], m[14], m[15])
+
+definition permute(m: [16]u32) =
+    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+     m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+
+definition compress_xof(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15],
+     r7[8] xor cv[0], r7[9] xor cv[1], r7[10] xor cv[2], r7[11] xor cv[3],
+     r7[12] xor cv[4], r7[13] xor cv[5], r7[14] xor cv[6], r7[15] xor cv[7]]
+    where m0 = [le32(block, 0), le32(block, 1), le32(block, 2), le32(block, 3),
+                le32(block, 4), le32(block, 5), le32(block, 6), le32(block, 7),
+                le32(block, 8), le32(block, 9), le32(block, 10), le32(block, 11),
+                le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)]
+          s0 = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                counter mod 2**32, counter div 2**32, block_len, flags]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+"""
+        arm_acc = defs + """
+procedure spec
+    takes cv: [8]u32, block: [64]u8, block_len: u8, start_ctr: u64, flags: u8, dst: []u32
+    requires len(dst) mod 16 = 0
+    requires start_ctr + len(dst) div 16 < 2**64
+    may change dst
+    may use 96 bytes of stack
+    may reveal len(dst)
+    ensures every k in 0..<len(dst) has dst[k] = compress_xof(cv, block, block_len, start_ctr + k div 16, flags)[k mod 16]
+"""
+        x86_acc = defs + """
+procedure spec
+    takes cv: [8]u32, block: [64]u8, len_flags: u64, start_ctr: u64, dst: []u32
+    requires len(dst) mod 16 = 0
+    requires start_ctr + len(dst) div 16 < 2**64
+    may change dst
+    may use 96 bytes of stack
+    may use avx, avx512
+    may reveal len(dst)
+    ensures every k in 0..<len(dst) has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, txt in [("xarm.acc", arm_acc), ("xx86.acc", x86_acc)]:
+                with open(os.path.join(tmp, nm), "w") as f: f.write(txt)
+            cid_arm = accord1.ident(arm_acc)
+            cid_x86 = accord1.ident(x86_acc)
+            src0, _ = accord1.source(f'extern "C" fn f(cv, block, block_len, start_ctr, flags, dst) = "{cid_arm}" {{}}\n', [tmp])
+            xof_fn = [l.split()[2].split("(")[0] for l in src0.splitlines() if l.startswith("spec fn compress_xof_")][0]
+            ode_arm = f"""
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+fn one_xof(cv: [8]u32, block: [64]u8, block_len: u64, ctr: u64, flags: u64, out dst: [16]u32)
+    ensures dst == {xof_fn}(cv, block, u8(block_len), ctr, u8(flags))
+    stack(0)
+{{
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(ctr, (block_len & 255) + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}}
+
+extern "C" fn xof_seq_neon(cv, block, block_len, start_ctr, flags, dst) = "{cid_arm}" {{
+    let nblocks: u64 = dst.len >> 4
+    var i: u64 := 0
+    while (i << 4) + 16 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, block_len, start_ctr + k div 16, flags)[k mod 16]
+        decreases nblocks - i
+    {{
+        one_xof(cv, block, block_len, start_ctr + i, flags, out dst + (i << 6))
+        i := i + 1
+    }}
+}}
+"""
+            ode_x86 = f"""
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+fn one_xof(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [16]u32)
+    ensures dst == {xof_fn}(cv, block, u8(len_flags), ctr, u8(len_flags >> 8))
+    needs(avx, avx512)
+    stack(0)
+{{
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    let blen: u64 = len_flags & 255
+    let flgs: u64 = (len_flags >> 8) & 255
+    var v3: u32x4 := vec.pack_u64x2(ctr, blen + (flgs << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}}
+
+extern "C" fn xof_seq_avx512(cv, block, len_flags, start_ctr, dst) = "{cid_x86}" {{
+    let nblocks: u64 = dst.len >> 4
+    var i: u64 := 0
+    while (i << 4) + 16 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
+        decreases nblocks - i
+    {{
+        one_xof(cv, block, len_flags, start_ctr + i, out dst + (i << 6))
+        i := i + 1
+    }}
+}}
+"""
+            for tgt, src_txt in [("arm64", ode_arm), ("x86_64", ode_x86)]:
+                p = os.path.join(tmp, f"xof_{tgt}.ode")
+                with open(p, "w") as f: f.write(src_txt)
+                cmd = [sys.executable, os.path.join(HERE, "ode_tool.py"), "check", p, "--target", tgt, "--verifier", "both", "--store", tmp, "--store", fast_dir, "--store", lib_dir]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, (tgt, r.stdout, r.stderr))
+                self.assertIn("shown:", r.stdout + r.stderr)
+            # Causal refusal: wrong counter in loop body must be refused.
+            bad_ode = os.path.join(tmp, "xof_bad.ode")
+            with open(bad_ode, "w") as f: f.write(ode_arm.replace("start_ctr + i,", "start_ctr + i + 1,", 1))
+            r_bad = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", bad_ode, "--target", "arm64", "--verifier", "both", "--store", tmp, "--store", fast_dir, "--store", lib_dir], capture_output=True, text=True)
+            self.assertNotEqual(r_bad.returncode, 0, "wrong counter in XOF loop must be refused")
+            # Causal refusals in restates: dropping counter overflow bound or mutating div/mod stride.
+            sys.path.insert(0, os.path.join(root, "proof-core"))
+            import accord1_random
+            old_restated = accord1_random.restated(x86_acc)
+            good_lean, good_rust = accord1_random.compared(accord1.bundle(x86_acc), old_restated)
+            self.assertEqual(accord1_random.answer(good_lean), "the same contract", good_lean)
+            self.assertEqual(accord1_random.answer(good_rust), "the same contract", good_rust)
+            for label, old, new in [
+                ("drop_ctr_bound", "requires start_ctr + len(dst) div 16 < 2**64", "requires len(dst) >= 0"),
+                ("bad_xof_stride", "k div 16", "k div 8"),
+                ("bad_xof_mod", "k mod 16", "k mod 8"),
+            ]:
+                bad_txt = x86_acc.replace(old, new, 1)
+                self.assertNotEqual(bad_txt, x86_acc, label)
+                got_lean, got_rust = accord1_random.compared(accord1.bundle(bad_txt), old_restated)
+                self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
+                self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
+
 
 if __name__ == "__main__":
     unittest.main()

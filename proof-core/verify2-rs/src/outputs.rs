@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
+use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, FactList, Int, Row};
 use crate::expr::{
     as_num_with, by_cases, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, holds_spec, has_seq_held, nonneg, pop_words, read_array, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
+    eval_sexpr_num, expand_eq, find_out_run, holds_spec, has_seq_held, nonneg, pop_words, read_array, row_plain_eq, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
     NO_NUMBER,
 };
 use crate::lists::{each_of, each_parts, in_order, is_each, Each, ANY, BYTES};
@@ -17,6 +17,84 @@ use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{sexpr_is_num, FnCtx, RegionLen, SpecVal, SymState};
 
 pub const NO_LIST: &str = "an `ensures`: no list made thing by thing";
+
+/// Two symbolic values that denote the same semantic value under `facts`. (`Core.SVal.sameAs`)
+fn sval_same_as(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
+    match (a, b) {
+        (SpecVal::Row(r1), SpecVal::Row(r2)) => row_plain_eq(facts, r1, r2),
+        _ => a == b,
+    }
+}
+
+/// Two specification expressions that evaluate identically in `(env1, env2)` under `facts`, up to alpha-renaming. (`Core.SExpr.sameAs`)
+fn sexpr_same_as(
+    facts: &FactList,
+    env1: &[(String, SpecVal)],
+    env2: &[(String, SpecVal)],
+    pairs: &[(&str, &str)],
+    e1: &SExpr,
+    e2: &SExpr,
+) -> bool {
+    let (Some(i1), Some(i2)) = (e1.as_list(), e2.as_list()) else { return false };
+    let (Some(t1), Some(t2)) = (i1.first().and_then(|v| v.as_atom()), i2.first().and_then(|v| v.as_atom())) else { return false };
+    if t1 != t2 {
+        return false;
+    }
+    let rec = |a: &SExpr, b: &SExpr, ps: &[(&str, &str)]| sexpr_same_as(facts, env1, env2, ps, a, b);
+    let rec_bind = |x1: &SExpr, x2: &SExpr, b1: &SExpr, b2: &SExpr| -> bool {
+        let (Some(a), Some(b)) = (x1.as_atom(), x2.as_atom()) else { return false };
+        let mut np = Vec::with_capacity(pairs.len() + 1);
+        np.push((a, b));
+        np.extend_from_slice(pairs);
+        rec(b1, b2, &np)
+    };
+    match t1 {
+        "num" => i1.len() == 2 && i2.len() == 2 && i1[1] == i2[1],
+        "nil" => i1.len() == 1 && i2.len() == 1,
+        "name" => {
+            if i1.len() != 2 || i2.len() != 2 {
+                return false;
+            }
+            let (Some(x), Some(y)) = (i1[1].as_atom(), i2[1].as_atom()) else { return false };
+            if let Some(&(a, b)) = pairs.iter().find(|&&(a, b)| a == x || b == y) {
+                a == x && b == y
+            } else {
+                let lv = env1.iter().find(|(k, _)| k == x).map(|(_, val)| val);
+                let mv = env2.iter().find(|(k, _)| k == y).map(|(_, val)| val);
+                match (lv, mv) {
+                    (Some(v1), Some(v2)) => sval_same_as(facts, v1, v2),
+                    (None, None) => true,
+                    _ => false,
+                }
+            }
+        }
+        "bin" => i1.len() == 4 && i2.len() == 4 && i1[1] == i2[1] && rec(&i1[2], &i2[2], pairs) && rec(&i1[3], &i2[3], pairs),
+        "ifx" | "slice" => {
+            i1.len() == 4 && i2.len() == 4 && rec(&i1[1], &i2[1], pairs) && rec(&i1[2], &i2[2], pairs) && rec(&i1[3], &i2[3], pairs)
+        }
+        "index" | "cons" => i1.len() == 3 && i2.len() == 3 && rec(&i1[1], &i2[1], pairs) && rec(&i1[2], &i2[2], pairs),
+        "call" => {
+            i1.len() >= 2 && i1.len() == i2.len() && i1[1] == i2[1] && i1[2..].iter().zip(&i2[2..]).all(|(a, b)| rec(a, b, pairs))
+        }
+        "list" | "with" => i1.len() == i2.len() && i1[1..].iter().zip(&i2[1..]).all(|(a, b)| rec(a, b, pairs)),
+        "let" => i1.len() == 4 && i2.len() == 4 && rec(&i1[2], &i2[2], pairs) && rec_bind(&i1[1], &i2[1], &i1[3], &i2[3]),
+        "each" => {
+            i1.len() == 5
+                && i2.len() == 5
+                && rec(&i1[3], &i2[3], pairs)
+                && rec(&i1[4], &i2[4], pairs)
+                && rec_bind(&i1[2], &i2[2], &i1[1], &i2[1])
+        }
+        _ => false,
+    }
+}
+
+/// `l` evaluates to the same elements as `m` on `0 ..< m.count`. (`Core.Each.sameAs`)
+fn each_same_as(facts: &FactList, l: &Each, m: &Each) -> bool {
+    l.elem == m.elem
+        && m.count <= l.count
+        && sexpr_same_as(facts, &l.env, &m.env, &[(l.x.as_str(), m.x.as_str())], &l.body, &m.body)
+}
 
 /// An array is said to hold a list made thing by thing.
 pub struct Listed {
@@ -104,7 +182,7 @@ impl Listed {
         let last = (!ends_there).then(|| Owed::Element(z.clone()));
         let start = r_const(self.start.clone());
         let lists = p.says.iter().filter_map(|x| x.list(ctx)).collect::<Vec<_>>();
-        if lists.iter().any(|(l, at)| *l == self.each && **at == start) {
+        if lists.iter().any(|(l, at)| each_same_as(&st.facts, l, &self.each) && **at == start) {
             return Ok(last.into_iter().collect());
         }
         let alike = lists.into_iter().find(|(l, at)| {
