@@ -1,3 +1,4 @@
+use sri = "ubfzcx67ahcajzwis6fxpqk7x2ah2qybswpel57lf4moswng5ehq"
 use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
 use n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
 
@@ -39,7 +40,7 @@ extern "C" fn hash_8_parents_neon(src, key, flags, dst) = "w2qlfu4vlt4v3ventsurm
     let f4: u32x4 = bcast_word(u32(flags & 255))
     s.u32x4(176) := f4
     s.u32x4(368) := f4
-    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    sri.rounds8_sri(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
     // Half 0 (lanes 0..3)
     var a0: u32x4 := s.u32x4(0) ^ s.u32x4(64)
     var a1: u32x4 := s.u32x4(16) ^ s.u32x4(80)

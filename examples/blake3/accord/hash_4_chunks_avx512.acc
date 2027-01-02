@@ -92,36 +92,41 @@ definition chain_chunk(cv: [8]u32, src: []u8, k: int, counter: u64, f_first: u8,
     requires 64 * k <= len(src)
     decreases k
 
-definition bcast4(key: [8]u32) =
-    [key[0], key[0], key[0], key[0], key[1], key[1], key[1], key[1], key[2], key[2], key[2], key[2], key[3], key[3], key[3], key[3], key[4], key[4], key[4], key[4], key[5], key[5], key[5], key[5], key[6], key[6], key[6], key[6], key[7], key[7], key[7], key[7]]
+definition bcast4h(key: [8]u32) =
+    [key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3],
+     key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3],
+     key[4], key[5], key[6], key[7], key[4], key[5], key[6], key[7],
+     key[4], key[5], key[6], key[7], key[4], key[5], key[6], key[7]]
 
-definition step4_t(cv: [32]u32, src: [3136]u8, ctr: u64, flags: u8) =
+definition step4h(cv: [32]u32, src: [3136]u8, ctr: u64, flags: u8) =
     list k in 0..<32 of
         compress_cv(
-            [cv[k mod 4], cv[4 + k mod 4], cv[8 + k mod 4], cv[12 + k mod 4],
-             cv[16 + k mod 4], cv[20 + k mod 4], cv[24 + k mod 4], cv[28 + k mod 4]],
-            src[1024 * (k mod 4)..<1024 * (k mod 4) + 64],
-            64, (ctr + k mod 4) mod 2**64, flags
-        )[k div 4]
+            [cv[4 * ((k mod 16) div 4)], cv[4 * ((k mod 16) div 4) + 1],
+             cv[4 * ((k mod 16) div 4) + 2], cv[4 * ((k mod 16) div 4) + 3],
+             cv[16 + 4 * ((k mod 16) div 4)], cv[16 + 4 * ((k mod 16) div 4) + 1],
+             cv[16 + 4 * ((k mod 16) div 4) + 2], cv[16 + 4 * ((k mod 16) div 4) + 3]],
+            src[1024 * ((k mod 16) div 4)..<1024 * ((k mod 16) div 4) + 64],
+            64, (ctr + (k mod 16) div 4) mod 2**64, flags
+        )[4 * (k div 16) + k mod 4]
 
-definition chain4_mid(cv: [32]u32, src: [4096]u8, b: int, ctr: u64, flags: u8) =
+definition chain4h_mid(cv: [32]u32, src: [4096]u8, b: int, ctr: u64, flags: u8) =
     if b = 0 then cv
-    else step4_t(chain4_mid(cv, src, b - 1, ctr, flags), src[64 * b..<64 * b + 3136], ctr, flags)
+    else step4h(chain4h_mid(cv, src, b - 1, ctr, flags), src[64 * b..<64 * b + 3136], ctr, flags)
     requires 0 <= b
     requires 64 * b <= 896
     decreases b
 
-definition chunks4_out(key: [8]u32, src: [4096]u8, ctr: u64, flags: u8) =
-    list k in 0..<32 of t1[4 * (k mod 8) + k div 8]
-    where t0 = step4_t(bcast4(key), src[0..<3136], ctr, flags bitor 1)
-          t  = chain4_mid(t0, src, 14, ctr, flags)
-          t1 = step4_t(t, src[960..<4096], ctr, flags bitor 2)
+definition chunks4h_out(key: [8]u32, src: [4096]u8, ctr: u64, flags: u8) =
+    list k in 0..<32 of t1[16 * ((k mod 8) div 4) + 4 * (k div 8) + k mod 4]
+    where t0 = step4h(bcast4h(key), src[0..<3136], ctr, flags bitor 1)
+          t  = chain4h_mid(t0, src, 14, ctr, flags)
+          t1 = step4h(t, src[960..<4096], ctr, flags bitor 2)
 
 procedure spec
     takes src: [4096]u8, key: [8]u32, start_ctr: u64, flags: u8, dst: [32]u32
-    requires start_ctr + 32 div 8 < 2**64
+    requires start_ctr + 4 < 2**64
     may change dst
     may reveal start_ctr, flags
-    may use 960 bytes of stack
+    may use 256 bytes of stack
     may use avx, avx512
-    ensures dst = chunks4_out(key, src, start_ctr, flags)
+    ensures dst = chunks4h_out(key, src, start_ctr, flags)

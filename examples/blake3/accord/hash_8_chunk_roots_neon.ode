@@ -1,3 +1,4 @@
+use sri = "ubfzcx67ahcajzwis6fxpqk7x2ah2qybswpel57lf4moswng5ehq"
 use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
 use n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
 
@@ -38,7 +39,7 @@ fn first_step8_r(key: [8]u32, src: [7232]u8, flags: u64, out cv: [64]u32)
     s.u32x4(160) := n64; s.u32x4(352) := n64
     let f4: u32x4 = bcast_word(u32((flags & 255) | 1))
     s.u32x4(176) := f4; s.u32x4(368) := f4
-    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    sri.rounds8_sri(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
     unroll i in 0..4 {
         cv.u32x4(32 * i) := s.u32x4(16 * i) ^ s.u32x4(64 + 16 * i)
         cv.u32x4(32 * i + 16) := s.u32x4(192 + 16 * i) ^ s.u32x4(256 + 16 * i)
@@ -79,7 +80,7 @@ fn do_step8_r(mut cv: [64]u32, src: [7232]u8, flags: u64)
     s.u32x4(160) := n64; s.u32x4(352) := n64
     let f4: u32x4 = bcast_word(u32(flags & 255))
     s.u32x4(176) := f4; s.u32x4(368) := f4
-    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    sri.rounds8_sri(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
     unroll i in 0..4 {
         cv.u32x4(32 * i) := s.u32x4(16 * i) ^ s.u32x4(64 + 16 * i)
         cv.u32x4(32 * i + 16) := s.u32x4(192 + 16 * i) ^ s.u32x4(256 + 16 * i)

@@ -1,3 +1,4 @@
+use sri = "ubfzcx67ahcajzwis6fxpqk7x2ah2qybswpel57lf4moswng5ehq"
 use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
@@ -140,7 +141,7 @@ fn xof8_neon(cv: [8]u32, block: [64]u8, len_flags: u64, start_ctr: u64, out dst:
     let f4: u32x4  = bcast_word8(u32((len_flags >> 8) & 255))
     s.u32x4(160) := bl4; s.u32x4(352) := bl4
     s.u32x4(176) := f4;  s.u32x4(368) := f4
-    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    sri.rounds8_sri(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
     var a0: u32x4 := s.u32x4(0) ^ s.u32x4(64)
     var a1: u32x4 := s.u32x4(16) ^ s.u32x4(80)
     var a2: u32x4 := s.u32x4(32) ^ s.u32x4(96)

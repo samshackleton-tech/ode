@@ -1,0 +1,141 @@
+inline fn g_half16(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16, mx: u32x16, my: u32x16) {
+    a := a +% mx
+    a := a +% b
+    d := d ^ a; d := vprord(d, 16)
+    c := c +% d
+    b := b ^ c; b := vprord(b, 12)
+    a := a +% my
+    a := a +% b
+    d := d ^ a; d := vprord(d, 8)
+    c := c +% d
+    b := b ^ c; b := vprord(b, 7)
+}
+
+inline fn permute_msg16(mut m0: u32x16, mut m1: u32x16, mut m2: u32x16, mut m3: u32x16) {
+    let ab: u32x16 = shufps(m0, m1, 0xd9)
+    let ac: u32x16 = unpackhi32(m0, m2)
+    let s_da: u32x16 = shufps(m3, m0, 0x03)
+    let da: u32x16 = shufps(m3, s_da, 0x89)
+    m0 := shuf32(ab, 0x78)
+    let db: u32x16 = unpacklo32(m3, m1)
+    let bc: u32x16 = shufps(m1, m2, 0x02)
+    m1 := shufps(ac, da, 0xb6)
+    let cd: u32x16 = shufps(m2, m3, 0x9d)
+    m2 := shufps(db, cd, 0x94)
+    m3 := shufps(cd, bc, 0x8c)
+}
+
+inline fn rounds16_h(mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+                     b0: u32x16, b1: u32x16, b2: u32x16, b3: u32x16) {
+    var m0: u32x16 := shufps(b0, b1, 0x88)
+    var m1: u32x16 := shufps(b0, b1, 0xdd)
+    var m2: u32x16 := shuf32(shufps(b2, b3, 0x88), 0x93)
+    var m3: u32x16 := shuf32(shufps(b2, b3, 0xdd), 0x93)
+    unroll r in 0..7 {
+        g_half16(v0, v1, v2, v3, m0, m1)
+        v0 := shuf32(v0, 0x93)
+        v3 := shuf32(v3, 0x4e)
+        v2 := shuf32(v2, 0x39)
+        g_half16(v0, v1, v2, v3, m2, m3)
+        v0 := shuf32(v0, 0x39)
+        v3 := shuf32(v3, 0x4e)
+        v2 := shuf32(v2, 0x93)
+        if r < 6 {
+            permute_msg16(m0, m1, m2, m3)
+        }
+    }
+}
+
+inline fn make_iv16() -> u32x16 {
+    let i0: u32x16 = broadcast_u32x16(0x6A09E667)
+    let i1: u32x16 = broadcast_u32x16(0xBB67AE85)
+    let i2: u32x16 = broadcast_u32x16(0x3C6EF372)
+    let i3: u32x16 = broadcast_u32x16(0xA54FF53A)
+    return unpacklo64(unpacklo32(i0, i1), unpacklo32(i2, i3))
+}
+
+inline fn g_half16_2(
+    mut a0: u32x16, mut b0: u32x16, mut c0: u32x16, mut d0: u32x16, mx0: u32x16, my0: u32x16,
+    mut a1: u32x16, mut b1: u32x16, mut c1: u32x16, mut d1: u32x16, mx1: u32x16, my1: u32x16,
+) {
+    a0 := a0 +% mx0; a1 := a1 +% mx1
+    a0 := a0 +% b0;  a1 := a1 +% b1
+    d0 := d0 ^ a0;   d1 := d1 ^ a1
+    d0 := vprord(d0, 16); d1 := vprord(d1, 16)
+    c0 := c0 +% d0;  c1 := c1 +% d1
+    b0 := b0 ^ c0;   b1 := b1 ^ c1
+    b0 := vprord(b0, 12); b1 := vprord(b1, 12)
+    a0 := a0 +% my0; a1 := a1 +% my1
+    a0 := a0 +% b0;  a1 := a1 +% b1
+    d0 := d0 ^ a0;   d1 := d1 ^ a1
+    d0 := vprord(d0, 8); d1 := vprord(d1, 8)
+    c0 := c0 +% d0;  c1 := c1 +% d1
+    b0 := b0 ^ c0;   b1 := b1 ^ c1
+    b0 := vprord(b0, 7); b1 := vprord(b1, 7)
+}
+
+inline fn rounds16_h2(
+    mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+    b0: u32x16, b1: u32x16, b2: u32x16, b3: u32x16,
+    mut w0: u32x16, mut w1: u32x16, mut w2: u32x16, mut w3: u32x16,
+    q0: u32x16, q1: u32x16, q2: u32x16, q3: u32x16,
+) {
+    var m0: u32x16 := shufps(b0, b1, 0x88)
+    var m1: u32x16 := shufps(b0, b1, 0xdd)
+    var m2: u32x16 := shuf32(shufps(b2, b3, 0x88), 0x93)
+    var m3: u32x16 := shuf32(shufps(b2, b3, 0xdd), 0x93)
+    var n0: u32x16 := shufps(q0, q1, 0x88)
+    var n1: u32x16 := shufps(q0, q1, 0xdd)
+    var n2: u32x16 := shuf32(shufps(q2, q3, 0x88), 0x93)
+    var n3: u32x16 := shuf32(shufps(q2, q3, 0xdd), 0x93)
+    unroll r in 0..7 {
+        g_half16_2(v0, v1, v2, v3, m0, m1, w0, w1, w2, w3, n0, n1)
+        v0 := shuf32(v0, 0x93); w0 := shuf32(w0, 0x93)
+        v3 := shuf32(v3, 0x4e); w3 := shuf32(w3, 0x4e)
+        v2 := shuf32(v2, 0x39); w2 := shuf32(w2, 0x39)
+        g_half16_2(v0, v1, v2, v3, m2, m3, w0, w1, w2, w3, n2, n3)
+        v0 := shuf32(v0, 0x39); w0 := shuf32(w0, 0x39)
+        v3 := shuf32(v3, 0x4e); w3 := shuf32(w3, 0x4e)
+        v2 := shuf32(v2, 0x93); w2 := shuf32(w2, 0x93)
+        if r < 6 {
+            permute_msg16(m0, m1, m2, m3)
+            permute_msg16(n0, n1, n2, n3)
+        }
+    }
+}
+
+extern "C" fn hash_8_parents_avx512(src, key, flags, dst) = "oni6pjcs7xxjcwuvdsqsupgpe2dwvxjnmmft4dvxuyfrx3t7dlmq" {
+    let r0: u32x16 = src.u32x16(0);   let r1: u32x16 = src.u32x16(64)
+    let r2: u32x16 = src.u32x16(128); let r3: u32x16 = src.u32x16(192)
+    let t0: u32x16 = shufi32x4(r0, r1, 0x44); let t1: u32x16 = shufi32x4(r0, r1, 0xee)
+    let t2: u32x16 = shufi32x4(r2, r3, 0x44); let t3: u32x16 = shufi32x4(r2, r3, 0xee)
+    let b0: u32x16 = shufi32x4(t0, t2, 0x88); let b1: u32x16 = shufi32x4(t0, t2, 0xdd)
+    let b2: u32x16 = shufi32x4(t1, t3, 0x88); let b3: u32x16 = shufi32x4(t1, t3, 0xdd)
+
+    let s0: u32x16 = src.u32x16(256); let s1: u32x16 = src.u32x16(320)
+    let s2: u32x16 = src.u32x16(384); let s3: u32x16 = src.u32x16(448)
+    let u0: u32x16 = shufi32x4(s0, s1, 0x44); let u1: u32x16 = shufi32x4(s0, s1, 0xee)
+    let u2: u32x16 = shufi32x4(s2, s3, 0x44); let u3: u32x16 = shufi32x4(s2, s3, 0xee)
+    let q0: u32x16 = shufi32x4(u0, u2, 0x88); let q1: u32x16 = shufi32x4(u0, u2, 0xdd)
+    let q2: u32x16 = shufi32x4(u1, u3, 0x88); let q3: u32x16 = shufi32x4(u1, u3, 0xdd)
+
+    let k0: u32x16 = broadcast_u32x16(key[0]); let k1: u32x16 = broadcast_u32x16(key[1])
+    let k2: u32x16 = broadcast_u32x16(key[2]); let k3: u32x16 = broadcast_u32x16(key[3])
+    var v0: u32x16 := unpacklo64(unpacklo32(k0, k1), unpacklo32(k2, k3))
+    let k4: u32x16 = broadcast_u32x16(key[4]); let k5: u32x16 = broadcast_u32x16(key[5])
+    let k6: u32x16 = broadcast_u32x16(key[6]); let k7: u32x16 = broadcast_u32x16(key[7])
+    var v1: u32x16 := unpacklo64(unpacklo32(k4, k5), unpacklo32(k6, k7))
+    var v2: u32x16 := make_iv16()
+    let z0: u32x16 = zeros_u32x16()
+    let v_bl: u32x16 = broadcast_u32x16(64)
+    let v_fl: u32x16 = broadcast_u32x16(flags & 255)
+    var v3: u32x16 := unpacklo64(z0, unpacklo32(v_bl, v_fl))
+    var w0: u32x16 := v0; var w1: u32x16 := v1; var w2: u32x16 := v2; var w3: u32x16 := v3
+    rounds16_h2(v0, v1, v2, v3, b0, b1, b2, b3, w0, w1, w2, w3, q0, q1, q2, q3)
+    v0 := v0 ^ v2; v1 := v1 ^ v3
+    w0 := w0 ^ w2; w1 := w1 ^ w3
+    let d01: u32x16 = shufi32x4(v0, v1, 0x44); let d23: u32x16 = shufi32x4(v0, v1, 0xee)
+    dst.u32x16(0)   := shufi32x4(d01, d01, 0xd8); dst.u32x16(64)  := shufi32x4(d23, d23, 0xd8)
+    let e01: u32x16 = shufi32x4(w0, w1, 0x44); let e23: u32x16 = shufi32x4(w0, w1, 0xee)
+    dst.u32x16(128) := shufi32x4(e01, e01, 0xd8); dst.u32x16(192) := shufi32x4(e23, e23, 0xd8)
+}

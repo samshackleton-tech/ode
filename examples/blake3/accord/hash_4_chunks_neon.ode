@@ -1,67 +1,47 @@
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 use b3n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+use sri = "ubfzcx67ahcajzwis6fxpqk7x2ah2qybswpel57lf4moswng5ehq"
+
+inline fn cols4_sri(out m: [256]u8, src: [3136]u8) {
+    unroll k in 0..4 {
+        var x0: u32x4 := src.u32x4(16 * k)
+        var x1: u32x4 := src.u32x4(1024 + 16 * k)
+        var x2: u32x4 := src.u32x4(2048 + 16 * k)
+        var x3: u32x4 := src.u32x4(3072 + 16 * k)
+        b3n4.transpose4(x0, x1, x2, x3)
+        m.u32x4(64 * k) := x0
+        m.u32x4(64 * k + 16) := x1
+        m.u32x4(64 * k + 32) := x2
+        m.u32x4(64 * k + 48) := x3
+    }
+}
 
 fn first_step4(key: [8]u32, src: [3136]u8, ctr: u64, flags: u64, out cv: [32]u32)
     requires ctr + 4 < 18446744073709551616
     ensures cv == step4_t_dnimdleo(bcast4_aacsgawf(key), src, ctr, u8(flags) | 1)
-    stack(320)
+    stack(384)
 {
-    var m0: u32x4 := src.u32x4(0)
-    var m1: u32x4 := src.u32x4(1024)
-    var m2: u32x4 := src.u32x4(2048)
-    var m3: u32x4 := src.u32x4(3072)
-    b3n4.transpose4(m0, m1, m2, m3)
-
-    var m4: u32x4 := src.u32x4(16)
-    var t5: u32x4 := src.u32x4(1040)
-    var t6: u32x4 := src.u32x4(2064)
-    var t7: u32x4 := src.u32x4(3088)
-    b3n4.transpose4(m4, t5, t6, t7)
-    frame let b5: u32x4 = t5
-    frame let b6: u32x4 = t6
-    frame let b7: u32x4 = t7
-
-    var t8: u32x4 := src.u32x4(32)
-    var t9: u32x4 := src.u32x4(1056)
-    var t10: u32x4 := src.u32x4(2080)
-    var t11: u32x4 := src.u32x4(3104)
-    b3n4.transpose4(t8, t9, t10, t11)
-    frame let b8: u32x4 = t8
-    frame let b9: u32x4 = t9
-    frame let b10: u32x4 = t10
-    frame let b11: u32x4 = t11
-
-    var t12: u32x4 := src.u32x4(48)
-    var t13: u32x4 := src.u32x4(1072)
-    var t14: u32x4 := src.u32x4(2096)
-    var t15: u32x4 := src.u32x4(3120)
-    b3n4.transpose4(t12, t13, t14, t15)
-    frame let b12: u32x4 = t12
-    frame let b13: u32x4 = t13
-    frame let b14: u32x4 = t14
-    frame let b15: u32x4 = t15
-    var v0: u32x4 := b3n4.bcast32(key[0])
-    var v1: u32x4 := b3n4.bcast32(key[1])
-    var v2: u32x4 := b3n4.bcast32(key[2])
-    var v3: u32x4 := b3n4.bcast32(key[3])
-    var v4: u32x4 := b3n4.bcast32(key[4])
-    var v5: u32x4 := b3n4.bcast32(key[5])
-    var v6: u32x4 := b3n4.bcast32(key[6])
-    var v7: u32x4 := b3n4.bcast32(key[7])
-    var v8: u32x4 := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
-    var v9: u32x4 := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
-    var v10: u32x4 := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
-    var v11: u32x4 := vec.const_u32x4(0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A)
+    var m: [256]u8 align(16)
+    cols4_sri(out m, src)
+    var v0: u32x4 := sri.bcast_word(key[0])
+    var v1: u32x4 := sri.bcast_word(key[1])
+    var v2: u32x4 := sri.bcast_word(key[2])
+    var v3: u32x4 := sri.bcast_word(key[3])
+    var v4: u32x4 := sri.bcast_word(key[4])
+    var v5: u32x4 := sri.bcast_word(key[5])
+    var v6: u32x4 := sri.bcast_word(key[6])
+    var v7: u32x4 := sri.bcast_word(key[7])
+    var v8: u32x4 := sri.all4(0x6A09E667)
+    var v9: u32x4 := sri.all4(0xBB67AE85)
+    var v10: u32x4 := sri.all4(0x3C6EF372)
+    var v11: u32x4 := sri.all4(0xA54FF53A)
     let cx: u32x4 = vec.pack_u64x2(ctr, ctr + 1)
     let cy: u32x4 = vec.pack_u64x2(ctr + 2, ctr + 3)
     var v12: u32x4 := uzp1_32(cx, cy)
     var v13: u32x4 := uzp2_32(cx, cy)
-    var v14: u32x4 := vec.const_u32x4(64, 64, 64, 64)
-    let f: u64 = (flags & 255) | 1
-    let f64: u64 = f | (f << 32)
-    var v15: u32x4 := vec.pack_u64x2(f64, f64)
-    b3n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-                 m0, m1, m2, m3, m4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15)
+    var v14: u32x4 := sri.all4(64)
+    var v15: u32x4 := sri.bcast_word(u32((flags & 255) | 1))
+    sri.rounds4_sri(m, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
     cv.u32x4(0) := v0 ^ v8; cv.u32x4(16) := v1 ^ v9; cv.u32x4(32) := v2 ^ v10; cv.u32x4(48) := v3 ^ v11
     cv.u32x4(64) := v4 ^ v12; cv.u32x4(80) := v5 ^ v13; cv.u32x4(96) := v6 ^ v14; cv.u32x4(112) := v7 ^ v15
 }
@@ -69,70 +49,31 @@ fn first_step4(key: [8]u32, src: [3136]u8, ctr: u64, flags: u64, out cv: [32]u32
 fn step4(mut cv: [32]u32, src: [3136]u8, ctr: u64, flags: u64)
     requires ctr + 4 < 18446744073709551616
     ensures cv == step4_t_dnimdleo(old(cv), src, ctr, u8(flags))
-    stack(320)
+    stack(384)
 {
-    var m0: u32x4 := src.u32x4(0)
-    var m1: u32x4 := src.u32x4(1024)
-    var m2: u32x4 := src.u32x4(2048)
-    var m3: u32x4 := src.u32x4(3072)
-    b3n4.transpose4(m0, m1, m2, m3)
-
-    var m4: u32x4 := src.u32x4(16)
-    var t5: u32x4 := src.u32x4(1040)
-    var t6: u32x4 := src.u32x4(2064)
-    var t7: u32x4 := src.u32x4(3088)
-    b3n4.transpose4(m4, t5, t6, t7)
-    frame let b5: u32x4 = t5
-    frame let b6: u32x4 = t6
-    frame let b7: u32x4 = t7
-
-    var t8: u32x4 := src.u32x4(32)
-    var t9: u32x4 := src.u32x4(1056)
-    var t10: u32x4 := src.u32x4(2080)
-    var t11: u32x4 := src.u32x4(3104)
-    b3n4.transpose4(t8, t9, t10, t11)
-    frame let b8: u32x4 = t8
-    frame let b9: u32x4 = t9
-    frame let b10: u32x4 = t10
-    frame let b11: u32x4 = t11
-
-    var t12: u32x4 := src.u32x4(48)
-    var t13: u32x4 := src.u32x4(1072)
-    var t14: u32x4 := src.u32x4(2096)
-    var t15: u32x4 := src.u32x4(3120)
-    b3n4.transpose4(t12, t13, t14, t15)
-    frame let b12: u32x4 = t12
-    frame let b13: u32x4 = t13
-    frame let b14: u32x4 = t14
-    frame let b15: u32x4 = t15
-    var v0: u32x4 := cv.u32x4(0)
-    var v1: u32x4 := cv.u32x4(16)
-    var v2: u32x4 := cv.u32x4(32)
-    var v3: u32x4 := cv.u32x4(48)
-    var v4: u32x4 := cv.u32x4(64)
-    var v5: u32x4 := cv.u32x4(80)
-    var v6: u32x4 := cv.u32x4(96)
-    var v7: u32x4 := cv.u32x4(112)
-    var v8: u32x4 := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
-    var v9: u32x4 := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
-    var v10: u32x4 := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
-    var v11: u32x4 := vec.const_u32x4(0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A)
+    var m: [256]u8 align(16)
+    cols4_sri(out m, src)
+    var v0: u32x4 := cv.u32x4(0); var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := cv.u32x4(32); var v3: u32x4 := cv.u32x4(48)
+    var v4: u32x4 := cv.u32x4(64); var v5: u32x4 := cv.u32x4(80)
+    var v6: u32x4 := cv.u32x4(96); var v7: u32x4 := cv.u32x4(112)
+    var v8: u32x4 := sri.all4(0x6A09E667)
+    var v9: u32x4 := sri.all4(0xBB67AE85)
+    var v10: u32x4 := sri.all4(0x3C6EF372)
+    var v11: u32x4 := sri.all4(0xA54FF53A)
     let cx: u32x4 = vec.pack_u64x2(ctr, ctr + 1)
     let cy: u32x4 = vec.pack_u64x2(ctr + 2, ctr + 3)
     var v12: u32x4 := uzp1_32(cx, cy)
     var v13: u32x4 := uzp2_32(cx, cy)
-    var v14: u32x4 := vec.const_u32x4(64, 64, 64, 64)
-    let f: u64 = flags & 255
-    let f64: u64 = f | (f << 32)
-    var v15: u32x4 := vec.pack_u64x2(f64, f64)
-    b3n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-                 m0, m1, m2, m3, m4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15)
+    var v14: u32x4 := sri.all4(64)
+    var v15: u32x4 := sri.bcast_word(u32(flags & 255))
+    sri.rounds4_sri(m, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
     cv.u32x4(0) := v0 ^ v8; cv.u32x4(16) := v1 ^ v9; cv.u32x4(32) := v2 ^ v10; cv.u32x4(48) := v3 ^ v11
     cv.u32x4(64) := v4 ^ v12; cv.u32x4(80) := v5 ^ v13; cv.u32x4(96) := v6 ^ v14; cv.u32x4(112) := v7 ^ v15
 }
 
 extern "C" fn hash_4_chunks_neon(src, key, start_ctr, flags, dst) = "zh75tgwdrjz4vio2n6j5kmdesvpf237yirdynvaiurxyvsvow45q" {
-    var cv: [32]u32
+    var cv: [32]u32 align(16)
     first_step4(key, src + 0, start_ctr, flags, out cv)
     var b: u64 := 0
     while b < 14
@@ -144,18 +85,14 @@ extern "C" fn hash_4_chunks_neon(src, key, start_ctr, flags, dst) = "zh75tgwdrjz
         b := b + 1
     }
     step4(mut cv, src + 960, start_ctr, (flags & 255) | 2)
-    var v0: u32x4 := cv.u32x4(0)
-    var v1: u32x4 := cv.u32x4(16)
-    var v2: u32x4 := cv.u32x4(32)
-    var v3: u32x4 := cv.u32x4(48)
-    var v4: u32x4 := cv.u32x4(64)
-    var v5: u32x4 := cv.u32x4(80)
-    var v6: u32x4 := cv.u32x4(96)
-    var v7: u32x4 := cv.u32x4(112)
-    b3n4.transpose4(v0, v1, v2, v3)
-    b3n4.transpose4(v4, v5, v6, v7)
-    dst.u32x4(0) := v0; dst.u32x4(16) := v4
-    dst.u32x4(32) := v1; dst.u32x4(48) := v5
-    dst.u32x4(64) := v2; dst.u32x4(80) := v6
-    dst.u32x4(96) := v3; dst.u32x4(112) := v7
+    var a0: u32x4 := cv.u32x4(0); var a1: u32x4 := cv.u32x4(16)
+    var a2: u32x4 := cv.u32x4(32); var a3: u32x4 := cv.u32x4(48)
+    b3n4.transpose4(a0, a1, a2, a3)
+    var c0: u32x4 := cv.u32x4(64); var c1: u32x4 := cv.u32x4(80)
+    var c2: u32x4 := cv.u32x4(96); var c3: u32x4 := cv.u32x4(112)
+    b3n4.transpose4(c0, c1, c2, c3)
+    dst.u32x4(0) := a0; dst.u32x4(16) := c0
+    dst.u32x4(32) := a1; dst.u32x4(48) := c1
+    dst.u32x4(64) := a2; dst.u32x4(80) := c2
+    dst.u32x4(96) := a3; dst.u32x4(112) := c3
 }
