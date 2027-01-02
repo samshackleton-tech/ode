@@ -1650,7 +1650,7 @@ private theorem has_ctr_div1024 {defs : List Definition} {E0 : Env} {c : Nat}
   have hu : (UInt64.ofNat c).toNat = c % 2 ^ 64 := by simp
   simp only [Op.apply, show (0 : Int) < (2 ^ 64 : Nat) by decide, ite_true, fmod_nat, Nat.toUInt64, hu]
 
-private theorem has_or {defs : List Definition} {E : Env} {a b : Expr} {ba bb : Bool}
+theorem has_or {defs : List Definition} {E : Env} {a b : Expr} {ba bb : Bool}
     (ha : Has defs E a (.bool ba)) (hb : Has defs E b (.bool bb)) :
     Has defs E (.op .or a b) (.bool (ba || bb)) := by
   obtain ⟨fa, hfa⟩ := ha; obtain ⟨fb, hfb⟩ := hb
@@ -1674,7 +1674,7 @@ private theorem has_slice_fixed {defs : List Definition} {E0 : Env} {src : List 
   have h := hP1.index hrng (slice_bytes (by omega) hfit)
   rwa [Nat.add_sub_cancel_left] at h
 
-private theorem leaf_treeGo_eq (key : Vector UInt32 8) (mode : UInt32) (src : List UInt8)
+theorem leaf_treeGo_eq (key : Vector UInt32 8) (mode : UInt32) (src : List UInt8)
     (c n : Nat) (hn : n ≤ 1024) (hfit : 1024 * c + n ≤ src.length)
     (hwhole : (n % 1024 = 0 ∧ 0 < n) ∨ 1024 * c + n = src.length)
     (hsome : 0 < n ∨ c = 0) :
