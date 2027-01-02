@@ -628,13 +628,27 @@ def parameters (defs : List Definition) (fuel : Nat) (off : Expr → SExpr → O
     | _, _ => none
   | _, _, _, _, _ => none
 
+/-- Is `r` (a `requires` of a definition, with `as` put in) sure to hold where `K` holds and each `a ∈ as` has a value? -/
+def metArg (K : Known) (ps : List Kind) (as : List Expr) (r : Expr) : Bool :=
+  let isNum (e : Expr) : Bool := (ps.zip as).any fun (k, a) => a == e && match k with | .int | .unsigned _ | .signed _ => true | _ => false
+  unfolded.met (some r) || match r with
+  | .op .le (.num 0) e => isNum e && natural K e
+  | .op .lt e b => isNum e && (K.given.contains (.op .lt e b) || match e, b.const with
+    | .op .mod _ m, some d => m.const.any fun c => 0 < c && c ≤ d
+    | .op .div x m, some d => natural K x && m.const.any fun c => 0 < c && K.given.any fun g => match g with
+      | .op .lt x' hi => x' == x && hi.const.any (· ≤ c * d)
+      | _ => false
+    | _, some d => K.given.any fun g => match g with | .op .lt e' hi => e' == e && hi.const.any (· ≤ d) | _ => false
+    | _, none => false)
+  | _ => false
+
 /-- What is known inside of the definition `k`, applied to `as`, and of the one that it is there, `f`, applied to `s`; and the two bodies. -/
 def innerArr (defs : List Definition) (olds : List Def) (fuel : Nat) (off : Expr → SExpr → Option Int) (shows : List Fact → Bool → Expr → Bool)
     (arr : Nat → Nat → Expr → SExpr → Bool) (K : Known) (k : Nat) (as : Expr) (f : String) (s : SExpr) :
     Option (Known × Expr × SExpr) :=
   match defs[k]?, as.toList, Ode.findDef olds f, args s with
   | some d, some as, some o, some ss =>
-    if !Ode.native f && d.requires.all fun r => unfolded.met (r.put as) then
+    if !Ode.native f && d.requires.all fun r => (r.put as).any (metArg K d.params as) then
       (parameters defs fuel off shows arr K 0 d.params as o.params ss).map fun names => ({ takes := d.params, names := names, here := d.names, old := false }, d.body, o.body)
     else none
   | _, _, _, _ => none
@@ -815,30 +829,6 @@ def gives (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (e
 
 /-! ## Arrays -/
 
-/-- Is `s` element `v0` of the list `e`, of `n` numbers of `w` bytes each? -/
-def elem (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (n w : Nat) : Nat → Expr → SExpr → Bool
-  | 0, _, _ => false
-  | depth + 1, e, s => match e, s with
-    | .ite c a b, .ifx t x y => c.fixed 0 && few t && [(true, x), (false, y)].all fun (v, x) => (cases v t).all fun A =>
-        shows defs olds fuel K A true c && elem defs olds fuel K n w depth a x || shows defs olds fuel K A false c && elem defs olds fuel K n w depth b x
-    | .through .list (.op .range lo hi) body, s => lo == .num 0 && hi.const == some n && number defs olds fuel K body s
-    | .param _, s | .old _, s => K.array e == some (some n) && (K.element e).any (·.same (.unsigned w)) && number defs olds fuel K (.index e (.var 0)) s
-    | _, _ => false
-
-/-- Is `s` the list `e` of `n` numbers, made one by one, written out, or a `where`-bound list? -/
-def items (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (n w : Nat) (e : Expr) (s : SExpr) : Bool :=
-  match e, s with
-  | e, .name x => K.names.lookup x == some (.words e n w)
-  | e, .each x v (.num lo) (.num m) => lo == 0 && m == (n : Int) && K.vars == 0 && K.names.all (·.2.fixed 0)
-      && elem defs olds fuel { K with names := (v, .value (.var 0) 0) :: K.names, vars := 1 } n w 8 e x
-  | .list items, .list xs => (items.toList.any fun l => l.length == n) && listed items xs
-  | _, _ => false
-where
-  listed : Expr → SExpr → Bool
-    | .nil, .nil => true
-    | .cons a r, .cons x y => number defs olds fuel K a x && listed r y
-    | _, _ => false
-
 /-- Hint for the `(length, width)` of a byte-packed list returned by an expression or `spec fn` (checked by `bytes`). -/
 def shapeOf (olds : List Def) : Nat → SExpr → Option (Nat × Nat)
   | 0, _ => none
@@ -865,6 +855,40 @@ def bytesDirect (K : Known) (n w : Nat) : Expr → SExpr → Bool
   | e, .call f (.cons (.num m) (.cons (.name x) .nil)) => f == "le_bytes" && m == (w : Int) && K.names.lookup x == some (.words e n w)
   | _, _ => false
 
+/-- Element-by-element matching of two written-out lists. -/
+def listed (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) : Expr → SExpr → Bool
+  | .nil, .nil => true
+  | .cons a r, .cons x y => number defs olds fuel K a x && listed defs olds fuel K r y
+  | _, _ => false
+
+mutual
+/-- Is `s` element `v0` of the list `e`, of `n` numbers of `w` bytes each? -/
+def elem (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Known → Nat → Nat → Expr → SExpr → Bool
+  | 0, _, _, _, _, _ => false
+  | depth + 1, K, n, w, e, s => match e, s with
+    | .ite c a b, .ifx t x y => c.fixed 0 && few t && [(true, x), (false, y)].all fun (v, x) => (cases v t).all fun A =>
+        shows defs olds fuel K A true c && elem defs olds fuel depth K n w a x || shows defs olds fuel K A false c && elem defs olds fuel depth K n w b x
+    | .through .list (.op .range lo hi) body, s => lo == .num 0 && hi.const == some n &&
+        (number defs olds fuel K body s || match body, s with
+          | .index a j, .call v (.cons arrS (.cons idx .nil)) =>
+            let u := if v == ".u16" then 2 else if v == ".u32" then 4 else if v == ".u64" then 8 else 0
+            1 < u && u == w && placed.at_ (number defs olds fuel K) u j idx && match shapeOf olds 32 arrS with
+              | some (m, u') => 0 < m && u' == u && bytes defs olds fuel depth K m u a arrS
+              | none => false
+          | _, _ => false)
+    | .param _, s | .old _, s => K.array e == some (some n) && (K.element e).any (·.same (.unsigned w)) && number defs olds fuel K (.index e (.var 0)) s
+    | _, _ => false
+
+/-- Is `s` the list `e` of `n` numbers, made one by one, written out, or a `where`-bound list? -/
+def items (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Known → Nat → Nat → Expr → SExpr → Bool
+  | 0, _, _, _, _, _ => false
+  | depth + 1, K, n, w, e, s => match e, s with
+    | e, .name x => K.names.lookup x == some (.words e n w)
+    | e, .each x v (.num lo) (.num m) => lo == 0 && m == (n : Int) && K.vars == 0 && K.names.all (·.2.fixed 0)
+        && elem defs olds fuel depth ({ K with names := (v, .value (.var 0) 0) :: K.names, vars := 1 }.and [.op .le (.num 0) (.var 0), .op .lt (.var 0) (.num n)]) n w e x
+    | .list es, .list xs => (es.toList.any fun l => l.length == n) && listed defs olds fuel K es xs
+    | _, _ => false
+
 /-- Are the bytes that `s` is, `w` for each, those of the `n` elements of the list that `e` is? -/
 def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Known → Nat → Nat → Expr → SExpr → Bool
   | 0, _, _, _, _, _ => false
@@ -883,12 +907,25 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
                   elts.toList.bind fun es =>
                     if es.length == m then
                       [1, 2, 4, 8].findSome? fun u =>
-                        if es.all (fits defs u fuel K.closed) && items defs olds fuel K.closed m u (.list elts) d then some (k, u) else none
+                        if es.all (fits defs u fuel K.closed) && items defs olds fuel depth K.closed m u (.list elts) d then some (k, u) else none
                     else none
                 | _ => none) with
               | some (k, u) =>
                 bytes defs olds fuel depth { K with names := (x, .words (.here k) m u) :: K.names, hereArr := (k, m, u) :: K.hereArr } n w e rest
               | none => false
+            | none => false
+          | .each _ _ (.num 0) (.num m) =>
+            if m ≤ 0 then false else
+            let mNat := m.toNat
+            match (List.range K.here.length).findSome? (fun k => match (K.here[k]? : Option Expr) with
+              | some (.through .list (.op .range (.num 0) hi) body) =>
+                if hi.const == some mNat then
+                  [1, 2, 4, 8].findSome? fun u =>
+                    if fits defs u fuel { K.closed with vars := 1 } body && items defs olds fuel depth K.closed mNat u (.through .list (.op .range (.num 0) hi) body) d then some (k, u) else none
+                else none
+              | _ => none) with
+            | some (k, u) =>
+              bytes defs olds fuel depth { K with names := (x, .words (.here k) mNat u) :: K.names, hereArr := (k, mNat, u) :: K.hereArr } n w e rest
             | none => false
           | _ => false
         asWords || match shapeOf olds 32 d with
@@ -901,9 +938,10 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
       (innerArr defs olds fuel (offset defs olds fuel K) (shows defs olds fuel K) (bytes defs olds fuel depth K) K k as f ss).any
         fun (K, e, s) => bytes defs olds fuel depth K n w e s
     | e, s =>
-      if w == 1 then items defs olds fuel K n w e s else match s with
-        | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && items defs olds fuel K n w e l
+      if w == 1 then items defs olds fuel depth K n w e s else match s with
+        | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && items defs olds fuel depth K n w e l
         | _ => false
+end
 
 /-! ## The whole contract -/
 

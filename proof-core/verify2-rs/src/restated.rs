@@ -892,10 +892,33 @@ impl<'a> Known<'a> {
         self.inside_arr(depth, k, args, s, None)
     }
 
+    /// Is `r` (a `requires` of a definition, with `args` put in) sure to hold where `self` holds and each `a` in `args` has a value?
+    fn met_arg(&self, params: &[Kind], args: &[Expr], r: &Expr) -> bool {
+        if r.is_met() { return true; }
+        let is_num_arg = |e: &Expr| params.iter().zip(args).any(|(k, a)| a == e && matches!(k, Kind::Int | Kind::Unsigned(_) | Kind::Signed(_)));
+        match r.view() {
+            (Op("<="), [a, e]) if *a == number(0) => is_num_arg(e) && self.natural(e),
+            (Op("<"), [e, b]) if is_num_arg(e) => {
+                if self.given.contains(r) { return true; }
+                let Some(d) = b.constant() else { return false };
+                match e.view() {
+                    (Op("mod"), [_, m]) => m.constant().is_some_and(|c| Int::from(0) < c && c <= d),
+                    (Op("div"), [x, m]) => self.natural(x) && m.constant().is_some_and(|c| {
+                        Int::from(0) < c && self.given.iter().any(|g| matches!(g.view(), (Op("<"), [x2, hi]) if x2 == x && hi.constant().is_some_and(|h| h <= &c * &d)))
+                    }),
+                    _ => self.given.iter().any(|g| matches!(g.view(), (Op("<"), [e2, hi]) if e2 == e && hi.constant().is_some_and(|h| h <= d))),
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn inside_arr(&self, depth: usize, k: usize, args: &[Expr], s: &SExpr, arr_depth: Option<usize>) -> Option<(Known<'a>, &'a Expr, &'a SExpr)> {
         let (f, given) = s.definition_use().filter(|(f, _)| !is_native(f))?;
         let (d, o) = (self.definitions.get(k)?, self.restated.get(f)?);
-        if !(d.params.len() == args.len() && o.params.len() == args.len() && given.len() == args.len()) || !d.requires.iter().all(|r| r.put(args).is_some_and(|r| r.is_met())) {
+        if !(d.params.len() == args.len() && o.params.len() == args.len() && given.len() == args.len())
+            || !d.requires.iter().all(|r| r.put(args).is_some_and(|r| self.met_arg(&d.params, args, &r)))
+        {
             return None;
         }
         let mut names = HashMap::new();
@@ -1135,7 +1158,18 @@ impl<'a> Known<'a> {
                 c.fixed(0) && few(test) && [(true, x), (false, y)].into_iter().all(side)
             }
             ((Through("list"), [Expr(Op("..<"), range), body]), _) => {
-                range[0] == number(0) && range[1].constant() == Some(Int::from(n)) && self.number(DEPTH, body, s)
+                range[0] == number(0) && range[1].constant() == Some(Int::from(n)) && (self.number(DEPTH, body, s) || match (body.view(), parts(s)) {
+                    ((Index, [a, j]), ("call", [f, arr_s, idx])) => {
+                        let u = match f { SExpr::Atom(v) if v == ".u16" => 2, SExpr::Atom(v) if v == ".u32" => 4, SExpr::Atom(v) if v == ".u64" => 8, _ => 0 };
+                        let first_byte = match parts(idx) {
+                            ("num", _) => j.constant().is_some_and(|j| num(idx) == Some(j * u)),
+                            ("bin", [o, k, i]) => is(o, "*") && is_num(k, u) && self.number(DEPTH, j, i),
+                            _ => false,
+                        };
+                        u > 1 && u == w && first_byte && self.shape_of(32, arr_s).is_some_and(|(m, u2)| m > 0 && u2 == u && self.bytes(depth, m, u, a, arr_s))
+                    }
+                    _ => false,
+                })
             }
             ((Param(_) | Old(_), _), _) => self.array(e) == Some((Some(n), &Kind::Unsigned(w))) && self.number(DEPTH, &element(e, 0), s),
             _ => false,
@@ -1143,12 +1177,14 @@ impl<'a> Known<'a> {
     }
 
     /// Is `s` the list `e` of `n` numbers, made one by one, written out, or a `where`-bound list?
-    fn items(&self, n: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
+    fn items(&self, depth: usize, n: usize, w: usize, e: &Expr, s: &SExpr) -> bool {
+        let Some(depth) = depth.checked_sub(1) else { return false };
         match (e.view(), parts(s)) {
             (_, ("name", _)) => self.means(s) == Some(&Words(e.clone(), n, w)),
             (_, ("each", [x, v, lo, hi])) => {
-                let inside = Known { vars: 1, ..self.with(v, Means::number(leaf(Var(0)))) };
-                is_num(lo, 0) && is_num(hi, n) && self.vars == 0 && self.names.values().all(|m| m.fixed(0)) && inside.element(8, n, w, e, x)
+                let v0 = leaf(Var(0));
+                let inside = Known { vars: 1, ..self.with(v, Means::number(v0.clone())) }.and(vec![op("<=", &number(0), &v0), op("<", &v0, &number(n))]);
+                is_num(lo, 0) && is_num(hi, n) && self.vars == 0 && self.names.values().all(|m| m.fixed(0)) && inside.element(depth, n, w, e, x)
             }
             ((List, es), ("list", ss)) => es.len() == n && ss.len() == n && es.iter().zip(ss).all(|(e, s)| self.number(DEPTH, e, s)),
             _ => false,
@@ -1201,12 +1237,30 @@ impl<'a> Known<'a> {
                             let (List, es) = self.here[k].view() else { return None };
                             if es.len() != m { return None; }
                             let cl = self.closed();
-                            [1usize, 2, 4, 8].into_iter().find(|&u| es.iter().all(|el| cl.fits(DEPTH, u, el)) && cl.items(m, u, &self.here[k], d)).map(|u| (k, u))
+                            [1usize, 2, 4, 8].into_iter().find(|&u| es.iter().all(|el| cl.fits(DEPTH, u, el)) && cl.items(depth, m, u, &self.here[k], d)).map(|u| (k, u))
                         });
                         if let Some((k, u)) = found {
                             let mut next = self.with(x, Words(leaf(Here(k)), m, u));
                             next.here_arr.insert(0, (k, m, u));
                             if next.bytes(depth, n, w, e, rest) { return true; }
+                        }
+                    }
+                }
+                if let ("each", [_, _, lo, hi]) = parts(d) {
+                    if is_num(lo, 0) {
+                        if let Some(m) = num(hi).and_then(|v| v.to_usize()).filter(|&m| m > 0) {
+                            let found = (0..self.here.len()).find_map(|k| {
+                                let (Through("list"), [Expr(Op("..<"), range), body]) = self.here[k].view() else { return None };
+                                if range[0] != number(0) || range[1].constant() != Some(Int::from(m)) { return None; }
+                                let cl = self.closed();
+                                let cl1 = Known { vars: 1, ..cl.clone() };
+                                [1usize, 2, 4, 8].into_iter().find(|&u| cl1.fits(DEPTH, u, body) && cl.items(depth, m, u, &self.here[k], d)).map(|u| (k, u))
+                            });
+                            if let Some((k, u)) = found {
+                                let mut next = self.with(x, Words(leaf(Here(k)), m, u));
+                                next.here_arr.insert(0, (k, m, u));
+                                if next.bytes(depth, n, w, e, rest) { return true; }
+                            }
                         }
                     }
                 }
@@ -1223,8 +1277,8 @@ impl<'a> Known<'a> {
                 false
             }
             ((Use(k), args), ("call", _)) => self.inside_arr(DEPTH, *k, args, s, Some(depth)).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
-            _ if w == 1 => self.items(n, w, e, s),
-            (_, ("call", [f, m, l])) => is(f, "le_bytes") && is_num(m, w) && self.items(n, w, e, l),
+            _ if w == 1 => self.items(depth, n, w, e, s),
+            (_, ("call", [f, m, l])) => is(f, "le_bytes") && is_num(m, w) && self.items(depth, n, w, e, l),
             _ => false,
         }
     }

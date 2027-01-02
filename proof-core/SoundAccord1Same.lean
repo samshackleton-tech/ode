@@ -3651,6 +3651,124 @@ theorem parameters_right (R : Related K defs E env) (O : Shift defs E olds env o
           exact ⟨w, by simp only [List.zip_cons_cons, List.lookup_cons, e]; exact there, st⟩
     · cases h
 
+theorem isNum_has : ∀ {ps : List Kind} {as : List Expr} {us : List Val},
+    Each (fun a u => Has defs E a u) as us → ps.length = us.length →
+    (∀ x ∈ ps.zip us, x.1.has x.2 = true) → ∀ {e : Expr},
+    ((ps.zip as).any fun (k, a) => a == e && match k with | .int | .unsigned _ | .signed _ => true | _ => false) = true →
+    ∃ n : Int, Has defs E e (.int n) := by
+  intro ps
+  induction ps with
+  | nil => intro _ _ _ _ _ _ h; simp at h
+  | cons p ps ih =>
+    intro as us f hlen hkinds e h
+    cases f with
+    | nil => simp at hlen
+    | @cons a u as' us' ha frest =>
+      simp only [List.zip_cons_cons, List.any_cons, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ⟨rfl, hk⟩ | htail
+      · have hkind : p.has u = true := hkinds (p, u) (by simp)
+        cases p with
+        | int => cases u with | int n => exact ⟨n, ha⟩ | _ => simp [Kind.has] at hkind
+        | unsigned w => obtain ⟨n, e', _⟩ := Kind.number hkind; exact ⟨n, e' ▸ ha⟩
+        | signed w => obtain ⟨n, e'⟩ := Kind.signed_number hkind; exact ⟨n, e' ▸ ha⟩
+        | _ => simp at hk
+      · exact ih frest (by simp at hlen; omega) (fun x hx => hkinds x (by simp [hx])) htail
+
+theorem metArg_true (R : Related K defs E env) {ps : List Kind} {as : List Expr} {vs : List Val} {names : List Expr}
+    (f : Each (fun a v => Has defs E a v) as vs) (hlen : ps.length = vs.length)
+    (hkinds : ∀ x ∈ ps.zip vs, x.1.has x.2 = true) {r : Expr} (h : (r.put as).any (metArg K ps as) = true) :
+    True' defs { params := vs, names := names } r := by
+  obtain ⟨b, hp, hm⟩ := any_some h
+  refine (Expr.put_iff f hp).1 _ ?_
+  unfold metArg at hm
+  dsimp only at hm
+  rcases Bool.or_eq_true_iff.mp hm with h1 | h2
+  · have := met_true (names := names) f (by rw [hp]; exact h1)
+    exact (Expr.put_iff f hp).2 _ this
+  · split at h2
+    · rename_i e
+      simp only [Bool.and_eq_true] at h2
+      obtain ⟨n, hn⟩ := isNum_has f hlen hkinds h2.1
+      have n0 := natural_right R h2.2 hn
+      exact (Has.num 0).op hn (by simp [Op.apply, n0])
+    · rename_i e b'
+      simp only [Bool.and_eq_true] at h2
+      obtain ⟨hnum, hcond⟩ := h2
+      rcases Bool.or_eq_true_iff.mp hcond with hgiv | hrest
+      · exact (R.given (by simpa using hgiv)).2
+      · have byGiven {d : Nat} (hb : b'.const = some d) (hgiv : (K.given.any fun g => match g with | .op .lt e' hi => e' == e && hi.const.any (· ≤ d) | _ => false) = true) :
+            Has defs E (.op .lt e b') (.bool true) := by
+          obtain ⟨g, mg, hg⟩ := List.any_eq_true.mp hgiv
+          cases g with
+          | op og e' hi =>
+            cases og with
+            | lt =>
+              simp only [Bool.and_eq_true, beq_iff_eq] at hg
+              obtain ⟨rfl, hhi⟩ := hg
+              obtain ⟨hval, hhic, hle⟩ := any_some hhi
+              have hltg := (R.given mg).2
+              obtain ⟨ve, vhi, hve, hvhi, hlt2⟩ := hltg.op_inv (by decide) (by decide)
+              cases hvhi.unique (Expr.const_has hhic)
+              cases ve <;> simp only [Op.apply, reduceCtorEq, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at hlt2
+              have hlt' : _ < (d : Int) := Int.lt_of_lt_of_le hlt2 (Int.ofNat_le.mpr (of_decide_eq_true hle))
+              exact hve.op (Expr.const_has hb) (by simp [Op.apply, hlt'])
+            | _ => simp at hg
+          | _ => simp at hg
+        split at hrest
+        · rename_i x m d hb
+          obtain ⟨c, hm', hc⟩ := any_some hrest
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+          obtain ⟨n, hv⟩ := isNum_has f hlen hkinds hnum
+          obtain ⟨vx, vm, _, hvm, hop⟩ := hv.op_inv (by decide) (by decide)
+          cases hvm.unique (Expr.const_has hm')
+          cases vx with
+          | int x' =>
+            simp only [Op.apply] at hop
+            split at hop <;> cases hop
+            rename_i pos
+            rw [Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos)] at hv
+            have hlt : x' % (c : Int) < (d : Int) := Int.lt_of_lt_of_le (Int.emod_lt_of_pos x' pos) (Int.ofNat_le.mpr hc.2)
+            exact hv.op (Expr.const_has hb) (by simp [Op.apply, hlt])
+          | _ => simp [Op.apply] at hop
+        · rename_i x m d hb
+          simp only [Bool.and_eq_true] at hrest
+          obtain ⟨hnat, hrest⟩ := hrest
+          obtain ⟨c, hm', hc⟩ := any_some hrest
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+          obtain ⟨cpos, hgiv⟩ := hc
+          obtain ⟨g, mg, hg⟩ := List.any_eq_true.mp hgiv
+          cases g with
+          | op og x' hi =>
+            cases og with
+            | lt =>
+              simp only [Bool.and_eq_true, beq_iff_eq] at hg
+              obtain ⟨rfl, hhi⟩ := hg
+              obtain ⟨hval, hhic, hle⟩ := any_some hhi
+              have hltg := (R.given mg).2
+              obtain ⟨n, hv⟩ := isNum_has f hlen hkinds hnum
+              obtain ⟨vx, vm, hvx, hvm, hop⟩ := hv.op_inv (by decide) (by decide)
+              cases hvm.unique (Expr.const_has hm')
+              cases vx <;> simp only [Op.apply, reduceCtorEq] at hop
+              split at hop <;> cases hop
+              rename_i xn pos
+              have x0 := natural_right R hnat hvx
+              obtain ⟨vx2, vhi, hvx2, hvhi, hlt2⟩ := hltg.op_inv (by decide) (by decide)
+              cases hvx2.unique hvx
+              cases hvhi.unique (Expr.const_has hhic)
+              simp only [Op.apply, Option.some.injEq, Val.bool.injEq, decide_eq_true_eq] at hlt2
+              rw [Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt pos)] at hv
+              obtain ⟨xn', rfl⟩ := Int.eq_ofNat_of_zero_le x0
+              have hxlt : xn' < c * d := Nat.lt_of_lt_of_le (Int.ofNat_lt.mp hlt2) (of_decide_eq_true hle)
+              have hdiv : xn' / c < d := Nat.div_lt_of_lt_mul hxlt
+              have hdiv' : (xn' : Int) / (c : Int) < (d : Int) := by exact_mod_cast hdiv
+              exact hv.op (Expr.const_has hb) (by simp [Op.apply, hdiv'])
+            | _ => simp at hg
+          | _ => simp at hg
+        · rename_i d hb
+          exact byGiven hb hrest
+        · cases hrest
+    · cases h2
+
 /-- **Inside of a definition** (with array argument matching). -/
 theorem innerArr_right (R : Related K defs E env) (O : Shift defs E olds env off) (S : Showing defs E olds env shows)
     {arr : Nat → Nat → Expr → SExpr → Bool} (A : ArrRight defs E olds env arr) {fuel k : Nat} {as : Expr} {f : String} {s s' : SExpr} {K' : Known} {e' : Expr} {v : Ode.Val}
@@ -3671,7 +3789,7 @@ theorem innerArr_right (R : Related K defs E env) (O : Shift defs E olds env off
         exact kinds (κ, v) (List.mem_iff_getElem?.mpr ⟨j, by rw [List.getElem?_zip_eq_some]; exact ⟨hk, hv⟩⟩)
       · have lt : j < d.params.length := (List.getElem?_eq_some_iff.mp hk).1
         exact ⟨us[j]'(by omega), by simp⟩
-      · exact Has.use hd (Expr.toList_has has hus) len kinds (fun r hr => met_true hus (List.all_eq_true.mp c2 r hr)) hw
+      · exact Has.use hd (Expr.toList_has has hus) len kinds (fun r hr => metArg_true R hus len kinds (List.all_eq_true.mp c2 r hr)) hw
     · cases h
   · cases h
 

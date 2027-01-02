@@ -530,6 +530,229 @@ extern "C" fn compress_xof(cv, block, block_len, counter, flags, dst) = "{CID_XO
                 self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
                 self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
 
+    def test_blake3_simd_multi_lane(self):
+        """Multi-lane SIMD BLAKE3 (4-way NEON on arm64 and 16-way AVX-512 on x86_64) using where-comprehensions, lane indexing, and metArg bounds verify with both verifiers and refuse mutations."""
+        core_defs = """accord 1
+
+definition rotr32(x: u32, n: int) = (x * 2**(32 - n)) mod 2**32 + x div 2**n
+    requires 0 < n < 32
+
+definition g(s: [4]u32, mx: u32, my: u32) = [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1] + mx) mod 2**32
+          d1 = rotr32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rotr32(s[1] xor c1, 12)
+          a2 = (a1 + b1 + my) mod 2**32
+          d2 = rotr32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rotr32(b1 xor c2, 7)
+
+definition round(s: [16]u32, m: [16]u32) =
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1],
+     v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
+    where v0 = g([s[0], s[4], s[8], s[12]], m[0], m[1])
+          v1 = g([s[1], s[5], s[9], s[13]], m[2], m[3])
+          v2 = g([s[2], s[6], s[10], s[14]], m[4], m[5])
+          v3 = g([s[3], s[7], s[11], s[15]], m[6], m[7])
+          v4 = g([v0[0], v1[1], v2[2], v3[3]], m[8], m[9])
+          v5 = g([v1[0], v2[1], v3[2], v0[3]], m[10], m[11])
+          v6 = g([v2[0], v3[1], v0[2], v1[3]], m[12], m[13])
+          v7 = g([v3[0], v0[1], v1[2], v2[3]], m[14], m[15])
+
+definition permute(m: [16]u32) =
+    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+     m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+"""
+        g16_acc = core_defs + """
+definition lane16(cv: [128]u32, msg: [256]u32, meta: [64]u32, i: int) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15]]
+    where s0 = [cv[i], cv[i + 16], cv[i + 32], cv[i + 48], cv[i + 64], cv[i + 80], cv[i + 96], cv[i + 112],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                meta[i], meta[i + 16], meta[i + 32], meta[i + 48]]
+          m0 = list j in 0..<16 of msg[16 * j + i]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+    requires 0 <= i < 16
+
+definition group16(cv: [128]u32, msg: [256]u32, meta: [64]u32) =
+    list k in 0..<128 of lane16(cv, msg, meta, k mod 16)[k div 16]
+
+procedure spec
+    takes cv: [128]u32, msg: [256]u32, meta: [64]u32
+    may change cv
+    may use avx, avx512
+    ensures cv = group16(old cv, msg, meta)
+"""
+        g4_acc = core_defs + """
+definition lane4(cv: [32]u32, msg: [64]u32, meta: [16]u32, i: int) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15]]
+    where s0 = [cv[i], cv[i + 4], cv[i + 8], cv[i + 12], cv[i + 16], cv[i + 20], cv[i + 24], cv[i + 28],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                meta[i], meta[i + 4], meta[i + 8], meta[i + 12]]
+          m0 = list j in 0..<16 of msg[4 * j + i]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+    requires 0 <= i < 4
+
+definition group4(cv: [32]u32, msg: [64]u32, meta: [16]u32) =
+    list k in 0..<32 of lane4(cv, msg, meta, k mod 4)[k div 4]
+
+procedure spec
+    takes cv: [32]u32, msg: [64]u32, meta: [16]u32
+    may change cv
+    may use 256 bytes of stack
+    ensures cv = group4(old cv, msg, meta)
+"""
+        root = os.path.dirname(HERE)
+        fast_dir = os.path.join(root, "examples", "b3stdin", "fast")
+        lib_dir = os.path.join(root, "examples", "lib")
+        w_hash = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "hash", os.path.join(fast_dir, "b3_wide.ode")], capture_output=True, text=True, check=True).stdout.split()[0]
+        n4_hash = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "hash", os.path.join(fast_dir, "b3_neon4.ode")], capture_output=True, text=True, check=True).stdout.split()[0]
+        ode16 = f"""use w = "{w_hash}"
+extern "C" fn compress16_avx512(cv, msg, meta) = "{{CID}}" {{
+    var v0: u32x16 := cv.u32x16(0)
+    var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128)
+    var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256)
+    var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384)
+    var v7: u32x16 := cv.u32x16(448)
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := meta.u32x16(0)
+    var v13: u32x16 := meta.u32x16(64)
+    var v14: u32x16 := meta.u32x16(128)
+    var v15: u32x16 := meta.u32x16(192)
+    let m0: u32x16 = msg.u32x16(0)
+    let m1: u32x16 = msg.u32x16(64)
+    let m2: u32x16 = msg.u32x16(128)
+    let m3: u32x16 = msg.u32x16(192)
+    let m4: u32x16 = msg.u32x16(256)
+    let m5: u32x16 = msg.u32x16(320)
+    let m6: u32x16 = msg.u32x16(384)
+    let m7: u32x16 = msg.u32x16(448)
+    let m8: u32x16 = msg.u32x16(512)
+    let m9: u32x16 = msg.u32x16(576)
+    let m10: u32x16 = msg.u32x16(640)
+    let m11: u32x16 = msg.u32x16(704)
+    let m12: u32x16 = msg.u32x16(768)
+    let m13: u32x16 = msg.u32x16(832)
+    let m14: u32x16 = msg.u32x16(896)
+    let m15: u32x16 = msg.u32x16(960)
+    w.rounds(16, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+             m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    cv.u32x16(0) := v0 ^ v8
+    cv.u32x16(64) := v1 ^ v9
+    cv.u32x16(128) := v2 ^ v10
+    cv.u32x16(192) := v3 ^ v11
+    cv.u32x16(256) := v4 ^ v12
+    cv.u32x16(320) := v5 ^ v13
+    cv.u32x16(384) := v6 ^ v14
+    cv.u32x16(448) := v7 ^ v15
+}}
+"""
+        ode4 = f"""use n4 = "{n4_hash}"
+extern "C" fn compress4_neon(cv, msg, meta) = "{{CID}}" {{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := cv.u32x4(32)
+    var v3: u32x4 := cv.u32x4(48)
+    var v4: u32x4 := cv.u32x4(64)
+    var v5: u32x4 := cv.u32x4(80)
+    var v6: u32x4 := cv.u32x4(96)
+    var v7: u32x4 := cv.u32x4(112)
+    var v8: u32x4 := n4.bcast32(0x6A09E667)
+    var v9: u32x4 := n4.bcast32(0xBB67AE85)
+    var v10: u32x4 := n4.bcast32(0x3C6EF372)
+    var v11: u32x4 := n4.bcast32(0xA54FF53A)
+    var v12: u32x4 := meta.u32x4(0)
+    var v13: u32x4 := meta.u32x4(16)
+    var v14: u32x4 := meta.u32x4(32)
+    var v15: u32x4 := meta.u32x4(48)
+    frame var m0: u32x4 := msg.u32x4(0)
+    frame var m1: u32x4 := msg.u32x4(16)
+    frame var m2: u32x4 := msg.u32x4(32)
+    frame var m3: u32x4 := msg.u32x4(48)
+    frame var m4: u32x4 := msg.u32x4(64)
+    frame var m5: u32x4 := msg.u32x4(80)
+    frame var m6: u32x4 := msg.u32x4(96)
+    frame var m7: u32x4 := msg.u32x4(112)
+    frame var m8: u32x4 := msg.u32x4(128)
+    frame var m9: u32x4 := msg.u32x4(144)
+    frame var m10: u32x4 := msg.u32x4(160)
+    let m11: u32x4 = msg.u32x4(176)
+    let m12: u32x4 = msg.u32x4(192)
+    let m13: u32x4 = msg.u32x4(208)
+    let m14: u32x4 = msg.u32x4(224)
+    let m15: u32x4 = msg.u32x4(240)
+    n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+               m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    cv.u32x4(0) := v0 ^ v8
+    cv.u32x4(16) := v1 ^ v9
+    cv.u32x4(32) := v2 ^ v10
+    cv.u32x4(48) := v3 ^ v11
+    cv.u32x4(64) := v4 ^ v12
+    cv.u32x4(80) := v5 ^ v13
+    cv.u32x4(96) := v6 ^ v14
+    cv.u32x4(112) := v7 ^ v15
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, txt in [("g16.acc", g16_acc), ("g4.acc", g4_acc)]:
+                with open(os.path.join(tmp, nm), "w") as f: f.write(txt)
+            for tgt, src_t, acc in [("x86_64", ode16, g16_acc), ("arm64", ode4, g4_acc)]:
+                p = os.path.join(tmp, f"g_{tgt}.ode")
+                with open(p, "w") as f: f.write(src_t.replace("{CID}", accord1.ident(acc)))
+                cmd = [sys.executable, os.path.join(HERE, "ode_tool.py"), "check", p, "--target", tgt, "--verifier", "both", "--store", tmp, "--store", fast_dir, "--store", lib_dir]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, (tgt, r.stdout, r.stderr))
+                self.assertIn("shown:", r.stdout + r.stderr)
+            # Causal refusal tests for metArg bounds, comprehension stride, lane index, and output div index.
+            sys.path.insert(0, os.path.join(root, "proof-core"))
+            import accord1_random
+            old_restated = accord1_random.restated(g16_acc)
+            good_lean, good_rust = accord1_random.compared(accord1.bundle(g16_acc), old_restated)
+            self.assertEqual(accord1_random.answer(good_lean), "the same contract", good_lean)
+            self.assertEqual(accord1_random.answer(good_rust), "the same contract", good_rust)
+            for label, old, new in [
+                ("metarg_tight_bound", "requires 0 <= i < 16", "requires 0 <= i < 8"),
+                ("comp_stride", "msg[16 * j + i]", "msg[16 * j + 1]"),
+                ("lane_mod", "k mod 16", "k mod 8"),
+                ("lane_div", "[k div 16]", "[k div 8]"),
+            ]:
+                bad_txt = g16_acc.replace(old, new, 1)
+                self.assertNotEqual(bad_txt, g16_acc, label)
+                got_lean, got_rust = accord1_random.compared(accord1.bundle(bad_txt), old_restated)
+                self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
+                self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
+
 
 if __name__ == "__main__":
     unittest.main()
