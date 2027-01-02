@@ -10119,4 +10119,192 @@ theorem agree_strh (s b : Fin 31) (hs18 : s.val ≠ 18) (hb18 : b.val ≠ 18) (n
   rw [hgs]
   exact agreeState_setMem hA _ _ (fun addr haddr => write16_eq_store hA hfit val16 val16Nat hv16 haddr) _ _ hnext hpc
 
+/-! ## Row 84: `sri_4s` (`sri vX.4s, vY.4s, I | .sri X Y I | X = sri32(X, Y, I)`) -/
+
+def effectSri4s : List Ode.Stmt :=
+  [.vset (.name "X") (.call "sri32" [.name "X", .name "Y", .name "I"])]
+
+def encodeSri4s (x y i : Fin 32) : BitVec 32 :=
+  0x6f204400#32 ||| (BitVec.ofNat 32 i.val <<< 16) ||| (BitVec.ofNat 32 y.val <<< 5) ||| BitVec.ofNat 32 x.val
+
+theorem extract_immh_immb_sri : ∀ i : Fin 32,
+    (0x6f204400#32 ||| (BitVec.ofNat 32 i.val <<< 16)).extractLsb' 19 4 = BitVec.ofNat 4 (4 + i.val / 8) ∧
+    (0x6f204400#32 ||| (BitVec.ofNat 32 i.val <<< 16)).extractLsb' 16 3 = BitVec.ofNat 3 (i.val % 8) := by decide
+
+theorem decode_sri_4s (x y i : Fin 32) :
+    Arm64.decode (encodeSri4s x y i) =
+      some (.simdImmShift true true (BitVec.ofNat 4 (4 + i.val / 8)) (BitVec.ofNat 3 (i.val % 8))
+        8#5 (BitVec.ofNat 5 y.val) (BitVec.ofNat 5 x.val)) := by
+  have hx : x.val < 2 ^ 5 := x.isLt; have hy : y.val < 2 ^ 5 := y.isLt; have hi : i.val < 2 ^ 5 := i.isLt
+  have hf : encodeSri4s x y i &&& 0xffe0fc00#32 = 0x6f204400#32 &&& 0xffe0fc00#32 := by
+    have h1 : (BitVec.ofNat 32 i.val <<< 16) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hi (by decide)
+    have h2 : (BitVec.ofNat 32 y.val <<< 5) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hy (by decide)
+    have h3 : (BitVec.ofNat 32 x.val <<< 0) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hx (by decide)
+    simp only [BitVec.shiftLeft_zero] at h3
+    unfold encodeSri4s; simp only [BitVec.and_or_distrib_right, h1, h2, h3, BitVec.or_zero]
+  rw [decode_at_simdImmShift hf (by decide) (by decide) ⟨by decide, by decide⟩]
+  have ex_x : (encodeSri4s x y i).extractLsb' 0 5 = BitVec.ofNat 5 x.val := by
+    unfold encodeSri4s; simp only [extract_or]
+    have h0 : (0x6f204400#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 i.val <<< 16).extractLsb' 0 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 5).extractLsb' 0 5 = 0#5 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 x.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_y : (encodeSri4s x y i).extractLsb' 5 5 = BitVec.ofNat 5 y.val := by
+    unfold encodeSri4s; simp only [extract_or]
+    have h0 : (0x6f204400#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 i.val <<< 16).extractLsb' 5 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 y.val := extract_field_hit (by omega)
+    have h3 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 5 5 = 0#5 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_immh : (encodeSri4s x y i).extractLsb' 19 4 = BitVec.ofNat 4 (4 + i.val / 8) := by
+    unfold encodeSri4s; rw [extract_or, extract_or]
+    have h2 : (BitVec.ofNat 32 y.val <<< 5).extractLsb' 19 4 = 0#4 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 19 4 = 0#4 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [(extract_immh_immb_sri i).1, h2, h3]; simp
+  have ex_immb : (encodeSri4s x y i).extractLsb' 16 3 = BitVec.ofNat 3 (i.val % 8) := by
+    unfold encodeSri4s; rw [extract_or, extract_or]
+    have h2 : (BitVec.ofNat 32 y.val <<< 5).extractLsb' 16 3 = 0#3 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 16 3 = 0#3 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [(extract_immh_immb_sri i).2, h2, h3]; simp
+  have hq : (encodeSri4s x y i).getLsbD 30 = true := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have hop : (encodeSri4s x y i).getLsbD 29 = true := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have hopc : (encodeSri4s x y i).extractLsb' 11 5 = 8#5 := by rw [extract_of_fixed hf (by decide)]; decide
+  rw [hq, hop, hopc, ex_x, ex_y, ex_immh, ex_immb]
+
+private theorem sri32_lane_bv (a d : BitVec 128) (sh : Nat)
+    (ha : a.toNat < 2 ^ 32) (hd : d.toNat < 2 ^ 32) (hsh1 : 1 ≤ sh) (hsh2 : sh ≤ 32) :
+    let laneMask : BitVec 128 := (1#128 <<< 32) - 1#128
+    let m : BitVec 128 := laneMask >>> sh
+    (((d &&& ~~~m) ||| ((a >>> sh) &&& m)).truncate 32).toNat =
+      Ode.sri32Lane d.toNat a.toNat sh := by
+  dsimp only
+  have ha1 : a.toNat < Ode.W32 := ha
+  have hd1 : d.toNat < Ode.W32 := hd
+  unfold Ode.sri32Lane
+  simp only [show sh ≠ 0 by omega, ↓reduceIte]
+  apply Nat.eq_of_testBit_eq
+  intro k
+  simp only [BitVec.toNat_setWidth, Nat.testBit_mod_two_pow]
+  by_cases hk : k < 32
+  · simp only [hk, decide_true, Bool.true_and]
+    change (((d &&& ~~~(((1#128 <<< 32) - 1#128) >>> sh)) ||| ((a >>> sh) &&& (((1#128 <<< 32) - 1#128) >>> sh))).getLsbD k) = _
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_ushiftRight]
+    have hlm : ∀ idx : Nat, ((1#128 <<< 32) - 1#128).getLsbD idx = decide (idx < 32) := by
+      intro idx
+      change ((BitVec.ofNat 128 (2 ^ 32 - 1)).getLsbD idx) = decide (idx < 32)
+      rw [BitVec.getLsbD_ofNat]
+      by_cases h128 : idx < 128
+      · simp only [h128, decide_true, Bool.true_and, Nat.testBit_two_pow_sub_one]
+      · simp [h128, show ¬(idx < 32) by omega]
+    rw [hlm (sh + k)]
+    have hda : d.getLsbD k = d.toNat.testBit k := rfl
+    have haa : a.getLsbD (sh + k) = a.toNat.testBit (sh + k) := rfl
+    rw [hda, haa]
+    by_cases h32 : 32 ≤ sh
+    · have hsh32 : sh = 32 := by omega
+      subst hsh32
+      simp only [Nat.le_refl, ↓reduceIte, Nat.mod_eq_of_lt hd1, show k < 128 by omega, decide_true,
+                 show ¬(32 + k < 32) by omega, decide_false, Bool.not_false, Bool.and_true, Bool.and_false, Bool.or_false]
+    · simp only [h32, ↓reduceIte, Nat.mod_eq_of_lt hd1, Nat.mod_eq_of_lt ha1,
+                 Nat.testBit_or, Nat.testBit_and, Nat.testBit_shiftRight]
+      have hmask : Ode.W32 - 2 ^ (32 - sh) = (2 ^ sh - 1) * 2 ^ (32 - sh) := by
+        have hpow : 2 ^ sh * 2 ^ (32 - sh) = Ode.W32 := by
+          rw [← Nat.pow_add, show sh + (32 - sh) = 32 by omega]; rfl
+        rw [Nat.sub_mul, Nat.one_mul, hpow]
+      by_cases hlo : k < 32 - sh
+      · have h1 : sh + k < 32 := by omega
+        have hmt : (Ode.W32 - 2 ^ (32 - sh)).testBit k = false := by
+          rw [hmask, ← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
+          simp [show ¬(32 - sh ≤ k) by omega]
+        simp [h1, hmt]
+      · have h1 : ¬(sh + k < 32) := by omega
+        have hmt : (Ode.W32 - 2 ^ (32 - sh)).testBit k = true := by
+          rw [hmask, ← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
+          simp [show 32 - sh ≤ k by omega, Nat.testBit_two_pow_sub_one, show k - (32 - sh) < sh by omega]
+        have haf : a.toNat.testBit (sh + k) = false :=
+          Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by decide) (by omega)))
+        simp [h1, hmt, haf, show k < 128 by omega]
+  · simp only [hk, decide_false, Bool.false_and]
+    by_cases h32 : 32 ≤ sh
+    · simp only [h32, ↓reduceIte, Nat.mod_eq_of_lt hd1]
+      exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hd (Nat.pow_le_pow_right (by decide) (by omega)))).symm
+    · simp only [h32, ↓reduceIte, Nat.mod_eq_of_lt hd1, Nat.mod_eq_of_lt ha1,
+                 Nat.testBit_or, Nat.testBit_and, Nat.testBit_shiftRight]
+      have hd0 : d.toNat.testBit k = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hd (Nat.pow_le_pow_right (by decide) (by omega)))
+      have ha0 : a.toNat.testBit (sh + k) = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by decide) (by omega)))
+      simp [hd0, ha0]
+
+theorem agree_sri_4s (x y i : Fin 32) (numStr : String) (bind : Ode.Bind)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs)
+    (hbx : Ode.vecOf bind "X" = some x.val) (hby : Ode.vecOf bind "Y" = some y.val)
+    (hbi : bind.lookup "I" = some numStr) (hnum : Ode.readInt numStr = some ((32 - i.val : Nat) : Int))
+    (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeSri4s x y i) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSri4s, bind, next, none⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  have hi := i.isLt
+  have hmodI : (((32 - i.val : Nat) : Int) % (Ode.M64 : Int)).toNat = 32 - i.val := by unfold Ode.M64; omega
+  let sh := 32 - i.val
+  let lanes : List Nat := Ode.sri32
+    [st.vec x.val 0, st.vec x.val 1, st.vec x.val 2, st.vec x.val 3]
+    [st.vec y.val 0, st.vec y.val 1, st.vec y.val 2, st.vec y.val 3] sh
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
+  let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "sri32" [.name "X", .name "Y", .name "I"])) st1
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSri4s, bind, next, none⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectSri4s, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
+          hbx, hby, hbi, Ode.value, Ode.isNumberLetter, hnum, hmodI,
+          List.range, List.range.loop, lanes, sh, st', st1, st0]
+  have ⟨himmhb, hnz, _⟩ := immhb_of_fin32 i
+  let vn := gs.readVReg128 (BitVec.ofNat 5 y.val)
+  let vd := gs.readVReg128 (BitVec.ofNat 5 x.val)
+  let laneMask : BitVec 128 := (1#128 <<< 32) - 1#128
+  let m : BitVec 128 := laneMask >>> sh
+  let res := Arm64.zipSimdLanes true 32 vn vd (fun a d => (d &&& ~~~m) ||| ((a >>> sh) &&& m))
+  have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+      (.simdImmShift true true (BitVec.ofNat 4 (4 + i.val / 8)) (BitVec.ofNat 3 (i.val % 8))
+        8#5 (BitVec.ofNat 5 y.val) (BitVec.ofNat 5 x.val)) gs =
+      (gs.writeVReg128 (BitVec.ofNat 5 x.val) res).advancePC := by
+    simp [Arm64.execInstWithSvc, hnz, himmhb, show ¬(32 + i.val ≥ 64) by omega,
+          show 32 + i.val ≥ 32 by omega, show 2 * 32 - (32 + i.val) = sh by omega, vn, vd, laneMask, m, res]
+  refine ⟨_, st', decode_sri_4s x y i, hexec, ?_, by rw [hgs]; rfl⟩
+  rw [hgs]
+  apply agreeState_writeVec hA x res lanes (u 0) ?_ _ _ hnext hpc
+  have hunf := zipSimdLanes_4s_unfold vn vd (fun a d => (d &&& ~~~m) ||| ((a >>> sh) &&& m))
+  have hpack := lane_pack4_extract
+    ((((vd >>> (0 * 32)) &&& laneMask) &&& ~~~m) ||| ((((vn >>> (0 * 32)) &&& laneMask) >>> sh) &&& m))
+    ((((vd >>> (1 * 32)) &&& laneMask) &&& ~~~m) ||| ((((vn >>> (1 * 32)) &&& laneMask) >>> sh) &&& m))
+    ((((vd >>> (2 * 32)) &&& laneMask) &&& ~~~m) ||| ((((vn >>> (2 * 32)) &&& laneMask) >>> sh) &&& m))
+    ((((vd >>> (3 * 32)) &&& laneMask) &&& ~~~m) ||| ((((vn >>> (3 * 32)) &&& laneMask) >>> sh) &&& m))
+  have hlane : ∀ j : Fin 4,
+      (((((vd >>> (j.val * 32)) &&& laneMask) &&& ~~~m) ||| ((((vn >>> (j.val * 32)) &&& laneMask) >>> sh) &&& m)).truncate 32).toNat =
+      Ode.sri32Lane (st.vec x.val j.val) (st.vec y.val j.val) sh := by
+    intro j
+    have hyj : ((vn >>> (j.val * 32)) &&& laneMask).toNat = st.vec y.val j.val := by
+      rw [lane_slice_toNat vn j]; exact hA.vec y j
+    have hxj : ((vd >>> (j.val * 32)) &&& laneMask).toNat = st.vec x.val j.val := by
+      rw [lane_slice_toNat vd j]; exact hA.vec x j
+    have hyLt : ((vn >>> (j.val * 32)) &&& laneMask).toNat < 2 ^ 32 := by
+      rw [lane_slice_toNat vn j]; exact (vn.extractLsb' (32 * j.val) 32).isLt
+    have hxLt : ((vd >>> (j.val * 32)) &&& laneMask).toNat < 2 ^ 32 := by
+      rw [lane_slice_toNat vd j]; exact (vd.extractLsb' (32 * j.val) 32).isLt
+    have hbv := sri32_lane_bv ((vn >>> (j.val * 32)) &&& laneMask) ((vd >>> (j.val * 32)) &&& laneMask)
+      sh hyLt hxLt (by omega) (by omega)
+    rw [hyj, hxj] at hbv
+    exact hbv
+  intro j
+  change (res.extractLsb' (32 * j.val) 32).toNat = _
+  rw [show res = _ from hunf]
+  match j with
+  | ⟨0, _⟩ => change ((_ : BitVec 128).extractLsb' 0 32).toNat = _; rw [hpack.1]; exact hlane ⟨0, by decide⟩
+  | ⟨1, _⟩ => change ((_ : BitVec 128).extractLsb' 32 32).toNat = _; rw [hpack.2.1]; exact hlane ⟨1, by decide⟩
+  | ⟨2, _⟩ => change ((_ : BitVec 128).extractLsb' 64 32).toNat = _; rw [hpack.2.2.1]; exact hlane ⟨2, by decide⟩
+  | ⟨3, _⟩ => change ((_ : BitVec 128).extractLsb' 96 32).toNat = _; rw [hpack.2.2.2]; exact hlane ⟨3, by decide⟩
+
 end ArmAgree

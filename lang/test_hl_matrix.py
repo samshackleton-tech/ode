@@ -86,6 +86,7 @@ class TestHighLevelMatrix(unittest.TestCase):
             "sha256h2": ("in_place", "a := sha256h2(a, b, b)", ("arm64",), ""),
             "sha256su0": ("in_place", "a := sha256su0(a, b)", ("arm64",), ""),
             "sha256su1": ("in_place", "a := sha256su1(a, b, b)", ("arm64",), ""),
+            "sri32": ("in_place", "a := sri32(a, b, 12)", ("arm64",), ""),
         }
         self.assertEqual(set(ode_hl._INTRINSICS), set(matrix))
 
@@ -469,11 +470,12 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
         """In-place intrinsics, `shuf32` immediates, statement order, and a program that does not
         depend on the prover's settings."""
         in_place_probes = [
-            ("sha256h", "x := sha256h(x, y, y)"), ("sha256h2", "x := sha256h2(x, y, y)"),
-            ("sha256su0", "x := sha256su0(x, y)"), ("sha256su1", "x := sha256su1(x, y, y)"),
+            ("sha256h", "sha256h", "x := sha256h(x, y, y)"), ("sha256h2", "sha256h2", "x := sha256h2(x, y, y)"),
+            ("sha256su0", "sha256su0", "x := sha256su0(x, y)"), ("sha256su1", "sha256su1", "x := sha256su1(x, y, y)"),
+            ("sri32", "sri", "x := sri32(x, y, 12)"),
         ]
-        self.assertEqual({nm for nm, _ in in_place_probes}, set(ode_hl._IN_PLACE_VEC4))
-        for op_name, stmt in in_place_probes:
+        self.assertEqual({nm for nm, _, _ in in_place_probes}, set(ode_hl._IN_PLACE_VEC4))
+        for op_name, mn, stmt in in_place_probes:
             src = (
                 'extern "C" fn p(out dst: [64]u8, inp: [64]u8)\n'
                 "    ensures dst == dst\n"
@@ -490,7 +492,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
             )
             _, fns = odec.source(src, "<manifest>", target="arm64")
             ins = [x for x in fns[0][2] if x != "ret" and not x.endswith(":")]
-            self.assertEqual([i.split()[0] for i in ins], ["ldr", "ldr", op_name, "str"], f"`{op_name}`: {ins}")
+            self.assertEqual([i.split()[0] for i in ins], ["ldr", "ldr", mn, "str"], f"`{op_name}`: {ins}")
 
         # `shuf32` with every kind of immediate
         for imm in (0x00, 0x06, 0x39, 0x4E, 0x55, 0x93, 0xAA, 0xE4, 0xFF):

@@ -23,7 +23,7 @@ import ode as _ode_spec  # noqa: E402
 
 from hl_ast import *  # noqa: F401,F403
 from hl_ast import (
-    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _IN_PLACE_VEC4, _arm_w, _replace_reg_var_expr,
+    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _VEC_POLY_INTRINSICS, _IN_PLACE_VEC4, _arm_w, _replace_reg_var_expr,
     _const_eval_binop, _is_on_stack, _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
     _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr, _stmts_always_exit,
     _expr_brief, _calls_a_fn, _SPEC_VAR, _subst_spec_var,
@@ -1396,7 +1396,7 @@ class HLLower:
             )
         # Emit a call only if the allocator accounted for it as a call.
         if not _calls_a_fn(call.name, self.fn_names):
-            if call.name in _VEC4_INTRINSICS or call.name in _VEC16_INTRINSICS:
+            if call.name in _VEC4_INTRINSICS or call.name in _VEC16_INTRINSICS or call.name in _VEC_POLY_INTRINSICS:
                 raise HLErr(f"{self.src}: line {call.line}: `{call.name}` gives a vector where a scalar is required")
             cands = [nm for nm in self.callee_param_names
                      if nm.endswith(call.name) or call.name.endswith(nm)]
@@ -1553,7 +1553,7 @@ class HLLower:
             yield vr
 
     def _in_place_vec_rule(self, line, nm):
-        rest = ", y" if _IN_PLACE_VEC4[nm] == 2 else ", y, z"
+        rest = ", y" if _IN_PLACE_VEC4[nm] == 2 else ", y, k" if nm == "sri32" else ", y, z"
         return (
             f"{self.src}: line {line}: `{nm}` is one instruction that changes its first operand where it is: "
             f"write `x := {nm}(x{rest})`, the variable assigned being the one given first "
@@ -1569,9 +1569,17 @@ class HLLower:
                 f"`sha256msg2`, which are written as instructions (`sha256rnds2` takes its third operand in `xmm0`)"
             )
         if ty != "u32x4" or len(args) != _IN_PLACE_VEC4[nm]:
-            raise HLErr(f"{self.src}: line {line}: `{nm}` takes {_IN_PLACE_VEC4[nm]} `u32x4` values")
+            raise HLErr(f"{self.src}: line {line}: `{nm}` takes {_IN_PLACE_VEC4[nm]} arguments")
         if not (isinstance(args[0], Var) and args[0].name == st.target):
             raise HLErr(self._in_place_vec_rule(line, nm))
+        if nm == "sri32":
+            if not isinstance(args[2], Num) or not (1 <= args[2].val <= 32):
+                raise HLErr(f"{self.src}: line {line}: `sri32(x, y, k)` requires a constant shift `1 <= k <= 32`")
+            self._load_var(line, st.target, dst)
+            with self._protect_vec(dst) if dst in self._vec_scratch_pool(ty) else contextlib.nullcontext():
+                with self._hold_vec_expr(args[1], ty, line) as y:
+                    self.emit(line, f"sri {dst}.4s, {y}.4s, {args[2].val}")
+            return
         self._load_var(line, st.target, dst)        # (a variable in the frame; one in its register is there already)
         with self._protect_vec(dst) if dst in self._vec_scratch_pool(ty) else contextlib.nullcontext():
             with self._hold_vec_expr(args[1], ty, line) as y:
@@ -1804,7 +1812,7 @@ class HLLower:
                 if self.arch != "x86_64":
                     raise HLErr(f"{self.src}: line {line}: `{nm}` is x86-64 only; Arm lane operations include "
                                 "`ext4`, `unpacklo32` and `uzp1_32`")
-                if nm != "shufi32x4" and ty != "u32x4":
+                if nm not in ("shufi32x4", "shuf32", "shufps") and ty != "u32x4":
                     raise HLErr(f"{self.src}: line {line}: `{nm}` takes 128-bit `u32x4` vectors, not `{ty}`")
                 if nm == "pshufb":
                     if len(args) != 2:
@@ -1872,7 +1880,7 @@ class HLLower:
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
                 f"`unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`, `ext4`/`ext8`/`ext12`; "
                 f"x86-64 only: `vpaddd(v, buf.u32x16(i + k))`, `vprord(v,k)`, `shuf32(v,imm)`, `pshufb(data,selectors)`, `shufps`, `blend32`; "
-                f"arm64 only: `rev32_16(v)`, `xar64(a, b, k)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
+                f"arm64 only: `rev32_16(v)`, `xar64(a, b, k)`, `x := sri32(x, y, k)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
                 f"`x := sha256su1(x, y, z)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
             )
         raise HLErr(f"{self.src}: line {line}: unsupported vector expression")

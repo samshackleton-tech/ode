@@ -102,6 +102,14 @@ def xar64(y, z, n):
     return tuple(out)
 
 
+def sri32(x, y, n):
+    """Four 32-bit lanes: shift right and insert (keep top n bits of x, insert y >> n in low 32 - n bits)."""
+    if n == 0: return tuple(b & M32 for b in y)
+    if n >= 32: return tuple(a & M32 for a in x)
+    mask = (M32 << (32 - n)) & M32
+    return tuple(((a & mask) | ((b & M32) >> n)) & M32 for a, b in zip(x, y))
+
+
 # The primitives: what each means on numbers. Lanes are tuples of 32-bit numbers, lane 0 the lowest.
 CONC = {
     "add64": lambda a, b: (a + b) & M64, "sub64": lambda a, b: (a - b) & M64,
@@ -122,7 +130,7 @@ CONC = {
     "shuffle_bytes": shuffle_bytes, "blend_halves": blend_halves,
     "sha256msg1": sha256msg1, "sha256msg2": sha256msg2, "sha256su1": sha256su1,
     "sha256rnds2": sha256rnds2, "sha256h": sha256h, "sha256h2": sha256h2,
-    "xar64": xar64,
+    "xar64": xar64, "sri32": sri32,
     # sixteen lanes
     "lane32": lambda a: a & M32, "spread16": lambda a: (a,) * 16, "zeros16": lambda: (0,) * 16,
     "ult32": lambda a, b: int(a < b), "choose16": lambda k, a, b: tuple(p if c else q for c, p, q in zip(k, a, b)),

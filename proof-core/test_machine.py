@@ -42,6 +42,7 @@ VECTOR = ["loadu128", "storeu128", "mov128", "movq128", "paddd128", "pxor128", "
           "por128", "pshufb128", "pshufd128", "shufps128", "unpckldq", "unpckhdq", "unpcklqdq", "pblendd128", "pblendw128"]
 WIDE = ["broadcast_r", "broadcast_m", "mov512", "load512", "load512i", "store512", "store512nt",
         "paddd512", "paddd512m", "pxord512_same", "pxord512", "prord512", "unpckldq512", "unpckhdq512", "unpcklqdq512", "unpckhqdq512", "shufi32x4",
+        "pshufd512", "shufps512",
         "pcmpud512", "paddd512k"]                         # (the last two: a compare into a mask register; an add under one)
 
 
@@ -160,6 +161,8 @@ class Machine(unittest.TestCase):
         with open(os.path.join(CORE, "x86.tab")) as f: text = f.read()
         for name, old, new in (("add64_rr", "add64(D, S)", "sub64(D, S)"), ("paddd128", "each32(add32, Y, Z)", "each32(xor32, Y, Z)"),
                                ("pshufd128", "pick4(Y, Y, I)", "Y"),
+                               ("pshufd512", "in_quarters(Y512, Y512, I)", "Y512"),
+                               ("shufps512", "in_quarters(Y512, Z512, I)", "in_quarters(Z512, Y512, I)"),
                                ("shufi32x4", "quarters(Y512, Z512, I)", "quarters(Z512, Y512, I)"),
                                # the compare the other way round; the add under a mask, where a lane whose bit is not set
                                # takes what another register holds

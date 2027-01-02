@@ -341,6 +341,16 @@ def xar64 (x y : List Nat) (k : Nat) : List Nat :=
   let (r2, r3) := xar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k
   [r0, r1, r2, r3]
 
+/-- Shift right and insert on one 32-bit lane (`sri vX.4s, vY.4s, #n`). -/
+def sri32Lane (a b n : Nat) : Nat :=
+  if n = 0 then b % W32
+  else if 32 ≤ n then a % W32
+  else ((a % W32) &&& (W32 - 2 ^ (32 - n))) ||| ((b % W32) >>> n)
+
+def sri32 (x y : List Nat) (n : Nat) : List Nat :=
+  [sri32Lane (x.getD 0 0) (y.getD 0 0) n, sri32Lane (x.getD 1 0) (y.getD 1 0) n,
+   sri32Lane (x.getD 2 0) (y.getD 2 0) n, sri32Lane (x.getD 3 0) (y.getD 3 0) n]
+
 /-- Four lanes: what a vector register is set to, or what sixteen bytes of memory are (conc.py). -/
 def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
   | .name n => vecArg bind s (.name n)
@@ -395,6 +405,7 @@ def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
             else if f == "blend4" then some ((List.range 4).map fun k => if i / 2 ^ k % 2 = 1 then y.getD k 0 else x.getD k 0)
             else if f == "blend_halves" then some (blendHalves x y i)
             else if f == "xar64" then some (xar64 x y i)
+            else if f == "sri32" then some (sri32 x y i)
             else none
           | _, _, _ => none
       | _ => none
@@ -472,6 +483,11 @@ def lanesOf512 (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List N
         let x ← vecArg512 bind s a
         let y ← vecArg512 bind s b
         if [p0, p1, p2, p3].all (· < 8) then some (inQuarters x y [p0, p1, p2, p3]) else none
+      | "in_quarters", [a, b, i] => do
+        let x ← vecArg512 bind s a
+        let y ← vecArg512 bind s b
+        let sel ← value perm bind s i
+        some (inQuarters x y [sel % 4, sel / 4 % 4, 4 + sel / 16 % 4, 4 + sel / 64 % 4])
       | "quarters", [a, b, i] => do
         let x ← vecArg512 bind s a
         let y ← vecArg512 bind s b

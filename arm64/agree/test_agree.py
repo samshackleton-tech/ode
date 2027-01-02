@@ -51,6 +51,7 @@ THEOREMS = [
     "ArmAgree.agree_orr_v",
     "ArmAgree.agree_add_4s",
     "ArmAgree.agree_ushr_4s",
+    "ArmAgree.agree_sri_4s",
     "ArmAgree.agree_shl_4s",
     "ArmAgree.agree_ld1_4s",
     "ArmAgree.agree_st1_4s",

@@ -197,6 +197,8 @@ ushr_4s      | ushr vX.4s, vY.4s, I         | .ushr X Y I          | X = each32(
              = 0 1 1 011110 01 iiiii 00000 1 YYYYY XXXXX ; I=32-i
 shl_4s       | shl vX.4s, vY.4s, I          | .shl X Y I           | X = each32(shl32, Y, I)
              = 0 1 0 011110 01 IIIII 01010 1 YYYYY XXXXX
+sri_4s       | sri vX.4s, vY.4s, I          | .sri X Y I           | X = sri32(X, Y, I)
+             = 0 1 1 011110 01 iiiii 01000 1 YYYYY XXXXX ; I=32-i
 fmov_d       | fmov dX, S64                 | .fmovd X .S          | X = lanes_of64(S)
              = 1 00 11110 01 1 00 111 000000 SSSSS XXXXX
 uzp1_4s      | uzp1 vX.4s, vY.4s, vZ.4s     | .uzp1_4s X Y Z       | X = lanes(Y.0, Y.2, Z.0, Z.2)

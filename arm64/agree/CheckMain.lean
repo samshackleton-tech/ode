@@ -49,8 +49,8 @@ def main (args : List String) : IO Unit := do
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
   -- 1. Check that every row of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 86 then
-    throw (IO.userError s!"expected 86 rows in arm64.tab, found {table.size}")
+  if table.size != 87 then
+    throw (IO.userError s!"expected 87 rows in arm64.tab, found {table.size}")
   checkRow table "svc0" ArmAgree.effectSvc0
   checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "mul_rrr" ArmAgree.effectMulRrr
@@ -100,6 +100,7 @@ def main (args : List String) : IO Unit := do
   checkRow table "orr_v" ArmAgree.effectOrrV
   checkRow table "add_4s" ArmAgree.effectAdd4s
   checkRow table "ushr_4s" ArmAgree.effectUshr4s
+  checkRow table "sri_4s" ArmAgree.effectSri4s
   checkRow table "shl_4s" ArmAgree.effectShl4s
   checkRow table "ld1_4s" ArmAgree.effectLd1_4s
   checkRow table "st1_4s" ArmAgree.effectSt1_4s
@@ -490,6 +491,12 @@ def main (args : List String) : IO Unit := do
             match bd.find? (fun kv => kv.1 == "I") with
             | some (_, v) => Ode.readInt v == some ((32 - sh : Nat) : Int)
             | none => false)
+          let insSri := s!"(.sri {i} {y} {32 - sh})"
+          checkInstance table "sri_4s" insSri (fun bd =>
+            Ode.vecOf bd "X" == some i && Ode.vecOf bd "Y" == some y &&
+            match bd.find? (fun kv => kv.1 == "I") with
+            | some (_, v) => Ode.readInt v == some ((32 - sh : Nat) : Int)
+            | none => false)
           let insShl := s!"(.shl {i} {y} {sh})"
           checkInstance table "shl_4s" insShl (fun bd =>
             Ode.vecOf bd "X" == some i && Ode.vecOf bd "Y" == some y &&
@@ -499,6 +506,7 @@ def main (args : List String) : IO Unit := do
           if hsh : sh < 32 then
             if wordsOnly then
               IO.println s!"ushr_4s {hex32 (ArmAgree.encodeUshr4s ⟨i, hi⟩ ⟨y, Nat.mod_lt _ (by decide)⟩ ⟨sh, hsh⟩)} {insUshr}"
+              IO.println s!"sri_4s {hex32 (ArmAgree.encodeSri4s ⟨i, hi⟩ ⟨y, Nat.mod_lt _ (by decide)⟩ ⟨sh, hsh⟩)} {insSri}"
               IO.println s!"shl_4s {hex32 (ArmAgree.encodeShl4s ⟨i, hi⟩ ⟨y, Nat.mod_lt _ (by decide)⟩ ⟨sh, hsh⟩)} {insShl}"
 
   let lslShifts : List Nat := [0, 1, 7, 15, 31, 47, 62]

@@ -3956,7 +3956,28 @@ def wXar64 (x y : List Nat) (k : Nat) (t : Tab) : List Nat × Tab :=
   let ((r2, r3), t) := wXar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k t
   ([r0, r1, r2, r3], t)
 
-/-- `pick4`, `blend4`, `blend_halves`, `xar64`: words of two registers, moved or XOR-rotated in 64-bit lanes. -/
+def wSri32Lane (a b n : Nat) (t : Tab) : Nat × Tab :=
+  if n == 0 then (b, t)
+  else if 32 ≤ n then (a, t)
+  else
+    let matched := match t.arr[a]? with
+      | some (.shift .shl x k) => x == b && k + n == 32
+      | _ => false
+    if matched then wRotr b n t
+    else
+      let (mask, t) := wAtom (Lin.const ((W32 - 2 ^ (32 - n)) % W32)) t
+      let (hi, t) := wAnd a mask t
+      let (lo, t) := wShr b n t
+      wOr hi lo t
+
+def wSri32 (x y : List Nat) (n : Nat) (t : Tab) : List Nat × Tab :=
+  let (r0, t) := wSri32Lane (x.getD 0 0) (y.getD 0 0) n t
+  let (r1, t) := wSri32Lane (x.getD 1 0) (y.getD 1 0) n t
+  let (r2, t) := wSri32Lane (x.getD 2 0) (y.getD 2 0) n t
+  let (r3, t) := wSri32Lane (x.getD 3 0) (y.getD 3 0) n t
+  ([r0, r1, r2, r3], t)
+
+/-- `pick4`, `blend4`, `blend_halves`, `xar64`, `sri32`: words of two registers, moved or bit-inserted. -/
 def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
   match args with
   | [a, b, i] =>
@@ -3971,6 +3992,7 @@ def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List N
           pure ((List.range 4).map (fun k => if i / 4 ^ k % 4 = 3 then y.getD k 0 else x.getD k 0), s)
         else refuse "a blend of halves that splits a word: not here yet"
       else if f == "xar64" then withTab s (wXar64 x y i)
+      else if f == "sri32" then withTab s (wSri32 x y i)
       else refuse s!"no rule for {f}: not here yet"
     | _, _, _ => refuse "a vector register whose words are not known"
   | _ => refuse s!"no rule for {f}: not here yet"
@@ -4167,6 +4189,12 @@ def symShuffle512 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (L
         match symNumber bind i with
         | some n => pure (quarters x y n.toNat, s)
         | none => refuse "shuffling quarters needs an immediate"
+      else if f == "in_quarters" then
+        match symNumber bind i with
+        | some n =>
+          let m := n.toNat
+          pure (inQuarters x y [m % 4, m / 4 % 4, 4 + m / 16 % 4, 4 + m / 64 % 4], s)
+        | none => refuse "shuffling within quarters needs an immediate"
       else refuse "no proof rule for this 512-bit shuffle"
   | _ => refuse "no proof rule for this 512-bit value"
 

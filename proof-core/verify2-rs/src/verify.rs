@@ -304,7 +304,7 @@ fn explore(
     stream: &mut ProofStream<'_>,
     mut fuel: usize,
 ) -> Result<(), String> {
-    let mut cur_base = base_st.clone();
+    let mut cur_base: Option<SymState> = None;
     'step: loop {
         if fuel == 0 {
             return Err(format!("a loop with no place, at {pc}"));
@@ -342,15 +342,21 @@ fn explore(
                 check_facts(ctx, &chk.facts, &cenv, &mut chk_st, stream, false)?;
             }
         }
-        if trunk && jdone.is_empty() {
-            cur_base = st.clone();
-        }
-
         let ins_toks = parse_row(row_text)?;
         let Some((row, bind)) = ctx.table.find(&ins_toks) else {
             return Err(format!("no table row matches `{row_text}`"));
         };
         check_instr_need(ctx, need_opt.as_deref())?;
+
+        // `cur_base` is only read at branches, conditional selects, or places; avoid cloning `SymState` on straight-line steps.
+        if trunk
+            && jdone.is_empty()
+            && (row.effect.iter().any(|e| matches!(e, EffStmt::Jump(_, Some(_))))
+                || (row.effect.len() == 1
+                    && matches!(&row.effect[0], EffStmt::Set(_, EffExpr::Call(f, _)) if f == "select")))
+        {
+            cur_base = Some(st.clone());
+        }
 
         let mut next_pc = nxt;
         for stmt in &row.effect {
@@ -425,7 +431,8 @@ fn explore(
                                             st_w.low_clean.remove(&dst);
                                         }
                                         settle(ctx, &mut st_w)?;
-                                        onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
+                                        let base_ref = cur_base.as_ref().unwrap_or(base_st);
+                                        onward(ctx, false, base_ref, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
                                     }
                                     let last_val = pick(last_t);
                                     st.facts.extend_rows(last_wf);
@@ -439,8 +446,12 @@ fn explore(
                                     }
                                     settle(ctx, &mut st)?;
                                     if ctx.proof.places.contains_key(&nxt) {
-                                        let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
-                                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, nxt, stream, fuel);
+                                        if trunk && jdone.is_empty() {
+                                            let nxt_base = st.clone();
+                                            return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, nxt, stream, fuel);
+                                        }
+                                        let base_ref = cur_base.as_ref().unwrap_or(base_st);
+                                        return onward(ctx, trunk, base_ref, seen, jstack, jdone, st, nxt, stream, fuel);
                                     }
                                     pc = nxt;
                                     continue 'step;
@@ -633,7 +644,8 @@ fn explore(
                             st_w.neq.push(d);
                         }
                         settle(ctx, &mut st_w)?;
-                        onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, dest, stream, fuel)?;
+                        let base_ref = cur_base.as_ref().unwrap_or(base_st);
+                        onward(ctx, false, base_ref, seen, jstack, jdone, st_w, dest, stream, fuel)?;
                     }
                     let last_dest = if last_t == want { target } else { nxt };
                     st.facts.extend_rows(last_wf);
@@ -642,8 +654,12 @@ fn explore(
                     }
                     settle(ctx, &mut st)?;
                     if ctx.proof.places.contains_key(&last_dest) {
-                        let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
-                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, last_dest, stream, fuel);
+                        if trunk && jdone.is_empty() {
+                            let nxt_base = st.clone();
+                            return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, last_dest, stream, fuel);
+                        }
+                        let base_ref = cur_base.as_ref().unwrap_or(base_st);
+                        return onward(ctx, trunk, base_ref, seen, jstack, jdone, st, last_dest, stream, fuel);
                     }
                     pc = last_dest;
                     continue 'step;
@@ -707,8 +723,12 @@ fn explore(
 
         // If `next_pc` is a place/join, dispatch through `onward`; otherwise continue the loop flat!
         if ctx.proof.places.contains_key(&next_pc) {
-            let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
-            return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, next_pc, stream, fuel);
+            if trunk && jdone.is_empty() {
+                let nxt_base = st.clone();
+                return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, next_pc, stream, fuel);
+            }
+            let base_ref = cur_base.as_ref().unwrap_or(base_st);
+            return onward(ctx, trunk, base_ref, seen, jstack, jdone, st, next_pc, stream, fuel);
         }
         pc = next_pc;
     }

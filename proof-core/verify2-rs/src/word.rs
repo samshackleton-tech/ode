@@ -513,6 +513,35 @@ impl WordTab {
         let (r2, r3) = self.w_xar64_pair(x[2], x[3], y[2], y[3], k);
         [r0, r1, r2, r3]
     }
+
+    pub fn w_sri32_lane(&mut self, a: usize, b: usize, n: u64) -> usize {
+        if n == 0 {
+            return b;
+        }
+        if n >= 32 {
+            return a;
+        }
+        let n32 = n as u32;
+        if let Some(&WordNode::Shift(WordShiftOp::Shl, x, k)) = self.arr.get(a) {
+            if x == b && k + n32 == 32 {
+                return self.w_rotr(b, n32);
+            }
+        }
+        let mask_val = (W32_U64 - (1u64 << (32 - n32))) % W32_U64;
+        let mask = self.w_atom(&r_const_u64(mask_val));
+        let hi = self.w_and(a, mask);
+        let lo = self.w_shr(b, n32);
+        self.w_or(hi, lo)
+    }
+
+    pub fn w_sri32(&mut self, x: &[usize], y: &[usize], n: u64) -> [usize; 4] {
+        [
+            self.w_sri32_lane(x[0], y[0], n),
+            self.w_sri32_lane(x[1], y[1], n),
+            self.w_sri32_lane(x[2], y[2], n),
+            self.w_sri32_lane(x[3], y[3], n),
+        ]
+    }
 }
 
 /// Ordered map of `(fn_nm, keys) -> val`, newest-first, with `O(1)` exact and per-fn lookup.

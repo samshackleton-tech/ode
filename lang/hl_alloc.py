@@ -5,7 +5,7 @@ from hl_ast import (
     HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call, LetStmt, BufStmt, AssignStmt, StoreStmt,
     IfStmt, WhileStmt, ForStmt, StackDeclStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt,
     BlockStmt, X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
-    ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED, _VEC4_INTRINSICS, _VEC16_INTRINSICS,
+    ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _VEC_POLY_INTRINSICS,
     _calls_a_fn, _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr, _expr_is_tail_call,
     _clobber_sensitive_vars, iter_real_asm,
 )
@@ -210,7 +210,7 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                 return "u32x4"
             if e.name in _VEC16_INTRINSICS:
                 return "u32x16"
-            if e.name in ("vprord", "shl32", "shr32", "unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64") and e.args:
+            if e.name in _VEC_POLY_INTRINSICS and e.args:
                 return infer_ty(e.args[0])
             return "u64"
         if isinstance(e, BinOp):

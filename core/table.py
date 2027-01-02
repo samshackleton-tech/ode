@@ -32,7 +32,9 @@ MOVES = {
     "pick4": lambda a, b, i: (a[i & 3], a[(i >> 2) & 3], b[(i >> 4) & 3], b[(i >> 6) & 3]),
     "blend4": lambda a, b, i: tuple(b[k] if (i >> k) & 1 else a[k] for k in range(4)),
     # within each quarter of the register (four lanes): lanes picked from the first's quarter (0 to 3) and the second's (4 to 7)
-    "in_quarters": lambda a, b, *pick: sum((tuple((a[q:q + 4] + b[q:q + 4])[p] for p in pick) for q in (0, 4, 8, 12)), ()),
+    "in_quarters": lambda a, b, *pick: (lambda ps: sum((tuple((a[q:q + 4] + b[q:q + 4])[p] for p in ps) for q in (0, 4, 8, 12)), ()))(
+        (pick[0] & 3, (pick[0] >> 2) & 3, 4 + ((pick[0] >> 4) & 3), 4 + ((pick[0] >> 6) & 3)) if len(pick) == 1 else pick
+    ),
     # quarters picked: two of the first register, then two of the second
     "quarters": lambda a, b, i: a[4 * (i % 4):][:4] + a[4 * (i // 4 % 4):][:4] + b[4 * (i // 16 % 4):][:4] + b[4 * (i // 64 % 4):][:4],
 }

@@ -8,39 +8,6 @@ and changes nothing: the state it gives holds of whatever the state before held 
 namespace Ode
 open Arithmetic
 
-theorem wOr_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat}
-    (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
-    Step inp ρ nv t.list (wOr a b t).2.list (wOr a b t).1 (den inp ρ t.list a ||| den inp ρ t.list b) := by
-  have s1 := wAnd_step (inp := inp) (ρ := ρ) ok ha hb
-  unfold wOr
-  dsimp only
-  generalize hg : wAnd a b t = g at s1 ⊢
-  obtain ⟨c, t1⟩ := g
-  dsimp only at s1 ⊢
-  have ha1 : a < t1.list.length := Nat.lt_of_lt_of_le ha s1.ext.le
-  have hb1 : b < t1.list.length := Nat.lt_of_lt_of_le hb s1.ext.le
-  have da := den_ext (inp := inp) (ρ := ρ) ok.wf s1.ext ha
-  have db := den_ext (inp := inp) (ρ := ρ) ok.wf s1.ext hb
-  obtain ⟨sa, la⟩ := addends_spec (inp := inp) (ρ := ρ) s1.ok.wf [(a, 1)]
-  obtain ⟨sb, lb⟩ := addends_spec (inp := inp) (ρ := ρ) s1.ok.wf [(b, 1)]
-  have st := wSum_step (ρ := ρ) (xs := mergeAdd (mergeAdd (addends t1 [(a, 1)]) (addends t1 [(b, 1)])) [(c, W32 - 1)]) hinp s1.ok
-    (fun j mj => (mem_mergeAdd mj).elim
-      (fun m => (mem_mergeAdd m).elim (la (by simpa using ha1) j) (lb (by simpa using hb1) j))
-      (fun m => by simp only [List.map_cons, List.map_nil, List.mem_cons, List.mem_nil_iff, or_false] at m; subst m; exact s1.lt))
-  have hv : sumTerms (den inp ρ t1.list) (mergeAdd (mergeAdd (addends t1 [(a, 1)]) (addends t1 [(b, 1)])) [(c, W32 - 1)]) % W32 =
-      den inp ρ t.list a ||| den inp ρ t.list b := by
-    rw [sumTerms_mergeAdd, Nat.add_mod, sumTerms_mergeAdd, Nat.add_mod (sumTerms _ (addends t1 [(a, 1)])), sa, sb]
-    simp only [sumTerms, Nat.add_zero, Nat.one_mul]
-    rw [da, db, s1.den]
-    have hla := den_lt (ρ := ρ) ok.wf hinp ok.rotrs a
-    have hlb := den_lt (ρ := ρ) ok.wf hinp ok.rotrs b
-    have hsum := nat_or_add_and (den inp ρ t.list a) (den inp ρ t.list b)
-    have hlo : (den inp ρ t.list a ||| den inp ρ t.list b) < W32 := Nat.or_lt_two_pow (n := 32) hla hlb
-    unfold W32 at *
-    omega
-  rw [hv] at st
-  exact ⟨s1.ext.trans st.ext, st.ok, st.lt, st.den⟩
-
 theorem powerBelow33_some {m : Int} {n : Nat} (h : powerBelow33 m = some n) : 0 < n ∧ n ≤ 32 ∧ m = 2 ^ n := by
   unfold powerBelow33 at h
   have hm := List.mem_of_find?_eq_some h

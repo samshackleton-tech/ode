@@ -376,9 +376,13 @@ def write(line, mn, ops):
         return ("fixed", pick(f"{mn[1:]}128", {"X": int(ops[0][3:]), "Y": int(ops[1][3:]), "I": num(ops[2])}, lambda w: w.kind == "V"))
     if mn == "pblendw": return ("fixed", pick("pblendw128", {"X": int(ops[0][3:]), "Z": int(ops[1][3:]), "I": num(ops[2])}))
     if mn in ("pshufd", "vpshufd"):
+        if ops[0].startswith("zmm"):
+            return ("fixed", pick("pshufd512", {"X": int(ops[0][3:]), "Y": int(ops[1][3:]), "I": num(ops[2])}))
         k = "V" if mn.startswith("v") else "L"
         return ("fixed", pick("pshufd128", {"X": int(ops[0][3:]), "Y": int(ops[1][3:]), "I": num(ops[2])}, lambda w: w.kind == k))
     if mn in ("shufps", "vshufps"):
+        if ops[0].startswith("zmm"):
+            return ("fixed", pick("shufps512", {"X": int(ops[0][3:]), "Y": int(ops[1][3:]), "Z": int(ops[2][3:]), "I": num(ops[3])}))
         if not mn.startswith("v"):
             x = int(ops[0][3:])
             return ("fixed", pick("shufps128", {"X": x, "Y": x, "Z": int(ops[1][3:]), "I": num(ops[2])}, lambda w: w.kind == "L"))

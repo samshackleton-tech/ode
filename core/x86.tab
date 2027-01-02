@@ -383,3 +383,7 @@ unpckhqdq512 | vpunpckhqdq zmmX, zmmY, zmmZ | .zunpckhqdq X Y Z        | X512 = 
              = EVEX.512.66.0F.W1 6D /r ; reg=X vvvv=Y rm=Z needs=avx512
 shufi32x4    | vshufi32x4 zmmX, zmmY, zmmZ, I | .zshufi32x4 X Y Z I    | X512 = quarters(Y512, Z512, I)
              = EVEX.512.66.0F3A.W0 43 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx512
+pshufd512    | vpshufd zmmX, zmmY, I       | .zpshufd X Y I            | X512 = in_quarters(Y512, Y512, I)
+             = EVEX.512.66.0F.W0 70 /r cb ; reg=X rm=Y imm=I needs=avx512
+shufps512    | vshufps zmmX, zmmY, zmmZ, I | .zshufps X Y Z I          | X512 = in_quarters(Y512, Z512, I)
+             = EVEX.512.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx512

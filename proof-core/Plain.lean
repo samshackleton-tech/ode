@@ -471,6 +471,18 @@ theorem lanesOf512_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) 
             cases hi : value perm bind s i with
             | none => rw [hi] at h; simp at h
             | some iv => rw [hi] at h; rw [value_all i hi]; exact h
+      next a b i =>
+        cases hx : vecArg512 bind s a with
+        | none => rw [hx] at h; simp at h
+        | some x =>
+          rw [hx] at h
+          cases hy : vecArg512 bind s b with
+          | none => rw [hy] at h; simp at h
+          | some y =>
+            rw [hy] at h
+            cases hi : value perm bind s i with
+            | none => rw [hi] at h; simp at h
+            | some iv => rw [hi] at h; rw [value_all i hi]; exact h
       next => exact h
       next => cases h
 

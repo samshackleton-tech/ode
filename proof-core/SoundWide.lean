@@ -337,7 +337,20 @@ theorem symShuffle512_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s s'
       obtain ⟨ly, lty, vy⟩ := symVec512_sound H wf hy
       obtain ⟨_, _, vi, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hn
       exact ⟨_, Carried.here H wf, by simp [lanesOf512, vx, vy, vi], wideQuarters lx ly ltx lty n.toNat⟩
-    next => exact (refuse_ok he).elim
+    next =>
+      split at he
+      next hf =>
+        simp only [beq_iff_eq] at hf
+        subst f
+        cases hn : symNumber bind i <;> simp only [hn] at he
+        · exact (refuse_ok he).elim
+        rename_i n
+        obtain ⟨rfl, rfl⟩ := pure_pair he
+        obtain ⟨lx, ltx, vx⟩ := symVec512_sound H wf hx
+        obtain ⟨ly, lty, vy⟩ := symVec512_sound H wf hy
+        obtain ⟨_, _, vi, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hn
+        exact ⟨_, Carried.here H wf, by simp [lanesOf512, vx, vy, vi], wideInQuarters lx ly ltx lty rfl⟩
+      next => exact (refuse_ok he).elim
   next => exact (refuse_ok h).elim
 
 theorem wideAddress {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int}
@@ -654,7 +667,10 @@ theorem symLanes512_shape {ctx : Ctx} {bind : Bind} {s s' : Sym} {e : Expr} {l :
           split at h
           · cases hc : symNumber bind c0 <;> simp only [hc] at h; · exact (refuse_ok h).elim
             exact hpure h
-          · exact (refuse_ok h).elim
+          · split at h
+            · cases hc : symNumber bind c0 <;> simp only [hc] at h; · exact (refuse_ok h).elim
+              exact hpure h
+            · exact (refuse_ok h).elim
         | cons c1 rest1 =>
           cases rest1 with
           | nil => simp only [symShuffle512] at h; exact (refuse_ok h).elim
