@@ -92,7 +92,7 @@ class TestBlake3(unittest.TestCase):
         self.assertEqual([bytes(json.loads(h)).hex() for h in hashes], [c["hash"][:64] for c in cases])
 
     def test_accord_blake3_theorems_and_bundles(self):
-        """AccordBlake3.lean, AccordBlake3Tree.lean, and AccordBlake3Root.lean connect all 39 Accord 1 BLAKE3 contracts (including arbitrary-length whole-message hash, arbitrary-counter subtree CV, XOF root, and single-block batch binaries) directly to Blake3Spec.lean."""
+        """AccordBlake3.lean, AccordBlake3Tree.lean, and AccordBlake3Root.lean connect all 41 Accord 1 BLAKE3 contracts (including arbitrary-length whole-message hash, arbitrary-counter subtree CV, XOF root, single-block batch, and 1 KiB chunk-root batch binaries) directly to Blake3Spec.lean."""
         acc_dir = HERE / "accord"
         contracts = [
             ("compress_in_place_avx512", "ospsqqk7qbb425rmc4rmywczjn3fr3gx5ekjewi426bxncb2w4mq",
@@ -212,6 +212,12 @@ class TestBlake3(unittest.TestCase):
             ("blake3_many_blk_neon", "3xr6ftddbevfgvew7l5zuudgz7ouzsv2axzgnke5pgjgk7vgb2va",
              "(manyBlkProc 4096 [] 5)",
              "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("blake3_many_chunk_roots_avx512", "id6kms66bj3jtyvqvhg3dqcjejg5mxlylofs5hy6ias2nzrg4f7q",
+             '(manyChunkRootsProc 16 4096 ["avx", "avx512"] 7 8)',
+             "[roundDef 5, chainChunk1024Def 11 1, rotr32Def, le32Def, bcastDef 16, gDef 2, permuteDef, chunkRootsOutDef 16 true 4 9 10, chunkRootDef 11 1, stepRDef 16 11, chainRDef 16 9 10, compressCvDef 3 0 6]"),
+            ("blake3_many_chunk_roots_neon", "rqf5dv54yzx2gqn7isn7gkfw4hno6lozj5lprolyi62qtb3a6xoq",
+             "(manyChunkRootsProc 8 4096 [] 4 8)",
+             "[roundDef 6, chainChunk1024Def 11 1, rotr32Def, le32Def, chunkRootsOutDef 8 false 5 9 10, bcastDef 8, gDef 2, permuteDef, chunkRootDef 11 1, stepRDef 8 11, chainRDef 8 9 10, compressCvDef 3 0 7]"),
         ]
         with tempfile.TemporaryDirectory(prefix="accord_b3_") as tmp:
             for name, cid, _, _ in contracts:
@@ -242,6 +248,7 @@ class TestBlake3(unittest.TestCase):
                 "AccordBlake3.blake3_root_avx512_verified",
                 "AccordBlake3.blake3_root_arm64_verified",
                 "AccordBlake3.blake3_many_blk_verified",
+                "AccordBlake3.blake3_many_chunk_roots_verified",
             ]
             evals = "".join(
                 f'#eval checkBundle (include_str "{name}.bundle") "{cid}" {proc} {defs}\n'
@@ -273,7 +280,7 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
         self.assertEqual(lines, [f"'{t}{rests}" for t in theorems] + ["true"] * len(contracts))
 
     def test_accord_blake3_kernels_pack_verify_and_run(self):
-        """Pack and double-verify all 39 Accord 1 BLAKE3 kernels (including whole-message hash, arbitrary-counter subtree CV, XOF root, and single-block batch binaries on x86-64 AVX-512 and AArch64 NEON/SHA3), execute native host kernels against official BLAKE3 test vectors, and verify xar64/sri32 causal refusals."""
+        """Pack and double-verify all 41 Accord 1 BLAKE3 kernels (including whole-message hash, arbitrary-counter subtree CV, XOF root, single-block batch, and 1 KiB chunk-root batch binaries on x86-64 AVX-512 and AArch64 NEON/SHA3), execute native host kernels against official BLAKE3 test vectors, and verify xar64/sri32 causal refusals."""
         acc_dir = HERE / "accord"
         fast_dir = ROOT / "examples" / "b3stdin" / "fast"
         lib_dir = ROOT / "std"
@@ -319,6 +326,8 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
             ("blake3_root_neon", "arm64"),
             ("blake3_many_blk_avx512", "x86_64"),
             ("blake3_many_blk_neon", "arm64"),
+            ("blake3_many_chunk_roots_avx512", "x86_64"),
+            ("blake3_many_chunk_roots_neon", "arm64"),
         ]
         mach = platform.machine().lower()
         host_tgt = "x86_64" if mach in ("x86_64", "amd64") else "arm64" if mach in ("arm64", "aarch64") else None
@@ -578,6 +587,18 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
                         for j in range(nb):
                             want.extend(_ref_cv(_IV, src[64 * j : 64 * (j + 1)], blen, 0, flg))
                         self.assertEqual(list(dst)[:8 * nb], want, ("many_blk_avx512", blen, flg, nb))
+                # 14. Arbitrary-count 1 KiB chunk-root batch blake3_many_chunk_roots_avx512 across 16/4/1 tiers.
+                f_mcr = load_fn("blake3_many_chunk_roots_avx512", [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint64])
+                for flg in (0, 16, 64):
+                    for nb in (0, 1, 3, 4, 7, 8, 15, 16, 17, 20, 32, 33):
+                        src = bytes((i * 43 + 11) & 0xFF for i in range(1024 * nb))
+                        sbuf = (ctypes.c_uint8 * max(1, len(src)))(*src) if src else (ctypes.c_uint8 * 1)(0)
+                        dst = (ctypes.c_uint32 * max(1, 8 * nb))()
+                        f_mcr(sbuf, len(src), ctypes.byref(cv0), flg, ctypes.byref(dst), 8 * nb)
+                        want = []
+                        for j in range(nb):
+                            want.extend(_ref_chunk_root(_IV, src[1024 * j : 1024 * (j + 1)], flg))
+                        self.assertEqual(list(dst)[:8 * nb], want, ("many_chunk_roots_avx512", flg, nb))
             elif host_tgt == "arm64":
                 # Execute all 14 arm64 kernels (NEON + FEAT_SHA3 + scalar GPR) on native Apple Silicon / AArch64!
                 cv0 = (ctypes.c_uint32 * 8)(*_IV)
@@ -656,6 +677,17 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
                         for j in range(nb):
                             want.extend(_ref_cv(_IV, src[64 * j : 64 * (j + 1)], blen, 0, flg))
                         self.assertEqual(list(dst)[:8 * nb], want, ("many_blk_neon", blen, flg, nb))
+                f_mcr = load_fn("blake3_many_chunk_roots_neon", [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint64])
+                for flg in (0, 16, 64):
+                    for nb in (0, 1, 3, 4, 7, 8, 9, 16, 17):
+                        src = bytes((i * 43 + 11) & 0xFF for i in range(1024 * nb))
+                        sbuf = (ctypes.c_uint8 * max(1, len(src)))(*src) if src else (ctypes.c_uint8 * 1)(0)
+                        dst = (ctypes.c_uint32 * max(1, 8 * nb))()
+                        f_mcr(sbuf, len(src), ctypes.byref(cv0), flg, ctypes.byref(dst), 8 * nb)
+                        want = []
+                        for j in range(nb):
+                            want.extend(_ref_chunk_root(_IV, src[1024 * j : 1024 * (j + 1)], flg))
+                        self.assertEqual(list(dst)[:8 * nb], want, ("many_chunk_roots_neon", flg, nb))
                 # Whole-message blake3_hash_{sha3,neon}, blake3_subtree_{sha3,neon}, and blake3_root_{sha3,neon} against ALL official BLAKE3 test vectors.
                 tv = json.loads(VECTORS.read_text(encoding="utf-8"))
                 key_u32 = (ctypes.c_uint32 * 8)(*struct.unpack("<8I", tv["key"].encode("utf-8")))

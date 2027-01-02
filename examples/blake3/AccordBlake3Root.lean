@@ -3015,4 +3015,628 @@ theorem blake3_many_blk_verified {table : Ode.MachineTable} {id : String} {file 
         simp [harmB, Procedure.after, Procedure.returned, manyBlkProc, places, argRegs, valueAt, Kind.ofRegister] at hafter
         exact hafter.symm)
 
+/-! ### Arbitrary-count 1 KiB chunk-root batch (`blake3_many_chunk_roots_{avx512,neon}`) -/
+
+/-- `chain_chunk1024`: fixed-1024-byte chunk chaining (without redundant `requires`). -/
+def chainChunk1024Def (kCv kSelf : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 1024) (.unsigned 1), .int, .unsigned 8, .unsigned 1, .unsigned 1]
+  body := .ite (.op .eq (.param 2) (.num 0)) (.param 0)
+    (.use kCv (exprCons [
+      .use kSelf (exprCons [.param 0, .param 1, .op .sub (.param 2) (.num 1), .param 3, .param 4, .param 5]),
+      .index (.param 1) (.op .range (.op .mul (.num 64) (.op .sub (.param 2) (.num 1))) (.op .mul (.num 64) (.param 2))),
+      .num 64,
+      .param 3,
+      .ite (.op .eq (.param 2) (.num 1)) (.param 4) (.param 5)
+    ]))
+
+/-- `chunk_root`: single 1 KiB chunk root at counter `0` (`CHUNK_START..CHUNK_END|ROOT`). -/
+def chunkRootDef (kCv kChain : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 1024) (.unsigned 1), .unsigned 1]
+  names := [.use kCv (exprCons [
+    .use kChain (exprCons [.param 0, .param 1, .num 15, .num 0, .op .bitor (.param 2) (.num 1), .param 2]),
+    .index (.param 1) (.op .range (.num 960) (.num 1024)),
+    .num 64,
+    .num 0,
+    .op .bitor (.param 2) (.num 10)
+  ])]
+  body := .list (exprCons [
+    .index (.here 0) (.num 0), .index (.here 0) (.num 1),
+    .index (.here 0) (.num 2), .index (.here 0) (.num 3),
+    .index (.here 0) (.num 4), .index (.here 0) (.num 5),
+    .index (.here 0) (.num 6), .index (.here 0) (.num 7)
+  ])
+
+private theorem chainSpec_succ_shift (key : Vector UInt32 8) (chunk : List UInt8) (t : UInt64) (f0 f1 : UInt8) :
+    ∀ k : Nat,
+      chainSpec key chunk (k + 1) t f0 f1 =
+      chainSpec (Blake3.first8 (Blake3.BLAKE3_COMPRESS key
+        (Blake3.wordsLE ⟨(chunk.take 64).toArray⟩ 0 16) t 64 f0.toUInt32))
+        (chunk.drop 64) k t f1 f1
+  | 0 => by simp [chainSpec]
+  | k + 1 => by
+    have hprev := chainSpec_succ_shift key chunk t f0 f1 k
+    have hdrop : (chunk.drop 64).drop (64 * k) = chunk.drop (64 * (k + 1)) := by
+      rw [List.drop_drop]; congr 1; omega
+    change Blake3.first8 (Blake3.BLAKE3_COMPRESS (chainSpec key chunk (k + 1) t f0 f1)
+        (Blake3.wordsLE ⟨((chunk.drop (64 * (k + 1))).take 64).toArray⟩ 0 16) t 64 f1.toUInt32) =
+      Blake3.first8 (Blake3.BLAKE3_COMPRESS
+        (chainSpec (Blake3.first8 (Blake3.BLAKE3_COMPRESS key
+          (Blake3.wordsLE ⟨(chunk.take 64).toArray⟩ 0 16) t 64 f0.toUInt32))
+          (chunk.drop 64) k t f1 f1)
+        (Blake3.wordsLE ⟨(((chunk.drop 64).drop (64 * k)).take 64).toArray⟩ 0 16) t 64
+        (if k = 0 then f1 else f1).toUInt32)
+    rw [hprev, hdrop]
+    simp only [ite_self]
+
+private theorem chain_chunk1024_has {defs : List Definition} {kRotr kLe32 kG kRound kPerm kCv kChain : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCv : defs[kCv]? = some (compressCvDef kLe32 kRound kPerm))
+    (hChain : defs[kChain]? = some (chainChunk1024Def kCv kChain))
+    (h : Vector UInt32 8) (chunk : List UInt8) (hLen : chunk.length = 1024) (t : UInt64) (f0 f1 : UInt8) :
+    ∀ (k : Nat), 64 * k ≤ 1024 →
+    ∀ {E : Env} {ecv esrc ek ectr ef0 ef1 : Expr},
+    Has defs E ecv (valVec h) → Has defs E esrc (valBytes chunk) →
+    Has defs E ek (.int k) → Has defs E ectr (.int t.toNat) →
+    Has defs E ef0 (valU8 f0) → Has defs E ef1 (valU8 f1) →
+    Has defs E (.use kChain (exprCons [ecv, esrc, ek, ectr, ef0, ef1]))
+      (valVec (chainSpec h chunk k t f0 f1)) := by
+  intro k
+  induction k with
+  | zero =>
+    intro _ E ecv esrc ek ectr ef0 ef1 hcv hsrc hk ht hf0 hf1
+    refine Has.use hChain (Has.cons hcv (Has.cons hsrc (Has.cons hk (Has.cons ht (Has.cons hf0 (Has.cons hf1 Has.nil)))))) rfl ?_ ?_ ?_
+    · intro p hp
+      simp only [chainChunk1024Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl
+      · exact has_vec h
+      · exact has_bytes_fixed hLen
+      · simp [Kind.has]
+      · exact has_u64 t
+      · exact has_u8 f0
+      · exact has_u8 f1
+    · intro r hr; simp [chainChunk1024Def] at hr
+    · simp only [chainChunk1024Def, chainSpec]
+      have h0 : Has defs { params := [valVec h, valBytes chunk, .int 0, .int t.toNat, valU8 f0, valU8 f1] }
+          (.op .eq (.param 2) (.num 0)) (.bool true) :=
+        (Has.param rfl).op (Has.num 0) rfl
+      exact Has.ite h0 (Has.param rfl)
+  | succ k ih =>
+    intro hkB E ecv esrc ek ectr ef0 ef1 hcv hsrc hk ht hf0 hf1
+    refine Has.use hChain (Has.cons hcv (Has.cons hsrc (Has.cons hk (Has.cons ht (Has.cons hf0 (Has.cons hf1 Has.nil)))))) rfl ?_ ?_ ?_
+    · intro p hp
+      simp only [chainChunk1024Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl
+      · exact has_vec h
+      · exact has_bytes_fixed hLen
+      · simp [Kind.has]
+      · exact has_u64 t
+      · exact has_u8 f0
+      · exact has_u8 f1
+    · intro r hr; simp [chainChunk1024Def] at hr
+    · let E0 : Env := { params := [valVec h, valBytes chunk, .int (k + 1 : Nat), .int t.toNat, valU8 f0, valU8 f1] }
+      have hP0 : Has defs E0 (.param 0) (valVec h) := Has.param rfl
+      have hP1 : Has defs E0 (.param 1) (valBytes chunk) := Has.param rfl
+      have hP2 : Has defs E0 (.param 2) (.int (k + 1 : Nat)) := Has.param rfl
+      have hP3 : Has defs E0 (.param 3) (.int t.toNat) := Has.param rfl
+      have hP4 : Has defs E0 (.param 4) (valU8 f0) := Has.param rfl
+      have hP5 : Has defs E0 (.param 5) (valU8 f1) := Has.param rfl
+      have hne0 : Has defs E0 (.op .eq (.param 2) (.num 0)) (.bool false) :=
+        hP2.op (Has.num 0) (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h; omega)])
+      dsimp only [chainChunk1024Def]
+      refine Has.ite hne0 ?_
+      have hsub : Has defs E0 (.op .sub (.param 2) (.num 1)) (.int k) :=
+        hP2.op (Has.num 1) (by simp only [Op.apply]; congr 2; omega)
+      have hprev := ih (by omega) hP0 hP1 hsub hP3 hP4 hP5
+      have hlo : Has defs E0 (.op .mul (.num 64) (.op .sub (.param 2) (.num 1))) (.int (64 * k : Nat)) :=
+        (Has.num 64).op hsub (by simp only [Op.apply]; norm_cast)
+      have hhi : Has defs E0 (.op .mul (.num 64) (.param 2)) (.int (64 * (k + 1) : Nat)) :=
+        (Has.num 64).op hP2 (by simp only [Op.apply]; norm_cast)
+      have hrng : Has defs E0 (.op .range (.op .mul (.num 64) (.op .sub (.param 2) (.num 1))) (.op .mul (.num 64) (.param 2)))
+          (.list ((List.range (64 * (k + 1) - 64 * k)).map fun (t : Nat) => .int ((64 * k : Nat) + t))) := by
+        refine hlo.op hhi ?_
+        simp only [Op.apply]
+        have : ((64 * (k + 1) : Nat) : Int) - ((64 * k : Nat) : Int) = ((64 * (k + 1) - 64 * k : Nat) : Int) := by omega
+        rw [this, Int.toNat_natCast]
+      have hblk : Has defs E0 (.index (.param 1) (.op .range (.op .mul (.num 64) (.op .sub (.param 2) (.num 1))) (.op .mul (.num 64) (.param 2))))
+          (valBytes ((chunk.drop (64 * k)).take 64)) := by
+        have h := hP1.index hrng (slice_bytes (by omega) (by omega))
+        simpa [show 64 * (k + 1) - 64 * k = 64 by omega] using h
+      have hblkLen : ((chunk.drop (64 * k)).take 64).length = 64 := by
+        simp [List.length_take, List.length_drop, hLen]; omega
+      have hflg : Has defs E0 (.ite (.op .eq (.param 2) (.num 1)) (.param 4) (.param 5))
+          (valU8 (if k = 0 then f0 else f1)) := by
+        by_cases hk0 : k = 0
+        · subst hk0
+          have heq1 : Has defs E0 (.op .eq (.param 2) (.num 1)) (.bool true) :=
+            hP2.op (Has.num 1) rfl
+          simpa using Has.ite heq1 hP4
+        · have hne1 : Has defs E0 (.op .eq (.param 2) (.num 1)) (.bool false) :=
+            hP2.op (Has.num 1) (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h; omega)])
+          simpa [hk0] using Has.ite hne1 hP5
+      have hcv := compress_cv_has hRotr hLe32 hG hRound hPerm hCv
+        (chainSpec h chunk k t f0 f1) hblkLen 64 t (if k = 0 then f0 else f1)
+        hprev hblk (Has.num 64) hP3 hflg
+      exact hcv
+
+private theorem valVec_eq_list8 (v : Vector UInt32 8) :
+    valVec v = .list [valU32 v[0], valU32 v[1], valU32 v[2], valU32 v[3],
+                      valU32 v[4], valU32 v[5], valU32 v[6], valU32 v[7]] := by
+  simp only [valVec, valWords]; congr 1
+  refine List.ext_getElem (by simp) fun i hi1 hi2 => ?_
+  have hi8 : i < 8 := by simpa using hi1
+  match i, hi8 with
+  | 0, _ => simp | 1, _ => simp | 2, _ => simp | 3, _ => simp
+  | 4, _ => simp | 5, _ => simp | 6, _ => simp | 7, _ => simp
+
+private theorem chunkRoot_has {defs : List Definition} {kRotr kLe32 kG kRound kPerm kCv kChain kRoot : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCv : defs[kCv]? = some (compressCvDef kLe32 kRound kPerm))
+    (hChain : defs[kChain]? = some (chainChunk1024Def kCv kChain))
+    (hRoot : defs[kRoot]? = some (chunkRootDef kCv kChain))
+    (key : Vector UInt32 8) (chunk : List UInt8) (hLen : chunk.length = 1024) (flg : UInt8)
+    {E : Env} {eKey eChunk eFlg : Expr}
+    (hKey : Has defs E eKey (valVec key)) (hChunk : Has defs E eChunk (valBytes chunk))
+    (hFlg : Has defs E eFlg (valU8 flg)) :
+    Has defs E (.use kRoot (exprCons [eKey, eChunk, eFlg]))
+      (valVec (chunkRootSpec key chunk flg)) := by
+  refine Has.use hRoot (Has.cons hKey (Has.cons hChunk (Has.cons hFlg Has.nil))) rfl ?_ ?_ ?_
+  · intro p hp
+    simp only [chunkRootDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl
+    · exact has_vec key
+    · exact has_bytes_fixed hLen
+    · exact has_u8 flg
+  · intro r hr; simp [chunkRootDef] at hr
+  · let E0 : Env := { params := [valVec key, valBytes chunk, valU8 flg], names := (chunkRootDef kCv kChain).names }
+    have hP0 : Has defs E0 (.param 0) (valVec key) := Has.param rfl
+    have hP1 : Has defs E0 (.param 1) (valBytes chunk) := Has.param rfl
+    have hP2 : Has defs E0 (.param 2) (valU8 flg) := Has.param rfl
+    have hf1 : Has defs E0 (.op .bitor (.param 2) (.num 1)) (valU8 (flg ||| 1)) := by
+      refine hP2.op (Has.num 1) ?_
+      simp only [Op.apply, valU8, show (0 : Int) ≤ flg.toNat by omega, show (0 : Int) ≤ (1 : Nat) by omega, and_self, ite_true, Int.toNat_natCast, UInt8.toNat_or]
+      rfl
+    have hf10 : Has defs E0 (.op .bitor (.param 2) (.num 10)) (valU8 (flg ||| 10)) := by
+      refine hP2.op (Has.num 10) ?_
+      simp only [Op.apply, valU8, show (0 : Int) ≤ flg.toNat by omega, show (0 : Int) ≤ (10 : Nat) by omega, and_self, ite_true, Int.toNat_natCast, UInt8.toNat_or]
+      rfl
+    have hch15 := chain_chunk1024_has hRotr hLe32 hG hRound hPerm hCv hChain
+      key chunk hLen 0 (flg ||| 1) flg 15 (by omega) hP0 hP1 (Has.num 15) (Has.num 0) hf1 hP2
+    have hrng : Has defs E0 (.op .range (.num 960) (.num 1024))
+        (.list ((List.range (1024 - 960)).map fun (t : Nat) => .int ((960 : Nat) + t))) :=
+      (Has.num 960).op (Has.num 1024) (by simp [Op.apply])
+    have hblk : Has defs E0 (.index (.param 1) (.op .range (.num 960) (.num 1024)))
+        (valBytes ((chunk.drop 960).take 64)) := by
+      simpa using hP1.index hrng (slice_bytes (by omega) (by omega))
+    have hblkLen : ((chunk.drop 960).take 64).length = 64 := by
+      simp [List.length_take, List.length_drop, hLen]
+    have hc : Has defs E0 (chunkRootDef kCv kChain).names[0]! (valVec (chunkRootSpec key chunk flg)) := by
+      have h := compress_cv_has hRotr hLe32 hG hRound hPerm hCv
+        (chainSpec key chunk 15 0 (flg ||| 1) flg) hblkLen 64 0 (flg ||| 10)
+        hch15 hblk (Has.num 64) (Has.num 0) hf10
+      have hsh := chainSpec_succ_shift key chunk 0 (flg ||| 1) flg 14
+      simpa [chunkRootDef, chunkRootSpec, hsh] using h
+    have hhere : Has defs E0 (.here 0) (valVec (chunkRootSpec key chunk flg)) :=
+      Has.here rfl hc
+    generalize hr : chunkRootSpec key chunk flg = r at hhere ⊢
+    have hel : ∀ i : Nat, (hi : i < 8) → Has defs E0 (.index (.here 0) (.num i))
+        (valU32 r[i]) := by
+      intro i hi
+      refine hhere.index (Has.num i) ?_
+      simp [Accord.element, hi]
+    dsimp only [chunkRootDef]
+    rw [valVec_eq_list8 r]
+    exact Has.list (Has.cons (hel 0 (by decide)) (Has.cons (hel 1 (by decide))
+      (Has.cons (hel 2 (by decide)) (Has.cons (hel 3 (by decide))
+      (Has.cons (hel 4 (by decide)) (Has.cons (hel 5 (by decide))
+      (Has.cons (hel 6 (by decide)) (Has.cons (hel 7 (by decide)) Has.nil))))))))
+
+/-- Canonical contract of `blake3_many_chunk_roots_{avx512,neon}` (`w = 16` or `w = 8`):
+    hashes `len(dst) / 8` independent 1 KiB chunks (`counter = 0`, `CHUNK_START..CHUNK_END|ROOT`)
+    in one verified binary. -/
+def manyChunkRootsProc (w : Nat) (stack : Nat) (needs : List String) (kOut kRoot : Nat) : Procedure where
+  takes := [.list none (.unsigned 1), .list (some 8) (.unsigned 4), .unsigned 1, .list none (.unsigned 4)]
+  requires := [
+    .op .eq (.op .mod (.len (.param 3)) (.num 8)) (.num 0),
+    .op .eq (.len (.param 0)) (.op .mul (.num 1024) (.op .div (.len (.param 3)) (.num 8)))
+  ]
+  mayChange := [3]
+  mayReveal := some [.len (.param 0), .len (.param 3), .param 2]
+  stack := stackExpr stack
+  needs := needs
+  ensures := [
+    .through .all
+      (.op .range
+        (.op .mul (.num (8 * w)) (.op .div (.len (.param 3)) (.num (8 * w))))
+        (.len (.param 3)))
+      (.op .eq (.index (.param 3) (.var 0))
+        (.index (.use kRoot (exprCons [
+          .param 1,
+          .index (.param 0) (.op .range
+            (.op .mul (.num 1024) (.op .div (.var 0) (.num 8)))
+            (.op .add (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.num 1024))),
+          .param 2
+        ])) (.op .mod (.var 0) (.num 8)))),
+    .through .all
+      (.op .range (.num 0)
+        (.op .mul (.num (8 * w)) (.op .div (.len (.param 3)) (.num (8 * w)))))
+      (.op .eq (.index (.param 3) (.var 0))
+        (.index (.use kOut (exprCons [
+          .param 1,
+          .index (.param 0) (.op .range
+            (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w))))
+            (.op .add (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w)))) (.num (1024 * w)))),
+          .param 2
+        ])) (.op .mod (.var 0) (.num (8 * w)))))
+  ]
+
+/-- **Machine-code soundness for `blake3_many_chunk_roots_{avx512,neon}`** (`w = 16` or `w = 8`):
+    any object file accepted by `Accord.verify` for `manyChunkRootsProc` writes `len(dst) / 8`
+    independent 1 KiB chunk roots matching `chunkRootSpec` (16-block `Blake3.BLAKE3_COMPRESS`
+    at counter `0` with `CHUNK_START..CHUNK_END|ROOT`) from `Blake3Spec.lean`. -/
+theorem blake3_many_chunk_roots_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {w stack : Nat} {ord : Bool} {needs : List String}
+    {kRotr kLe32 kG kRound kPerm kCv kBcast kStep kChainR kOut kChain1 kRoot : Nat}
+    (hw : 0 < w)
+    (accepted : Accord.verify table id file = .ok a)
+    (hproc : a.contract = manyChunkRootsProc w stack needs kOut kRoot)
+    (hRotr : a.definitions[kRotr]? = some rotr32Def)
+    (hLe32 : a.definitions[kLe32]? = some le32Def)
+    (hG : a.definitions[kG]? = some (gDef kRotr))
+    (hRound : a.definitions[kRound]? = some (roundDef kG))
+    (hPerm : a.definitions[kPerm]? = some permuteDef)
+    (hCv : a.definitions[kCv]? = some (compressCvDef kLe32 kRound kPerm))
+    (hBcast : a.definitions[kBcast]? = some (bcastDef w))
+    (hStep : a.definitions[kStep]? = some (stepRDef w kCv))
+    (hChainR : a.definitions[kChainR]? = some (chainRDef w kStep kChainR))
+    (hOut : a.definitions[kOut]? = some (chunkRootsOutDef w ord kBcast kStep kChainR))
+    (hChain1 : a.definitions[kChain1]? = some (chainChunk1024Def kCv kChain1))
+    (hRoot : a.definitions[kRoot]? = some (chunkRootDef kCv kChain1)) :
+    let arm := table.rows.any fun r => r.name == "svc0"
+    ∀ world : List Ode.Program, Ode.Linked world a.fns →
+      ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
+        ∀ s E n, a.contract.Called a.definitions arm q.base (Ode.InCode world) s E n →
+          ∃ may : Ode.Perm,
+            (∀ addr, may.read addr = true → a.contract.mayRead arm n s addr) ∧
+            (∀ addr, may.write addr = true → a.contract.mayWrite arm n s addr) ∧
+            Ode.RunsPlain world may q (fun s' =>
+              a.contract.Returned arm n s s' ∧
+              let r := argRegs arm
+              let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
+              let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
+              let flg := UInt8.ofNat (s.reg (r[3]!))
+              let nwords := s.reg (r[5]!)
+              memWords s'.mem (s.reg (r[4]!)) nwords =
+                (List.range nwords).map fun k =>
+                  let ch := (src.drop (1024 * (k / 8))).take 1024
+                  (chunkRootSpec key ch flg)[k % 8]!) s := by
+  intro arm world hlink
+  obtain ⟨o, codes, _, harm, _, _, _, _, hkept⟩ := Accord.verify_sound accepted
+  obtain ⟨q, hfind, hfits, _, hrun, _⟩ := hkept world hlink
+  rw [← harm] at hrun
+  refine ⟨q, hfind, hfits, fun s E n hcalled => ?_⟩
+  obtain ⟨may, hread, hwrite, hplain⟩ := hrun s E n hcalled
+  refine ⟨may, hread, hwrite, Ode.SoundFn.RunsPlain.weaken hplain fun s' ⟨hret, hens⟩ => ⟨hret, ?_⟩⟩
+  obtain ⟨Ea, hafter, heall⟩ := hens
+  rw [hproc] at hafter heall hret hcalled
+  have hmem0 := heall _ List.mem_cons_self
+  have hmem1 := heall _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  have hnotW01 : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
+      (∀ i < s.reg ((argRegs armB)[1]!), ¬ (manyChunkRootsProc w stack needs kOut kRoot).mayWrite armB n s (s.reg ((argRegs armB)[0]!) + i)) ∧
+      (∀ i < 32, ¬ (manyChunkRootsProc w stack needs kOut kRoot).mayWrite armB n s (s.reg ((argRegs armB)[2]!) + i)) := by
+    intro armB harmB
+    have hcalledB : (manyChunkRootsProc w stack needs kOut kRoot).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    constructor
+    · intro i hi; rintro (hstk | ⟨k, hk, hhold⟩)
+      · have harr := hcalledB.arrays 0 none (.unsigned 1) (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) rfl (by
+          cases armB <;> simp [Procedure.array, manyChunkRootsProc, places, argRegs, span, Kind.bytes])
+        rcases harr.2.2.2 with h0 | hlo | hhi <;> simp only [inStack] at hstk <;> omega
+      · simp only [manyChunkRootsProc, List.mem_singleton] at hk; subst hk
+        have h0 : (manyChunkRootsProc w stack needs kOut kRoot).holds armB s 0 (s.reg ((argRegs armB)[0]!) + i) :=
+          ⟨s.reg ((argRegs armB)[0]!), s.reg ((argRegs armB)[1]!), by
+            cases armB <;> simp [Procedure.array, manyChunkRootsProc, places, argRegs, span, Kind.bytes], by omega, by omega⟩
+        have hap := hcalledB.apart 3 (by simp [manyChunkRootsProc]) 0 (by decide) _ hhold h0
+        simp [Procedure.mayShare, manyChunkRootsProc] at hap
+    · intro i hi; rintro (hstk | ⟨k, hk, hhold⟩)
+      · have harr := hcalledB.arrays 1 (some 8) (.unsigned 4) (s.reg ((argRegs armB)[2]!)) 32 rfl (by
+          cases armB <;> simp [Procedure.array, manyChunkRootsProc, places, argRegs, span, Kind.bytes])
+        rcases harr.2.2.2 with h0 | hlo | hhi <;> simp only [inStack] at hstk <;> omega
+      · simp only [manyChunkRootsProc, List.mem_singleton] at hk; subst hk
+        have h1 : (manyChunkRootsProc w stack needs kOut kRoot).holds armB s 1 (s.reg ((argRegs armB)[2]!) + i) :=
+          ⟨s.reg ((argRegs armB)[2]!), 32, by
+            cases armB <;> simp [Procedure.array, manyChunkRootsProc, places, argRegs, span, Kind.bytes], by omega, by omega⟩
+        have hap := hcalledB.apart 3 (by simp [manyChunkRootsProc]) 1 (by decide) _ hhold h1
+        simp [Procedure.mayShare, manyChunkRootsProc] at hap
+  have hstep : ∀ (r0 r1 r2 r3 r4 r5 : Nat) (armB : Bool),
+      (table.rows.any fun r => r.name == "svc0") = armB →
+      (argRegs armB)[0]! = r0 → (argRegs armB)[1]! = r1 → (argRegs armB)[2]! = r2 →
+      (argRegs armB)[3]! = r3 → (argRegs armB)[4]! = r4 → (argRegs armB)[5]! = r5 →
+      Ea = { params := [(Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8,
+                        Val.int (s.reg r3 % 256 : Nat),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r4) (s.reg r5)],
+             old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                     Val.int (s.reg r3 % 256 : Nat),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r4) (s.reg r5)] } →
+      memWords s'.mem (s.reg r4) (s.reg r5) =
+        (List.range (s.reg r5)).map fun k =>
+          let ch := ((memBytes s.mem (s.reg r0) (s.reg r1)).drop (1024 * (k / 8))).take 1024
+          (chunkRootSpec ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩ ch (UInt8.ofNat (s.reg r3)))[k % 8]! := by
+    intro r0 r1 r2 r3 r4 r5 armB harmB hr0 hr1 hr2 hr3 hr4 hr5 hEa
+    have hcalledB : (manyChunkRootsProc w stack needs kOut kRoot).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    have hlenEq : s.reg r1 = 1024 * (s.reg r5 / 8) ∧ s.reg r5 % 8 = 0 := by
+      have hbefore := hcalledB.values
+      have hE : E.params = [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                            (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                            Val.int (s.reg r3 % 256 : Nat),
+                            (Kind.unsigned 4).inMemory s.mem (s.reg r4) (s.reg r5)] := by
+        cases armB <;> simp [Procedure.before, manyChunkRootsProc, places, argRegs, valueAt, Kind.ofRegister] at hbefore hr0 hr1 hr2 hr3 hr4 hr5 <;>
+          subst hr0 hr1 hr2 hr3 hr4 hr5 <;> rw [← hbefore] <;> simp
+      have hP0 : Has a.definitions E (.param 0) (valBytes (memBytes s.mem (s.reg r0) (s.reg r1))) :=
+        Has.param (by rw [hE]; simp [inMemory_u8])
+      have hP3 : Has a.definitions E (.param 3) (valWords (memWords s.mem (s.reg r4) (s.reg r5))) :=
+        Has.param (by rw [hE]; simp [inMemory_u32])
+      have hlen0 : Has a.definitions E (.len (.param 0)) (.int (s.reg r1)) := by
+        simpa [valBytes, memBytes] using hP0.len
+      have hlen3 : Has a.definitions E (.len (.param 3)) (.int (s.reg r5)) := by
+        simpa [valWords, memWords] using hP3.len
+      have hmod8 : Has a.definitions E (.op .mod (.len (.param 3)) (.num 8)) (.int (s.reg r5 % 8 : Nat)) :=
+        hlen3.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fmod_nat])
+      have hreq0 := hcalledB.requires _ List.mem_cons_self
+      have heq0 := Has.unique hreq0 (hmod8.op (o := .eq) (Has.num 0) rfl)
+      injection heq0 with hd0
+      have hmod0 : s.reg r5 % 8 = 0 := by
+        have hv : Val.int (s.reg r5 % 8 : Nat) = Val.int 0 := of_decide_eq_true hd0.symm
+        injection hv with hi; omega
+      have hdiv8 : Has a.definitions E (.op .div (.len (.param 3)) (.num 8)) (.int (s.reg r5 / 8 : Nat)) :=
+        hlen3.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fdiv_nat])
+      have hmul : Has a.definitions E (.op .mul (.num 1024) (.op .div (.len (.param 3)) (.num 8))) (.int (1024 * (s.reg r5 / 8) : Nat)) :=
+        (Has.num 1024).op hdiv8 (by simp only [Op.apply]; norm_cast)
+      have hreq1 := hcalledB.requires _ (List.mem_cons_of_mem _ List.mem_cons_self)
+      have heq1 := Has.unique hreq1 (hlen0.op (o := .eq) hmul rfl)
+      injection heq1 with hd1
+      have hlen1024 : s.reg r1 = 1024 * (s.reg r5 / 8) := by
+        have hv : Val.int (s.reg r1) = Val.int (1024 * (s.reg r5 / 8) : Nat) := of_decide_eq_true hd1.symm
+        injection hv with hi; omega
+      exact ⟨hlen1024, hmod0⟩
+    obtain ⟨hnw0, hnw1⟩ := hnotW01 armB harmB
+    have hsrcS : memBytes s'.mem (s.reg r0) (s.reg r1) = memBytes s.mem (s.reg r0) (s.reg r1) := by
+      simp only [memBytes]; apply List.map_congr_left; intro i hi
+      rw [hret.2.2.2.2 (s.reg r0 + i) (harmB ▸ hr0 ▸ hnw0 i (hr1 ▸ List.mem_range.mp hi))]
+    have hkeyS : memWords s'.mem (s.reg r2) 8 = memWords s.mem (s.reg r2) 8 := by
+      simp only [memWords]; apply List.map_congr_left; intro i hi
+      have hi8 : i < 8 := List.mem_range.mp hi
+      congr 1; simp only [Ode.load]
+      have hb : ∀ k < 4, s'.mem (s.reg r2 + (i * 4 + k)) = s.mem (s.reg r2 + (i * 4 + k)) := fun k hk =>
+        hret.2.2.2.2 (s.reg r2 + (i * 4 + k)) (harmB ▸ hr2 ▸ hnw1 (i * 4 + k) (by omega))
+      simp only [Nat.add_assoc]
+      have hb0 := hb 0 (by omega); simp only [Nat.add_zero] at hb0
+      rw [hb0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega)]
+    let srcL := memBytes s.mem (s.reg r0) (s.reg r1)
+    let keyVec : Vector UInt32 8 := ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+    let flgU : UInt8 := UInt8.ofNat (s.reg r3)
+    have hsrcEq : (Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1) = valBytes srcL := by
+      rw [inMemory_u8, hsrcS]
+    have hkeyEq : (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8 = valVec keyVec := by
+      rw [inMemory_u32, hkeyS]; rfl
+    have hdstEq : (Kind.unsigned 4).inMemory s'.mem (s.reg r4) (s.reg r5) = valWords (memWords s'.mem (s.reg r4) (s.reg r5)) :=
+      inMemory_u32 s'.mem (s.reg r4) (s.reg r5)
+    have hdstP : Has a.definitions Ea (.param 3) (valWords (memWords s'.mem (s.reg r4) (s.reg r5))) :=
+      Has.param (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, hdstEq])
+    have hlenDst : Has a.definitions Ea (.len (.param 3)) (.int (s.reg r5)) := by
+      simpa [valWords, memWords] using hdstP.len
+    have hw8 : 0 < 8 * w := by omega
+    have hdivW : Has a.definitions Ea (.op .div (.len (.param 3)) (.num (8 * w))) (.int (s.reg r5 / (8 * w) : Nat)) :=
+      hlenDst.op (Has.num (8 * w)) (by simp only [Op.apply, show (0 : Int) < (8 * w : Nat) by omega, ite_true, fdiv_nat])
+    have hcut : Has a.definitions Ea (.op .mul (.num (8 * w)) (.op .div (.len (.param 3)) (.num (8 * w))))
+        (.int (8 * w * (s.reg r5 / (8 * w)) : Nat)) :=
+      (Has.num (8 * w)).op hdivW (by simp only [Op.apply]; norm_cast)
+    let cut := 8 * w * (s.reg r5 / (8 * w))
+    have hcutLe : cut ≤ s.reg r5 := Nat.mul_div_le (s.reg r5) (8 * w)
+    have hrngTail : Has a.definitions Ea
+        (.op .range (.op .mul (.num (8 * w)) (.op .div (.len (.param 3)) (.num (8 * w)))) (.len (.param 3)))
+        (.list ((List.range (s.reg r5 - cut)).map fun (t : Nat) => .int ((cut : Nat) + t))) := by
+      refine hcut.op hlenDst ?_
+      simp only [Op.apply]
+      have : ((s.reg r5 : Nat) : Int) - ((cut : Nat) : Int) = ((s.reg r5 - cut : Nat) : Int) := by omega
+      rw [this, Int.toNat_natCast]
+    have hrngHead : Has a.definitions Ea
+        (.op .range (.num 0) (.op .mul (.num (8 * w)) (.op .div (.len (.param 3)) (.num (8 * w)))))
+        (.list ((List.range cut).map fun (t : Nat) => .int t)) := Has.range_zero hcut
+    have hallTail := has_through_all_mem hmem0 hrngTail
+    have hallHead := has_through_all_mem hmem1 hrngHead
+    apply List.ext_getElem (by simp [memWords])
+    intro k hk1 hk2
+    have hkr : k < s.reg r5 := by simpa [memWords] using hk1
+    let Ek : Env := { Ea with vars := Ea.vars ++ [.int k] }
+    have hvar : Has a.definitions Ek (.var 0) (.int k) := Has.var (by simp [Ek, hEa])
+    have hP0 : Has a.definitions Ek (.param 0) (valBytes srcL) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_zero, hsrcEq])
+    have hP1 : Has a.definitions Ek (.param 1) (valVec keyVec) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero, hkeyEq])
+    have hP2 : Has a.definitions Ek (.param 2) (valU8 flgU) := by
+      have h : Has a.definitions Ek (.param 2) (.int (s.reg r3 % 256 : Nat)) :=
+        Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero])
+      simpa [valU8, flgU, UInt8.toNat_ofNat] using h
+    have hP3 : Has a.definitions Ek (.param 3) (valWords (memWords s'.mem (s.reg r4) (s.reg r5))) :=
+      Has.param (by simp only [Ek, hEa, List.getElem?_cons_succ, List.getElem?_cons_zero, hdstEq])
+    have hlhs : Has a.definitions Ek (.index (.param 3) (.var 0))
+        (valU32 (memWords s'.mem (s.reg r4) (s.reg r5))[k]) := by
+      refine hP3.index hvar ?_; simp [Accord.element, hk1]
+    by_cases hkc : k < cut
+    · have hvk := hallHead (.int k) (List.mem_map.mpr ⟨k, List.mem_range.mpr hkc, rfl⟩)
+      have hdiv : Has a.definitions Ek (.op .div (.var 0) (.num (8 * w))) (.int (k / (8 * w) : Nat)) :=
+        hvar.op (Has.num (8 * w)) (by simp only [Op.apply, show (0 : Int) < (8 * w : Nat) by omega, ite_true, fdiv_nat])
+      have hmod : Has a.definitions Ek (.op .mod (.var 0) (.num (8 * w))) (.int (k % (8 * w) : Nat)) :=
+        hvar.op (Has.num (8 * w)) (by simp only [Op.apply, show (0 : Int) < (8 * w : Nat) by omega, ite_true, fmod_nat])
+      have hlo : Has a.definitions Ek (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w))))
+          (.int (1024 * w * (k / (8 * w)) : Nat)) :=
+        (Has.num (1024 * w)).op hdiv (by simp only [Op.apply]; norm_cast)
+      have hhi : Has a.definitions Ek (.op .add (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w)))) (.num (1024 * w)))
+          (.int (1024 * w * (k / (8 * w)) + 1024 * w : Nat)) :=
+        hlo.op (Has.num (1024 * w)) (by simp only [Op.apply]; norm_cast)
+      have hqLt : k / (8 * w) < s.reg r5 / (8 * w) := by
+        have : k < (8 * w) * (s.reg r5 / (8 * w)) := hkc
+        exact (Nat.div_lt_iff_lt_mul hw8).mpr (by simpa [Nat.mul_comm] using this)
+      have hbound : 1024 * w * (k / (8 * w)) + 1024 * w ≤ srcL.length := by
+        have hsr : srcL.length = s.reg r1 := by simp [srcL, memBytes]
+        have h1 : (k / (8 * w) + 1) * (8 * w) ≤ s.reg r5 := by
+          have ha : (k / (8 * w) + 1) * (8 * w) ≤ (s.reg r5 / (8 * w)) * (8 * w) :=
+            Nat.mul_le_mul_right (8 * w) (Nat.succ_le_of_lt hqLt)
+          have hb : (s.reg r5 / (8 * w)) * (8 * w) ≤ s.reg r5 := by
+            rw [Nat.mul_comm]; exact Nat.mul_div_le (s.reg r5) (8 * w)
+          exact Nat.le_trans ha hb
+        have h2 : (k / (8 * w) + 1) * w ≤ s.reg r5 / 8 := by
+          have h1' : ((k / (8 * w) + 1) * w) * 8 ≤ s.reg r5 := by
+            calc ((k / (8 * w) + 1) * w) * 8 = (k / (8 * w) + 1) * (8 * w) := by
+                  rw [Nat.mul_assoc, Nat.mul_comm w 8]
+              _ ≤ s.reg r5 := h1
+          exact (Nat.le_div_iff_mul_le (by decide)).mpr h1'
+        have h3 := Nat.mul_le_mul_left 1024 h2
+        rw [hsr, hlenEq.1]
+        have h4 : 1024 * w * (k / (8 * w)) + 1024 * w = 1024 * ((k / (8 * w) + 1) * w) := by
+          calc 1024 * w * (k / (8 * w)) + 1024 * w
+              = 1024 * (w * (k / (8 * w))) + 1024 * w := by rw [Nat.mul_assoc]
+            _ = 1024 * ((k / (8 * w)) * w) + 1024 * (1 * w) := by rw [Nat.mul_comm w (k / (8 * w)), Nat.one_mul]
+            _ = 1024 * ((k / (8 * w)) * w + 1 * w) := by rw [← Nat.mul_add]
+            _ = 1024 * ((k / (8 * w) + 1) * w) := by rw [← Nat.add_mul]
+        exact h4 ▸ h3
+      have hblkRng : Has a.definitions Ek
+          (.op .range (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w))))
+            (.op .add (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w)))) (.num (1024 * w))))
+          (.list ((List.range (1024 * w * (k / (8 * w)) + 1024 * w - 1024 * w * (k / (8 * w)))).map fun (t : Nat) =>
+            .int ((1024 * w * (k / (8 * w)) : Nat) + t))) := by
+        refine hlo.op hhi ?_
+        simp only [Op.apply]
+        have : ((1024 * w * (k / (8 * w)) + 1024 * w : Nat) : Int) - ((1024 * w * (k / (8 * w)) : Nat) : Int) =
+            ((1024 * w * (k / (8 * w)) + 1024 * w - 1024 * w * (k / (8 * w)) : Nat) : Int) := by omega
+        rw [this, Int.toNat_natCast]
+      let grp := (srcL.drop (1024 * w * (k / (8 * w)))).take (1024 * w)
+      have hgrp : Has a.definitions Ek
+          (.index (.param 0) (.op .range (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w))))
+            (.op .add (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w)))) (.num (1024 * w)))))
+          (valBytes grp) := by
+        have h := hP0.index hblkRng (slice_bytes (by omega) hbound)
+        rwa [Nat.add_sub_cancel_left] at h
+      have hgrpLen : grp.length = 1024 * w := by
+        simp [grp, List.length_take, List.length_drop]; omega
+      have hout := chunkRootsOut_has (ord := ord) hw hRotr hLe32 hG hRound hPerm hCv
+        hBcast hStep hChainR hOut keyVec grp hgrpLen flgU hP1 hgrp hP2
+      have hkm : k % (8 * w) < 8 * w := Nat.mod_lt k hw8
+      have hchEq : (grp.drop (1024 * ((k % (8 * w)) / 8))).take 1024 = (srcL.drop (1024 * (k / 8))).take 1024 := by
+        have hdivSplit : 1024 * w * (k / (8 * w)) + 1024 * ((k % (8 * w)) / 8) = 1024 * (k / 8) := by
+          have hk8 : k = 8 * w * (k / (8 * w)) + k % (8 * w) := (Nat.div_add_mod k (8 * w)).symm
+          have hd : k / 8 = w * (k / (8 * w)) + (k % (8 * w)) / 8 := by
+            have h1 : k / 8 = (8 * (w * (k / (8 * w))) + k % (8 * w)) / 8 := by
+              congr 1; rw [← Nat.mul_assoc]; exact hk8
+            rw [h1, Nat.mul_add_div (by decide)]
+          rw [hd, Nat.mul_add, Nat.mul_assoc]
+        have hltW : (k % (8 * w)) / 8 < w := by
+          have : (k % (8 * w)) / 8 < (8 * w) / 8 :=
+            (Nat.div_lt_iff_lt_mul (by decide)).mpr (by simpa [Nat.mul_comm] using hkm)
+          simpa [Nat.mul_div_right _ (by decide : 0 < 8)] using this
+        have htake : 1024 * ((k % (8 * w)) / 8) + 1024 ≤ 1024 * w := by
+          have := Nat.mul_le_mul_left 1024 (Nat.succ_le_of_lt hltW)
+          simpa [Nat.mul_add] using this
+        have hmin : min 1024 (1024 * w - 1024 * ((k % (8 * w)) / 8)) = 1024 :=
+          Nat.min_eq_left (by omega)
+        simp only [grp, List.drop_take, List.take_take, List.drop_drop, hdivSplit, hmin]
+      have hmod8 : (k % (8 * w)) % 8 = k % 8 := by rw [Nat.mod_mul_right_mod]
+      have hrhs : Has a.definitions Ek
+          (.index (.use kOut (exprCons [
+            .param 1,
+            .index (.param 0) (.op .range
+              (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w))))
+              (.op .add (.op .mul (.num (1024 * w)) (.op .div (.var 0) (.num (8 * w)))) (.num (1024 * w)))),
+            .param 2
+          ])) (.op .mod (.var 0) (.num (8 * w))))
+          (valU32 (chunkRootSpec keyVec ((srcL.drop (1024 * (k / 8))).take 1024) flgU)[k % 8]!) := by
+        refine hout.index hmod ?_
+        have hnonneg : (0 : Int) ≤ ((k % (8 * w) : Nat) : Int) := Int.natCast_nonneg _
+        have hto : ((k % (8 * w) : Nat) : Int).toNat = k % (8 * w) := Int.toNat_natCast _
+        simp only [Accord.element, List.getElem?_map, hnonneg, ite_true, hto,
+          List.getElem?_range hkm, Option.map_some, hchEq, hmod8]
+      have heq := Has.unique hvk (hlhs.op (o := .eq) hrhs rfl)
+      injection heq with hd
+      have hveq : valU32 (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+          valU32 (chunkRootSpec keyVec ((srcL.drop (1024 * (k / 8))).take 1024) flgU)[k % 8]! :=
+        of_decide_eq_true hd.symm
+      have hwEq : (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+          (chunkRootSpec keyVec ((srcL.drop (1024 * (k / 8))).take 1024) flgU)[k % 8]! := by
+        simp only [valU32] at hveq; injection hveq with hi; exact UInt32.toNat_inj.mp (by omega)
+      simpa [List.getElem_map, List.getElem_range] using hwEq
+    · have hmemT : Val.int k ∈ (List.range (s.reg r5 - cut)).map fun (t : Nat) => Val.int ((cut : Nat) + t) := by
+        refine List.mem_map.mpr ⟨k - cut, List.mem_range.mpr (by omega), ?_⟩
+        congr 1; omega
+      have hvk := hallTail (.int k) hmemT
+      have hdiv : Has a.definitions Ek (.op .div (.var 0) (.num 8)) (.int (k / 8 : Nat)) :=
+        hvar.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fdiv_nat])
+      have hmod : Has a.definitions Ek (.op .mod (.var 0) (.num 8)) (.int (k % 8 : Nat)) :=
+        hvar.op (Has.num 8) (by simp only [Op.apply, show (0 : Int) < (8 : Nat) by decide, ite_true, fmod_nat])
+      have hlo : Has a.definitions Ek (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.int (1024 * (k / 8) : Nat)) :=
+        (Has.num 1024).op hdiv (by simp only [Op.apply]; norm_cast)
+      have hhi : Has a.definitions Ek (.op .add (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.num 1024))
+          (.int (1024 * (k / 8) + 1024 : Nat)) :=
+        hlo.op (Has.num 1024) (by simp only [Op.apply]; norm_cast)
+      have hbound : 1024 * (k / 8) + 1024 ≤ srcL.length := by
+        have hsr : srcL.length = s.reg r1 := by simp [srcL, memBytes]
+        omega
+      have hblkRng : Has a.definitions Ek
+          (.op .range (.op .mul (.num 1024) (.op .div (.var 0) (.num 8)))
+            (.op .add (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.num 1024)))
+          (.list ((List.range (1024 * (k / 8) + 1024 - 1024 * (k / 8))).map fun (t : Nat) => .int ((1024 * (k / 8) : Nat) + t))) := by
+        refine hlo.op hhi ?_
+        simp only [Op.apply]
+        have : ((1024 * (k / 8) + 1024 : Nat) : Int) - ((1024 * (k / 8) : Nat) : Int) = ((1024 * (k / 8) + 1024 - 1024 * (k / 8) : Nat) : Int) := by omega
+        rw [this, Int.toNat_natCast]
+      let ch := (srcL.drop (1024 * (k / 8))).take 1024
+      have hch : Has a.definitions Ek
+          (.index (.param 0) (.op .range (.op .mul (.num 1024) (.op .div (.var 0) (.num 8)))
+            (.op .add (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.num 1024))))
+          (valBytes ch) := by
+        have h := hP0.index hblkRng (slice_bytes (by omega) hbound)
+        rwa [Nat.add_sub_cancel_left] at h
+      have hchLen : ch.length = 1024 := by
+        simp [ch, List.length_take, List.length_drop]; omega
+      have hrt := chunkRoot_has hRotr hLe32 hG hRound hPerm hCv hChain1 hRoot
+        keyVec ch hchLen flgU hP1 hch hP2
+      have hrhs : Has a.definitions Ek
+          (.index (.use kRoot (exprCons [
+            .param 1,
+            .index (.param 0) (.op .range
+              (.op .mul (.num 1024) (.op .div (.var 0) (.num 8)))
+              (.op .add (.op .mul (.num 1024) (.op .div (.var 0) (.num 8))) (.num 1024))),
+            .param 2
+          ])) (.op .mod (.var 0) (.num 8)))
+          (valU32 (chunkRootSpec keyVec ch flgU)[k % 8]!) := by
+        refine hrt.index hmod ?_
+        have hm8 : k % 8 < 8 := Nat.mod_lt _ (by decide)
+        have hnonneg : (0 : Int) ≤ ((k % 8 : Nat) : Int) := Int.natCast_nonneg _
+        have hto : ((k % 8 : Nat) : Int).toNat = k % 8 := Int.toNat_natCast _
+        simp only [Accord.element, List.getElem?_map, hnonneg, ite_true, hto,
+          Vector.getElem?_toList, Vector.getElem?_eq_getElem hm8, Option.map_some,
+          getElem!_pos (chunkRootSpec keyVec ch flgU) (k % 8) hm8]
+      have heq := Has.unique hvk (hlhs.op (o := .eq) hrhs rfl)
+      injection heq with hd
+      have hveq : valU32 (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+          valU32 (chunkRootSpec keyVec ch flgU)[k % 8]! :=
+        of_decide_eq_true hd.symm
+      have hwEq : (memWords s'.mem (s.reg r4) (s.reg r5))[k] =
+          (chunkRootSpec keyVec ch flgU)[k % 8]! := by
+        simp only [valU32] at hveq; injection hveq with hi; exact UInt32.toNat_inj.mp (by omega)
+      simpa [List.getElem_map, List.getElem_range] using hwEq
+  cases harmB : (table.rows.any fun r => r.name == "svc0")
+  · simpa [arm, harmB, argRegs] using
+      hstep 7 6 2 1 8 9 false harmB rfl rfl rfl rfl rfl rfl (by
+        simp [harmB, Procedure.after, Procedure.returned, manyChunkRootsProc, places, argRegs, valueAt, Kind.ofRegister] at hafter
+        exact hafter.symm)
+  · simpa [arm, harmB, argRegs] using
+      hstep 0 1 2 3 31 5 true harmB rfl rfl rfl rfl rfl rfl (by
+        simp [harmB, Procedure.after, Procedure.returned, manyChunkRootsProc, places, argRegs, valueAt, Kind.ofRegister] at hafter
+        exact hafter.symm)
+
 end AccordBlake3
