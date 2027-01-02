@@ -960,6 +960,162 @@ extern "C" fn xof_seq_avx512(cv, block, len_flags, start_ctr, dst) = "{cid_x86}"
                 self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
                 self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
 
+    def test_blake3_recursive_chain_blocks(self):
+        """Recursive Accord 1 definition (chain_blocks with decreases and byte slices) verifies compress_blocks on arm64 & x86_64 with both verifiers, plus causal refusals."""
+        root = os.path.dirname(HERE)
+        fast_dir = os.path.join(root, "examples", "b3stdin", "fast")
+        lib_dir = os.path.join(root, "examples", "lib")
+        arm_acc = """accord 1
+
+definition rotr32(x: u32, n: int) =
+    (x * 2**(32 - n)) mod 2**32 + x div 2**n
+    requires 0 < n < 32
+
+definition le32(b: [64]u8, i: int) =
+    b[4 * i] + 256 * b[4 * i + 1] + 65536 * b[4 * i + 2] + 16777216 * b[4 * i + 3]
+    requires 0 <= i < 16
+
+definition g(s: [4]u32, mx: u32, my: u32) =
+    [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1] + mx) mod 2**32
+          d1 = rotr32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rotr32(s[1] xor c1, 12)
+          a2 = (a1 + b1 + my) mod 2**32
+          d2 = rotr32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rotr32(b1 xor c2, 7)
+
+definition round(s: [16]u32, m: [16]u32) =
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1],
+     v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
+    where v0 = g([s[0], s[4], s[8], s[12]], m[0], m[1])
+          v1 = g([s[1], s[5], s[9], s[13]], m[2], m[3])
+          v2 = g([s[2], s[6], s[10], s[14]], m[4], m[5])
+          v3 = g([s[3], s[7], s[11], s[15]], m[6], m[7])
+          v4 = g([v0[0], v1[1], v2[2], v3[3]], m[8], m[9])
+          v5 = g([v1[0], v2[1], v3[2], v0[3]], m[10], m[11])
+          v6 = g([v2[0], v3[1], v0[2], v1[3]], m[12], m[13])
+          v7 = g([v3[0], v0[1], v1[2], v2[3]], m[14], m[15])
+
+definition permute(m: [16]u32) =
+    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+     m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+
+definition compress_cv(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15]]
+    where m0 = [le32(block, 0), le32(block, 1), le32(block, 2), le32(block, 3),
+                le32(block, 4), le32(block, 5), le32(block, 6), le32(block, 7),
+                le32(block, 8), le32(block, 9), le32(block, 10), le32(block, 11),
+                le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)]
+          s0 = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                counter mod 2**32, counter div 2**32, block_len, flags]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+
+definition chain_blocks(cv: [8]u32, src: []u8, k: int, counter: u64, flags: u8) =
+    if k = 0 then cv
+    else compress_cv(chain_blocks(cv, src, k - 1, counter, flags), src[64 * (k - 1)..<64 * k], 64, counter, flags)
+    requires 0 <= k
+    requires 64 * k <= len(src)
+    decreases k
+
+procedure spec
+    takes cv: [8]u32, src: []u8, counter: u64, flags: u8
+    requires len(src) mod 64 = 0
+    may change cv
+    may use 96 bytes of stack
+    may reveal len(src)
+    ensures cv = chain_blocks(old cv, src, len(src) div 64, counter, flags)
+"""
+        x86_acc = arm_acc.replace("    may reveal len(src)", "    may use avx, avx512\n    may reveal len(src)")
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, txt in [("cb_arm.acc", arm_acc), ("cb_x86.acc", x86_acc)]:
+                with open(os.path.join(tmp, nm), "w") as f: f.write(txt)
+            cid_arm = accord1.ident(arm_acc)
+            cid_x86 = accord1.ident(x86_acc)
+            src0, _ = accord1.source(f'extern "C" fn f(cv, src, counter, flags) = "{cid_arm}" {{}}\n', [tmp])
+            cv_fn = [l.split()[2].split("(")[0] for l in src0.splitlines() if l.startswith("spec fn compress_cv_")][0]
+            def make_ode(cid, needs_line):
+                return f"""
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+fn one_block(mut cv: [8]u32, block: [64]u8, counter: u64, flags: u64)
+    ensures cv == {cv_fn}(old(cv), block, 64, counter, u8(flags))
+    {needs_line}
+    stack(0)
+{{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, 64 + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3_v: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}}
+
+extern "C" fn compress_blocks(cv, src, counter, flags) = "{cid}" {{
+    let nblocks: u64 = src.len >> 6
+    var i: u64 := 0
+    while i < nblocks
+        invariant i <= nblocks
+        invariant 64 * nblocks = len(src)
+        invariant cv = chain_blocks(old cv, src, i, counter, flags)
+        decreases nblocks - i
+    {{
+        one_block(mut cv, src + (i << 6), counter, flags)
+        i := i + 1
+    }}
+}}
+"""
+            for tgt, cid, nl in [("arm64", cid_arm, ""), ("x86_64", cid_x86, "needs(avx, avx512)")]:
+                p = os.path.join(tmp, f"cb_{tgt}.ode")
+                with open(p, "w") as f: f.write(make_ode(cid, nl))
+                r = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", p, "--target", tgt, "--verifier", "both", "--store", tmp, "--store", fast_dir, "--store", lib_dir], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, (tgt, r.stdout, r.stderr))
+                self.assertIn("shown:", r.stdout + r.stderr)
+            # Causal refusal: wrong block stride in loop body.
+            bad_ode = os.path.join(tmp, "cb_bad.ode")
+            with open(bad_ode, "w") as f: f.write(make_ode(cid_arm, "").replace("i << 6", "i << 5", 1))
+            rb = subprocess.run([sys.executable, os.path.join(HERE, "ode_tool.py"), "check", bad_ode, "--target", "arm64", "--verifier", "both", "--store", tmp, "--store", fast_dir, "--store", lib_dir], capture_output=True, text=True)
+            self.assertNotEqual(rb.returncode, 0, "wrong block stride must be refused")
+            # Causal refusals in restates: slice start, slice end, step, and tighter requires.
+            sys.path.insert(0, os.path.join(root, "proof-core"))
+            import accord1_random
+            old_restated = accord1_random.restated(x86_acc)
+            good_lean, good_rust = accord1_random.compared(accord1.bundle(x86_acc), old_restated)
+            self.assertEqual(accord1_random.answer(good_lean), "the same contract", good_lean)
+            self.assertEqual(accord1_random.answer(good_rust), "the same contract", good_rust)
+            for label, old, new in [
+                ("slice_start", "64 * (k - 1)..<64 * k", "64 * (k - 1) + 1..<64 * k"),
+                ("slice_end", "64 * (k - 1)..<64 * k", "64 * (k - 1)..<64 * k + 1"),
+                ("rec_step", "chain_blocks(cv, src, k - 1", "chain_blocks(cv, src, k - 2"),
+                ("tight_req", "requires 64 * k <= len(src)", "requires 128 * k <= len(src)"),
+            ]:
+                bad_txt = x86_acc.replace(old, new, 1)
+                self.assertNotEqual(bad_txt, x86_acc, label)
+                got_lean, got_rust = accord1_random.compared(accord1.bundle(bad_txt), old_restated)
+                self.assertTrue(got_lean.startswith(accord1_random.OTHER), (label, "lean", got_lean))
+                self.assertTrue(got_rust.startswith(accord1_random.OTHER), (label, "rust", got_rust))
+
 
 if __name__ == "__main__":
     unittest.main()

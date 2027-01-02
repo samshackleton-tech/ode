@@ -402,6 +402,7 @@ struct Known<'a> {
     given: Vec<Expr>, // what is true
     vars: usize,      // how many variables there are
     old: bool,        // is there an `old`? (Inside of a definition there is none.)
+    self_def: Option<(usize, String, usize, usize, HashMap<String, Means>)>,
 }
 
 /// A definition that goes through numbers one by one, where it has come to one of them.
@@ -922,7 +923,33 @@ impl<'a> Known<'a> {
         if r.is_met() { return true; }
         let is_num_arg = |e: &Expr| params.iter().zip(args).any(|(k, a)| a == e && matches!(k, Kind::Int | Kind::Unsigned(_) | Kind::Signed(_)));
         match r.view() {
-            (Op("<="), [a, e]) if *a == number(0) => is_num_arg(e) && self.natural(e),
+            (Op("<="), [a, e]) if *a == number(0) => {
+                is_num_arg(e)
+                    && (self.natural(e)
+                        || matches!(e.view(), (Op("-"), [x, one]) if *one == number(1)
+                            && self.given.contains(&op("<=", &number(0), x))
+                            && (self.given.contains(&op("!=", x, &number(0)))
+                                || self.given.contains(&op("!=", &number(0), x))
+                                || self.given.contains(&op("<", &number(0), x)))))
+            }
+            (Op("<="), [lhs, rhs]) => match lhs.view() {
+                (Op("*"), [c, q]) => match q.view() {
+                    (Op("div"), [x, c2]) => {
+                        x == rhs
+                            && c2 == c
+                            && c.constant().is_some_and(|v| v > Int::from(0))
+                            && self.natural(x)
+                            && is_num_arg(q)
+                    }
+                    (Op("-"), [x, one]) if *one == number(1) => {
+                        c.constant().is_some_and(|v| v > Int::from(0))
+                            && is_num_arg(q)
+                            && self.given.contains(&op("<=", &op("*", c, x), rhs))
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
             (Op("<"), [e, b]) if is_num_arg(e) => {
                 if self.given.contains(r) { return true; }
                 let Some(d) = b.constant() else { return false };
@@ -955,8 +982,24 @@ impl<'a> Known<'a> {
                 Kind::Unsigned(w) if self.fits(depth, *w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::Signed(w) if self.within(*w, a) => Value(there, self.offset(depth, a, s)?),
                 Kind::List(n, of) => {
-                    let by_name = match (self.means(s), self.array(a)) {
-                        (Some(Array(b, w)), Some((m, kind))) if a == b && (n.is_none() || *n == m) && **of == *kind => Some(Array(there.clone(), *w)),
+                    let by_name = match parts(s) {
+                        ("name", _) => match (self.means(s), self.array(a)) {
+                            (Some(Array(b, w)), Some((m, kind))) if a == b && (n.is_none() || *n == m) && **of == *kind => Some(Array(there.clone(), *w)),
+                            _ => None,
+                        },
+                        ("slice", [arr_s, lo_s, hi_s]) => match (a.view(), n, of.as_ref()) {
+                            ((Index, [base, range]), Some(m), Kind::Unsigned(1)) => match range.view() {
+                                (Op("..<"), [lo, hi]) => (*m > 0
+                                    && self.means(arr_s) == Some(&Array(base.clone(), 1))
+                                    && self.array(base).is_some_and(|(_, el)| *el == Kind::Unsigned(1))
+                                    && self.offset(depth, lo, lo_s) == Some(Int::from(0))
+                                    && self.offset(depth, hi, hi_s) == Some(Int::from(0))
+                                    && self.offset(depth, lo, hi_s) == Some(Int::from(*m)))
+                                .then_some(Array(there.clone(), 1)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
                         _ => None,
                     };
                     match by_name {
@@ -971,7 +1014,8 @@ impl<'a> Known<'a> {
             };
             names.insert(x.clone(), means);
         }
-        let known = Known { takes: &d.params, returns: None, here: &d.names, here_arr: Vec::new(), names, given: Vec::new(), vars: 0, old: false, ..*self };
+        let given = d.requires.iter().filter(|r| r.fixed(0)).cloned().collect();
+        let known = Known { takes: &d.params, returns: None, here: &d.names, here_arr: Vec::new(), names, given, vars: 0, old: false, self_def: None, ..*self };
         (known.names.len() == args.len()).then_some((known, &d.body, &o.body))
     }
 
@@ -1246,6 +1290,7 @@ impl<'a> Known<'a> {
         let fuel = fuel.checked_sub(1)?;
         match parts(s) {
             ("let", [_, _, rest]) => self.shape_of(fuel, rest),
+            ("ifx", [_, a, b]) => self.shape_of(fuel, a).or_else(|| self.shape_of(fuel, b)),
             ("call", [f, w, l]) if is(f, "le_bytes") => {
                 let w = num(w)?.to_usize()?;
                 if !matches!(w, 2 | 4 | 8) { return None; }
@@ -1326,7 +1371,26 @@ impl<'a> Known<'a> {
                 }
                 false
             }
-            ((Use(k), args), ("call", _)) => self.inside_arr(DEPTH, *k, args, s, Some(depth)).is_some_and(|(inside, e, s)| inside.bytes(depth, n, w, e, s)),
+            ((If, [c, a, b]), ("ifx", [test, x, y])) => {
+                let side = |(v, side): (bool, &SExpr)| {
+                    cases(test, v).into_iter().all(|facts| {
+                        self.shows(DEPTH, &facts, true, c) && self.and(c.known(true)).bytes(depth, n, w, a, side)
+                            || self.shows(DEPTH, &facts, false, c) && self.and(c.known(false)).bytes(depth, n, w, b, side)
+                    })
+                };
+                c.fixed(0) && few(test) && [(true, x), (false, y)].into_iter().all(side)
+            }
+            ((Use(k), args), ("call", _)) => {
+                let Some((f, _)) = s.definition_use() else { return false };
+                let Some((mut inside, e, s)) = self.inside_arr(DEPTH, *k, args, s, Some(depth)) else { return false };
+                let tag = (*k, f.to_string(), n, w, inside.names.clone());
+                if self.self_def.as_ref() == Some(&tag) {
+                    true
+                } else {
+                    inside.self_def = Some(tag);
+                    inside.bytes(depth, n, w, e, s)
+                }
+            }
             _ if w == 1 => self.items(depth, n, w, e, s),
             (_, ("call", [f, m, l])) => is(f, "le_bytes") && is_num(m, w) && self.items(depth, n, w, e, l),
             _ => false,
@@ -1500,7 +1564,7 @@ impl Chosen {
         let (before, after) = (settled(&p.names, &[]), settled(&p.names, &changed));
         let mut given = settled(&p.requires, &[]);
         given.retain(|e| e.fixed(0));
-        let known = Known { definitions: &self.definitions, restated, takes: &p.takes, returns: None, here: &before, here_arr: Vec::new(), names, given, vars: 0, old: true };
+        let known = Known { definitions: &self.definitions, restated, takes: &p.takes, returns: None, here: &before, here_arr: Vec::new(), names, given, vars: 0, old: true, self_def: None };
         let array = |x: &String| match known.names.get(x) {
             Some(Array(Expr(Old(k), _), w)) => Some((*k, *w)),
             _ => None,

@@ -135,6 +135,7 @@ structure Known where
   given : List Expr := []                      -- what is true
   vars : Nat := 0                              -- how many variables there are
   old : Bool := true                           -- is there an `old`? (Inside of a definition there is none.)
+  self : Option (Nat × String × Nat × Nat × List (String × Means)) := none  -- active recursive definition in `bytes`
 
 /-- The same where these are true too. -/
 def Known.and (K : Known) (more : List Expr) : Known := { K with given := more.filter (·.fixed K.vars) ++ K.given }
@@ -610,6 +611,12 @@ def parameter (defs : List Definition) (fuel : Nat) (off : Expr → SExpr → Op
       | .name x => match K.names.lookup x, K.array a with
         | some (.array a' w), some m => if a == a' && (n == none || n == m) && (K.element a).any (·.same el) then some (.array (.param j) w) else none
         | _, _ => none
+      | .slice (.name x) loS hiS => match a, n, el with
+        | .index base (.op .range lo hi), some m, .unsigned 1 =>
+          if 0 < m && K.names.lookup x == some (.array base 1) && (K.element base).any (·.same (.unsigned 1)) &&
+             off lo loS == some 0 && off hi hiS == some 0 && off lo hiS == some (m : Int)
+          then some (.array (.param j) 1) else none
+        | _, _, _ => none
       | _ => none
     byName <|> match n, el with
       | some m, .unsigned w => if 0 < m && 1 < w && arr m w a s then some (.array (.param j) w) else none
@@ -637,7 +644,14 @@ def parameters (defs : List Definition) (fuel : Nat) (off : Expr → SExpr → O
 def metArg (K : Known) (ps : List Kind) (as : List Expr) (r : Expr) : Bool :=
   let isNum (e : Expr) : Bool := (ps.zip as).any fun (k, a) => a == e && match k with | .int | .unsigned _ | .signed _ => true | _ => false
   unfolded.met (some r) || match r with
-  | .op .le (.num 0) e => isNum e && natural K e
+  | .op .le (.num 0) e => isNum e && (natural K e || match e with
+    | .op .sub x (.num 1) => K.given.contains (.op .le (.num 0) x) &&
+      (K.given.contains (.op .ne x (.num 0)) || K.given.contains (.op .ne (.num 0) x) || K.given.contains (.op .lt (.num 0) x))
+    | _ => false)
+  | .op .le (.op .mul c (.op .div x c')) x' =>
+    x' == x && c' == c && c.const.any (0 < ·) && natural K x && isNum (.op .div x c)
+  | .op .le (.op .mul c (.op .sub x (.num 1))) b =>
+    c.const.any (0 < ·) && isNum (.op .sub x (.num 1)) && K.given.contains (.op .le (.op .mul c x) b)
   | .op .lt e b => isNum e && (K.given.contains (.op .lt e b) || match e, b.const with
     | .op .mod _ m, some d => m.const.any fun c => 0 < c && c ≤ d
     | .op .div x m, some d => natural K x && m.const.any fun c => 0 < c && K.given.any fun g => match g with
@@ -654,7 +668,8 @@ def innerArr (defs : List Definition) (olds : List Def) (fuel : Nat) (off : Expr
   match defs[k]?, as.toList, Ode.findDef olds f, args s with
   | some d, some as, some o, some ss =>
     if !Ode.native f && d.requires.all fun r => (r.put as).any (metArg K d.params as) then
-      (parameters defs fuel off shows arr K 0 d.params as o.params ss).map fun names => ({ takes := d.params, names := names, here := d.names, old := false }, d.body, o.body)
+      (parameters defs fuel off shows arr K 0 d.params as o.params ss).map fun names =>
+        ({ takes := d.params, names := names, here := d.names, given := d.requires.filter (·.fixed 0), old := false }, d.body, o.body)
     else none
   | _, _, _, _ => none
 
@@ -838,6 +853,7 @@ def gives (defs : List Definition) (olds : List Def) (fuel : Nat) (K : Known) (e
 def shapeOf (olds : List Def) : Nat → SExpr → Option (Nat × Nat)
   | 0, _ => none
   | fuel + 1, .letx _ _ rest => shapeOf olds fuel rest
+  | fuel + 1, .ifx _ a b => shapeOf olds fuel a <|> shapeOf olds fuel b
   | _, .call f (.cons (.num w) (.cons l .nil)) =>
     if f == "le_bytes" && (w == 2 || w == 4 || w == 8) then
       match l with
@@ -939,9 +955,16 @@ def bytes (defs : List Definition) (olds : List Def) (fuel : Nat) : Nat → Know
             | some k => bytes defs olds fuel depth { K with names := (x, .array (.here k) u) :: K.names, hereArr := (k, m, u) :: K.hereArr } n w e rest
             | none => false
           | none => false
+    | .ite c a b, .ifx t x y =>
+      c.fixed 0 && few t && [(true, x), (false, y)].all fun (v, side) => (cases v t).all fun A =>
+        shows defs olds fuel K A true c && bytes defs olds fuel depth (K.and (c.known true)) n w a side ||
+        shows defs olds fuel K A false c && bytes defs olds fuel depth (K.and (c.known false)) n w b side
     | .use k as, .call f ss =>
-      (innerArr defs olds fuel (offset defs olds fuel K) (shows defs olds fuel K) (bytes defs olds fuel depth K) K k as f ss).any
-        fun (K, e, s) => bytes defs olds fuel depth K n w e s
+      match innerArr defs olds fuel (offset defs olds fuel K) (shows defs olds fuel K) (bytes defs olds fuel depth K) K k as f ss with
+      | some (K', e, s) =>
+        if K.self == some (k, f, n, w, K'.names) then true
+        else bytes defs olds fuel depth { K' with self := some (k, f, n, w, K'.names) } n w e s
+      | none => false
     | e, s =>
       if w == 1 then items defs olds fuel depth K n w e s else match s with
         | .call f (.cons (.num m) (.cons l .nil)) => f == "le_bytes" && m == (w : Int) && items defs olds fuel depth K n w e l

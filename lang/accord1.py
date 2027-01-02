@@ -510,6 +510,7 @@ class Terms:
 
     def __init__(s, defs, contract, emitted):
         s.defs, s.contract, s.out, s.done, s.kinds, s.more, s.emitted = defs, contract, [], {}, {}, {}, emitted
+        s.in_rec = 0
         s.alike = []                                        # the lengths of two arrays, where they are required to be equal
         s.still, s.longer = set(), set()                    # the names that no loop changes, and the words that a loop makes longer (`goes_up`)
 
@@ -532,12 +533,14 @@ class Terms:
             a, b = s.kind(e[1], S), s.kind(e[2], S); return a if a == b else "int"
         if k == "at":
             a = s.kind(e[1], S)
-            return a[2] if e[2][0] != "range" else ("list", None, a[2])
+            if e[2][0] != "range": return a[2]
+            n = farther(e[2][2], e[2][1])
+            return ("list", n if n is not None and n >= 0 else None, a[2])
         if k == "lst": ks = {s.kind(x, S) for x in e[1]}; return ("list", len(e[1]), ks.pop() if len(ks) == 1 else "int")
         if k == "list":
             n = constant(("-", e[2][2], e[2][1])) if e[2][0] == "range" else None
             return ("list", n, s.kind(e[3], {**S, e[1]: (e[1], "int")}))
-        if k == "if": return s.kind(e[2], S)
+        if k == "if": return s.kind(e[2], S) or s.kind(e[3], S)
         if k == "call" and e[1] in s.defs: return s.result(e[1])
         if k in ("=", "!=", "<", "<=", ">", ">=", "and", "or", "not", "every", "some"): return "bool"
         return "int"
@@ -559,12 +562,12 @@ class Terms:
         """A definition as (its parameters, its `where` in order, its expression)."""
         d = s.defs[n]
         if d[0] != "def": raise Bad("`%s` is not compiled yet: a definition given by its ID, or of a kind" % n)
-        if d[3] is not None: raise Bad("the recursive definition `%s` is not compiled yet" % n)
         return [(p, s.resolve(t)) for p, t in d[1] or []], ordered(d[4][1]), d[4][2]
 
     def result(s, n):
         """The kind of what a definition is."""
         if n not in s.kinds:
+            s.kinds[n] = None
             ps, where, e = s.opened(n); S = {p: (p, t) for p, t in ps}
             for w, x in where: S[w] = (w, s.kind(x, S))
             s.kinds[n] = s.kind(e, S)
@@ -572,9 +575,22 @@ class Terms:
 
     def define(s, n, ups):
         """The name of the `spec fn` for a definition, and how much more that comes to. `ups`: how much more each of its parameters is there."""
-        ps, where, e = s.opened(n); name = s.called(n) + ("_" + digest(repr(ups))[:4]) * any(ups)
+        ps, where, e = s.opened(n); dec = s.defs[n][3]; name = s.called(n) + ("_" + digest(repr(ups))[:4]) * any(ups)
         if name in s.more: return name, s.more[name]
         S = {p: (p, t, up) for (p, t), up in zip(ps, ups)}; kind, lets = s.result(n), ""
+        if dec is not None:
+            if any(ups): raise Bad("a recursive definition with signed numbers is not compiled yet: `%s`" % n)
+            e = put_where(e, dict(where))
+            s.more[name] = 0
+            s.in_rec += 1
+            try:
+                if s.below(e, S): raise Bad("a recursive definition whose result can be below 0 is not compiled yet: `%s`" % n)
+                body_txt = s.value(e, S, 0)
+                dec_txt = s.value(dec, S, 0)
+            finally:
+                s.in_rec -= 1
+            s.give(name, "spec fn %s(%s) -> %s\n    decreases %s\n{\n    %s\n}" % (name, ", ".join("%s: %s" % (p, s.type((p, t, up))) for (p, t), up in zip(ps, ups)), s.type(("", kind, 0)), dec_txt, body_txt))
+            return name, 0
         if isinstance(kind, tuple):                         # (a list of words of a cipher, each made of those before it)
             for w, x in where: lets += "    let %s = %s\n" % (w, s.value(x, S)); S[w] = (w, s.kind(x, S))
         else: e = put_where(e, dict(where))
@@ -714,7 +730,7 @@ class Terms:
             return "[%s for %s in %s..%s]" % (item, e[1], g(e[2][1]), g(e[2][2]))
         if k == "if":
             what = s.kind(e[2], S)
-            if isinstance(what, tuple) and what[1] and what == s.kind(e[3], S) and not {e[2][0], e[3][0]} & {"lst", "list"}:
+            if not s.in_rec and isinstance(what, tuple) and what[1] and what == s.kind(e[3], S) and not {e[2][0], e[3][0]} & {"lst", "list"}:
                 v = "k"                                     # a choice of lists of one length, made for each element
                 while v in S: v += "k"
                 at = lambda x: s.value(("at", x, ("var", v)), {**S, v: (v, "int")})

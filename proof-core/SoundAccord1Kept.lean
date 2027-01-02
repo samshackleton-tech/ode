@@ -747,26 +747,27 @@ structure Inside (defs : List Definition) (c : Contract) (names : List (String �
   known : ∀ env : List (String × Ode.Val), (∀ x v, x ∈ c.args.map (·.1) → (c.env s).lookup x = some v → env.lookup x = some v) → Related K defs E env
   alike : Alike 0 E1 E
   arrays : ∀ {x e w}, K.names.lookup x = some (.array e w) → names.lookup x = some (.array e w)
+  self : K.self = none
 
 section
 variable {s : State} {E1 E : Env} {K : Known}
 
 theorem Inside.when (I : Inside defs c names s E1 K E) {t : Expr} {b : Bool} (h : Has defs E t (.bool b)) : Inside defs c names s E1 (K.and (t.known b)) E :=
-  ⟨fun env look => (I.known env look).and fun g m _ => known_right h g m, I.alike, I.arrays⟩
+  ⟨fun env look => (I.known env look).and fun g m _ => known_right h g m, I.alike, I.arrays, I.self⟩
 
 theorem Inside.closed (I : Inside defs c names s E1 K E) : Inside defs c names s E1 K.closed { E with vars := [] } :=
-  ⟨fun env look => (I.known env look).closed, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, fun {x e w} h => by
+  ⟨fun env look => (I.known env look).closed, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, fun {x e w} h => (by
     have h : (K.names.map fun (x, m) => (x, if m.fixed 0 then m else .other)).lookup x = some (.array e w) := h
     rw [lookup_map (f := fun m : Means => if m.fixed 0 then m else .other)] at h
     obtain ⟨m, hm, e⟩ := Option.map_eq_some_iff.mp h
     split at e
     · exact I.arrays (e ▸ hm)
-    · cases e⟩
+    · cases e), I.self⟩
 
 /-- With one variable more, which is a number of `lo ..< hi`. -/
 theorem Inside.opened (I : Inside defs c names s E1 K E) {lo hi : Expr} {a b j : Int} (flo : lo.fixed K.vars = true) (fhi : hi.fixed K.vars = true) (fx : K.names.all (·.2.fixed K.vars) = true)
     (ha : Has defs E lo (.int a)) (hb : Has defs E hi (.int b)) (h1 : a ≤ j) (h2 : j < b) : Inside defs c names s E1 (K.opened lo hi) { E with vars := E.vars ++ [.int j] } := by
-  refine ⟨fun env look => ?_, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, I.arrays⟩
+  refine ⟨fun env look => ?_, ⟨I.alike.params, I.alike.old, I.alike.result, I.alike.names, fun k h => by omega⟩, I.arrays, I.self⟩
   have R := I.known env look
   have A := Alike.more E (.int j)
   rw [R.vars] at A
@@ -809,7 +810,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
   have req := C.requires
   rw [env] at req
   have start : Inside defs c names s E1 (atReturn p names) E1 :=
-    ⟨fun env look => P.atReturn C.registers was is (fun {x v} => look x v) kinds req, ⟨rfl, rfl, rfl, rfl, fun k h => by omega⟩, fun h => h⟩
+    ⟨fun env look => P.atReturn C.registers was is (fun {x v} => look x v) kinds req, ⟨rfl, rfl, rfl, rfl, fun k h => by omega⟩, fun h => h, rfl⟩
   -- with the names of the result
   have withResult {K : Known} {E : Env} (I : Inside defs c names s E1 K E) : Related { K with names := resultNames c p.returns ++ K.names } defs E (c.postEnv s s') := by
     have base := I.known (c.postEnv s s') fun x v hx hv => (T.look s s' hx hv).1
@@ -880,7 +881,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
         rw [hlo] at vlo; cases (Is.num vlo).1
         obtain ⟨w0, has, fixed⟩ := array I hrun hout
         obtain ⟨_, n0, e⟩ := fixed ht
-        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right hb (I.known (c.envAfter s s') fun _ _ => after) n0 w0 value
+        obtain ⟨ds, hds, dlen, stands⟩ := bytes_right I.self hb (I.known (c.envAfter s s') fun _ _ => after) n0 w0 value
         have loaded : numbers s'.mem (s.reg r) n w = ds := by
           refine List.ext_getElem (by simp [numbers, dlen]) fun i h1 h2 => ?_
           simp only [numbers, List.getElem_map, List.getElem_range]
@@ -908,7 +909,7 @@ theorem Restated.ensured (T : Restated p defs olds c names ms) {world : List Ode
         obtain ⟨room, is⟩ := all i h1 h2
         have R' : Related { K with names := (v, .value t 0) :: K.names } defs E ((v, .int (i : Int)) :: c.envAfter s s') :=
           R.name (v := .int (i : Int)) (by simp) ⟨_, rfl, by rw [Int.sub_zero]; exact hj⟩ fun y u ne h => by simp only [List.lookup_cons, ne]; exact h
-        obtain ⟨n, e, hy⟩ := givesWord_right R' h is
+        obtain ⟨n, e, hy⟩ := givesWord_right (K := { K with names := (v, .value t 0) :: K.names }) I.self R' h is
         cases e
         have lt : i < m.val s / w := show i + 1 ≤ _ from (Nat.le_div_iff_mul_le w0).mpr (by omega)
         exact ⟨_, has.index hj (by simp [element, numbers, lt]), hy⟩
