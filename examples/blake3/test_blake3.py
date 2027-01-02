@@ -5,8 +5,12 @@ one with which `accord-verify-lean` finds the ID of a contract.
 
 Build `accord-verify-lean`'s Lean modules first. (`receipt.compiled` has the kernel of Lean check each file twice.)
 """
+import ctypes
 import json
 from pathlib import Path
+import platform
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +24,45 @@ import receipt
 
 SPECIFICATION = "bulwe3db2425wecilbkf4xp4sydxattswctlqjhbefjfjr25wgbq"       # of `c2sp/BLAKE3/Blake3.lean` in BLAKE3-Servil
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
+
+_IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+_M32 = 0xFFFFFFFF
+
+
+def _rotr32(x, n):
+    return ((x >> n) | (x << (32 - n))) & _M32
+
+
+def _g(s, a, b, c, d, mx, my):
+    s[a] = (s[a] + s[b] + mx) & _M32; s[d] = _rotr32(s[d] ^ s[a], 16)
+    s[c] = (s[c] + s[d]) & _M32; s[b] = _rotr32(s[b] ^ s[c], 12)
+    s[a] = (s[a] + s[b] + my) & _M32; s[d] = _rotr32(s[d] ^ s[a], 8)
+    s[c] = (s[c] + s[d]) & _M32; s[b] = _rotr32(s[b] ^ s[c], 7)
+
+
+def _ref_xof(cv, block, blen, ctr, flags):
+    m = list(struct.unpack("<16I", block))
+    s = list(cv) + _IV[:4] + [ctr & _M32, (ctr >> 32) & _M32, blen, flags]
+    for _ in range(7):
+        _g(s, 0, 4, 8, 12, m[0], m[1]); _g(s, 1, 5, 9, 13, m[2], m[3])
+        _g(s, 2, 6, 10, 14, m[4], m[5]); _g(s, 3, 7, 11, 15, m[6], m[7])
+        _g(s, 0, 5, 10, 15, m[8], m[9]); _g(s, 1, 6, 11, 12, m[10], m[11])
+        _g(s, 2, 7, 8, 13, m[12], m[13]); _g(s, 3, 4, 9, 14, m[14], m[15])
+        m = [m[i] for i in _PERM]
+    return [s[i] ^ s[i + 8] for i in range(8)] + [s[i + 8] ^ cv[i] for i in range(8)]
+
+
+def _ref_cv(cv, block, blen, ctr, flags):
+    return _ref_xof(cv, block, blen, ctr, flags)[:8]
+
+
+def _ref_chunk(key, chunk, ctr, flags):
+    cv = list(key)
+    for b in range(16):
+        f = flags | (1 if b == 0 else 0) | (2 if b == 15 else 0)
+        cv = _ref_cv(cv, chunk[64 * b : 64 * (b + 1)], 64, ctr, f)
+    return cv
 
 
 class TestBlake3(unittest.TestCase):
@@ -40,22 +83,78 @@ class TestBlake3(unittest.TestCase):
         self.assertEqual([bytes(json.loads(h)).hex() for h in hashes], [c["hash"][:64] for c in cases])
 
     def test_accord_blake3_theorems_and_bundles(self):
-        """AccordBlake3.lean connects Accord 1 BLAKE3 definitions and verified object files directly to Blake3Spec.lean."""
+        """AccordBlake3.lean connects all 15 Accord 1 BLAKE3 contracts and verified object files directly to Blake3Spec.lean."""
         acc_dir = HERE / "accord"
+        contracts = [
+            ("compress_in_place_avx512", "ospsqqk7qbb425rmc4rmywczjn3fr3gx5ekjewi426bxncb2w4mq",
+             '(compressInPlaceProc ["avx", "avx512"] 5)',
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("compress_in_place_neon", "hinqdmyllcbf2y257whs5wglwuk5iub76m4mflkfid6d4vsmcxqa",
+             "(compressInPlaceProc [] 5)",
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("compress_in_place_sha3", "ijssdluz4a3mh5dhrsfobpbgrh2rv3kyrrsrhysu3vaw6cemofaa",
+             '(compressInPlaceProc ["sha3"] 5)',
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("compress_xof_avx512", "ysxcqv7kb6fj3thvmzi3t6udxfsg3m3j7akurlxjbzy72cntzu2q",
+             '(compressXofProc ["avx", "avx512"] 3)',
+             "[roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]"),
+            ("compress_xof_neon", "aswipipxspm7l4vqzw55r3u7f4xfglrpgawunxmidgmpfip57hfa",
+             "(compressXofProc [] 3)",
+             "[roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]"),
+            ("compress_xof_sha3", "mhq64vwr5odogtt7b2xa6ybai4yweihnssqmghoq2nvh2m5lfuta",
+             '(compressXofProc ["sha3"] 3)',
+             "[roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]"),
+            ("compress_blocks_avx512", "5xpvuhi7a6o526dyp6x6reogfhpkflcixqywboairkq5vhuy7pza",
+             '(compressBlocksProc 96 ["avx", "avx512"] 6)',
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4, chainChunkDef 5 6]"),
+            ("compress_blocks_neon", "xaaxtuj6xhzjurmfc6zrdadu23h3ovmond3mwcv2mn7dztzeqnwa",
+             "(compressBlocksProc 96 [] 6)",
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4, chainChunkDef 5 6]"),
+            ("compress_blocks_sha3", "qjbcjs3ua7v5tiqjxbfnss4zkrbifkqmhrptqert3mqz7bfjxtyq",
+             '(compressBlocksProc 96 ["sha3"] 6)',
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4, chainChunkDef 5 6]"),
+            ("xof_many_avx512", "wjyagsrwttn3d76e3k7pwwpis6hxrtmeifomyhd2vrmjgrbcay3a",
+             '(xofManyAvx512Proc 256 ["avx", "avx512"] 3)',
+             "[roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]"),
+            ("xof_many_neon", "wadwn3rdbcl6nlhyf3q4d5lqm4fv2rfeonh26tkl3cdsi5w2npvq",
+             "(xofManyNeonProc 512 [] 3)",
+             "[roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]"),
+            ("hash_16_parents_avx512", "o4p765rtlz2sywmpdrjmwwhianpcjhnswg3m7jepve7izjxzs6ma",
+             '(hashParentsProc 16 0 ["avx", "avx512"] 5)',
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("hash_4_parents_neon", "danu4jp3mbqjkh5rrypolw3c2vogxattsitsofqa3sdmpqnti55a",
+             "(hashParentsProc 4 320 [] 5)",
+             "[roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]"),
+            ("hash_16_chunks_avx512", "ztcz64zevfrff7ep656l55xn6rorqocudlo66wbvwnuoad62gkda",
+             '(hashChunksProc 16 768 ["avx", "avx512"] 8)',
+             "[roundDef 5, rotr32Def, stepTDef 16 9, le32Def, bcastDef 16, gDef 1, permuteDef, chainMidDef 16 2 7, chunksOutDef 16 true 4 2 7, compressCvDef 3 0 6]"),
+            ("hash_4_chunks_neon", "zh75tgwdrjz4vio2n6j5kmdesvpf237yirdynvaiurxyvsvow45q",
+             "(hashChunksProc 4 576 [] 9)",
+             "[roundDef 5, rotr32Def, le32Def, bcastDef 4, stepTDef 4 8, gDef 1, permuteDef, chainMidDef 4 4 7, compressCvDef 2 0 6, chunksOutDef 4 false 3 4 7]"),
+        ]
         with tempfile.TemporaryDirectory(prefix="accord_b3_") as tmp:
-            for name in ("compress_in_place_avx512", "compress_xof_avx512", "compress_blocks_avx512"):
-                (Path(tmp) / f"{name}.bundle").write_text(
-                    accord1.bundle((acc_dir / f"{name}.acc").read_text(encoding="utf-8")), encoding="utf-8"
-                )
+            for name, cid, _, _ in contracts:
+                txt = (acc_dir / f"{name}.acc").read_text(encoding="utf-8")
+                self.assertEqual(accord1.ident(txt), cid, name)
+                (Path(tmp) / f"{name}.bundle").write_text(accord1.bundle(txt), encoding="utf-8")
             ask = Path(tmp) / "Ask.lean"
             theorems = [
                 "AccordBlake3.compress_xof_has",
                 "AccordBlake3.compress_cv_has",
                 "AccordBlake3.chain_chunk_has",
+                "AccordBlake3.chunksOut_has",
                 "AccordBlake3.compress_in_place_verified",
                 "AccordBlake3.compress_xof_verified",
                 "AccordBlake3.compress_blocks_verified",
+                "AccordBlake3.hash_parents_verified",
+                "AccordBlake3.hash_chunks_verified",
+                "AccordBlake3.xof_many_avx512_verified",
+                "AccordBlake3.xof_many_neon_verified",
             ]
+            evals = "".join(
+                f'#eval checkBundle (include_str "{name}.bundle") "{cid}" {proc} {defs}\n'
+                for name, cid, proc, defs in contracts
+            )
             ask.write_text(
                 "import AccordBlake3\nopen Accord AccordBlake3\n"
                 + "".join(f"#print axioms {t}\n" for t in theorems)
@@ -71,17 +170,221 @@ def checkBundle (txt : String) (wantId : String) (wantP : Procedure) (wantDs : L
   match Accord.readBundle txt.toUTF8 with
   | .ok (id, p, ds) => id == wantId && procEq p wantP && ds.length == wantDs.length && (ds.zip wantDs).all (fun (a, b) => defEq a b)
   | .error _ => false
-#eval checkBundle (include_str "compress_in_place_avx512.bundle") "ospsqqk7qbb425rmc4rmywczjn3fr3gx5ekjewi426bxncb2w4mq" (compressInPlaceProc ["avx", "avx512"] 5) [roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4]
-#eval checkBundle (include_str "compress_xof_avx512.bundle") "ysxcqv7kb6fj3thvmzi3t6udxfsg3m3j7akurlxjbzy72cntzu2q" (compressXofProc ["avx", "avx512"] 3) [roundDef 4, rotr32Def, le32Def, compressXofDef 2 0 5, gDef 1, permuteDef]
-#eval checkBundle (include_str "compress_blocks_avx512.bundle") "rnkgvdmyq7naaxfjxonpjeoduhd6sdf7ywfhery47x543zm2dxxq" (compressBlocksProc ["avx", "avx512"] 6) [roundDef 3, rotr32Def, le32Def, gDef 1, permuteDef, compressCvDef 2 0 4, chainChunkDef 5 6]
-""",
+"""
+                + evals,
                 encoding="utf-8",
             )
             r = receipt._lean(ask, path=receipt.compiled(ask))
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         lines = r.stdout.replace("\n ", "").splitlines()
         rests = "' depends on axioms: [propext, Classical.choice, Quot.sound]"
-        self.assertEqual(lines, [f"'{t}{rests}" for t in theorems] + ["true", "true", "true"])
+        self.assertEqual(lines, [f"'{t}{rests}" for t in theorems] + ["true"] * len(contracts))
+
+    def test_accord_blake3_kernels_pack_verify_and_run(self):
+        """Pack and double-verify all 15 Accord 1 BLAKE3 kernels (x86-64 AVX-512, AArch64 NEON + FEAT_SHA3), execute native host kernels against reference BLAKE3, and verify xar64 causal refusals."""
+        acc_dir = HERE / "accord"
+        fast_dir = ROOT / "examples" / "b3stdin" / "fast"
+        lib_dir = ROOT / "std"
+        lean_bin = ROOT / "proof-core" / ".lake" / "build" / "bin" / "accord-verify-lean"
+        rust_bin = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "accord-verify-rust"
+        kernels = [
+            ("compress_in_place_avx512", "x86_64"),
+            ("compress_xof_avx512", "x86_64"),
+            ("compress_blocks_avx512", "x86_64"),
+            ("xof_many_avx512", "x86_64"),
+            ("hash_16_parents_avx512", "x86_64"),
+            ("hash_16_chunks_avx512", "x86_64"),
+            ("compress_in_place_neon", "arm64"),
+            ("compress_xof_neon", "arm64"),
+            ("compress_blocks_neon", "arm64"),
+            ("xof_many_neon", "arm64"),
+            ("hash_4_parents_neon", "arm64"),
+            ("hash_4_chunks_neon", "arm64"),
+            ("compress_in_place_sha3", "arm64"),
+            ("compress_xof_sha3", "arm64"),
+            ("compress_blocks_sha3", "arm64"),
+        ]
+        mach = platform.machine().lower()
+        host_tgt = "x86_64" if mach in ("x86_64", "amd64") else "arm64" if mach in ("arm64", "aarch64") else None
+        is_mac = sys.platform == "darwin"
+
+        with tempfile.TemporaryDirectory(prefix="accord_b3_run_") as tmp:
+            objs = {}
+            cids = {}
+            for name, tgt in kernels:
+                cid = accord1.ident((acc_dir / f"{name}.acc").read_text(encoding="utf-8"))
+                cids[name] = cid
+                obj_p = Path(tmp) / f"{name}.o"
+                r = subprocess.run(
+                    [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "pack", str(acc_dir / f"{name}.ode"),
+                     "--out", str(obj_p), "--target", tgt, "--verifier", "both",
+                     "--store", str(acc_dir), "--store", str(fast_dir), "--store", str(lib_dir)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, (name, tgt, r.stdout[-1500:], r.stderr[-1500:]))
+                for vb in (lean_bin, rust_bin):
+                    if vb.exists():
+                        rv = subprocess.run([str(vb), cid, str(obj_p)], capture_output=True, text=True)
+                        self.assertEqual(rv.returncode, 0, (name, vb.name, rv.stdout, rv.stderr))
+                objs[name] = obj_p
+
+            # Causal refusals for xar64: wrong rotation constant must be refused on arm64; xar64 refused on x86_64.
+            orig_rounds = (acc_dir / "b3_sha3_rounds.ode").read_text(encoding="utf-8")
+            bad_rounds_txt = orig_rounds.replace("xar64(d0, a0, 16)", "xar64(d0, a0, 15)", 1)
+            self.assertNotEqual(bad_rounds_txt, orig_rounds, "xar64 causal mutation must change source")
+            bad_rounds = Path(tmp) / "bad_sha3_rounds.ode"
+            bad_rounds.write_text(bad_rounds_txt, encoding="utf-8")
+            bad_id = ode_canon.blake3_b32(bad_rounds.read_bytes())
+            bad_cip = Path(tmp) / "bad_cip_sha3.ode"
+            sha3_id = ode_canon.blake3_b32((acc_dir / "b3_sha3_rounds.ode").read_bytes())
+            bad_cip.write_text(
+                (acc_dir / "compress_in_place_sha3.ode").read_text(encoding="utf-8").replace(sha3_id, bad_id),
+                encoding="utf-8",
+            )
+            r_bad_rot = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "check", str(bad_cip),
+                 "--target", "arm64", "--verifier", "both", "--store", str(tmp), "--store", str(acc_dir)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_bad_rot.returncode, 0, "wrong xar64 rotation must be refused")
+            r_bad_arch = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "check", str(acc_dir / "compress_in_place_sha3.ode"),
+                 "--target", "x86_64", "--verifier", "both", "--store", str(acc_dir)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_bad_arch.returncode, 0, "xar64 on x86_64 must be refused")
+
+            # Native execution checks on the host CPU (Linux x86-64 AVX-512; macOS/Linux arm64 NEON + FEAT_SHA3).
+            def load_fn(name, argtypes):
+                if is_mac:
+                    # Emit Mach-O arm64 .dylib from ELF64 .text + internal BL relocations.
+                    import delivered
+                    fobj = delivered.File.of(objs[name].read_bytes())
+                    offs = {}
+                    buf = bytearray()
+                    for fn_i in fobj.functions:
+                        while len(buf) % 16:
+                            buf.extend(b"\x1f\x20\x03\xd5")  # nop
+                        offs[fn_i.name] = len(buf)
+                        buf.extend(fn_i.code)
+                    for fn_i in fobj.functions:
+                        base = offs[fn_i.name]
+                        for at, target in fn_i.calls:
+                            disp = (offs[target] - (base + at)) >> 2
+                            insn = struct.unpack_from("<I", buf, base + at)[0]
+                            struct.pack_into("<I", buf, base + at, (insn & 0xFC000000) | (disp & 0x03FFFFFF))
+                    asm_p = Path(tmp) / f"{name}.s"
+                    so_p = Path(tmp) / f"{name}.dylib"
+                    sym = f"_accord_{cids[name]}"
+                    entry_off = offs[f"accord_{cids[name]}"]
+                    lines = [".text\n", ".p2align 4\n", f".globl {sym}\n"]
+                    for i in range(0, len(buf), 4):
+                        if i == entry_off:
+                            lines.append(f"{sym}:\n")
+                        lines.append(f"    .long 0x{struct.unpack_from('<I', buf, i)[0]:08x}\n")
+                    asm_p.write_text("".join(lines), encoding="utf-8")
+                    subprocess.run(["cc", "-shared", "-o", str(so_p), str(asm_p)], check=True)
+                else:
+                    so_p = Path(tmp) / f"{name}.so"
+                    subprocess.run(["cc", "-shared", "-o", str(so_p), str(objs[name])], check=True)
+                fn = getattr(ctypes.CDLL(str(so_p)), f"accord_{cids[name]}")
+                fn.argtypes = argtypes
+                fn.restype = None
+                return fn
+
+            blk = bytes((i * 17 + 3) & 0xFF for i in range(64))
+            if host_tgt == "x86_64":
+                # 1. compress_in_place_avx512
+                f_cip = load_fn("compress_in_place_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8])
+                cv = (ctypes.c_uint32 * 8)(*_IV)
+                f_cip(ctypes.byref(cv), blk, 47, (1 << 32) - 1, 11)
+                self.assertEqual(list(cv), _ref_cv(_IV, blk, 47, (1 << 32) - 1, 11))
+                # 2. compress_xof_avx512
+                f_xof = load_fn("compress_xof_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_void_p])
+                cv0 = (ctypes.c_uint32 * 8)(*_IV); out16 = (ctypes.c_uint32 * 16)()
+                f_xof(ctypes.byref(cv0), blk, 47, (1 << 32) + 7, 11, ctypes.byref(out16))
+                self.assertEqual(list(out16), _ref_xof(_IV, blk, 47, (1 << 32) + 7, 11))
+                # 3. compress_blocks_avx512
+                f_cb = load_fn("compress_blocks_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8])
+                for nb in (0, 1, 3, 15):
+                    src = bytes((i * 13 + 5) & 0xFF for i in range(64 * nb))
+                    cv = (ctypes.c_uint32 * 8)(*_IV)
+                    f_cb(ctypes.byref(cv), src, len(src), 42, 1, 0)
+                    want = list(_IV)
+                    for b in range(nb):
+                        want = _ref_cv(want, src[64 * b : 64 * (b + 1)], 64, 42, 1 if b == 0 else 0)
+                    self.assertEqual(list(cv), want, nb)
+                # 4. xof_many_avx512
+                f_xm = load_fn("xof_many_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64])
+                lf = 47 | (11 << 8)
+                for ctr in (0, (1 << 32) - 5):
+                    for nb in (0, 1, 15, 16, 17, 33):
+                        dst = (ctypes.c_uint32 * max(1, 16 * nb))()
+                        f_xm(ctypes.byref(cv0), blk, lf, ctr, ctypes.byref(dst), 16 * nb)
+                        want = []
+                        for j in range(nb): want.extend(_ref_xof(_IV, blk, 47, ctr + j, 11))
+                        self.assertEqual(list(dst)[:16 * nb], want, (ctr, nb))
+                # 5. hash_16_parents_avx512
+                f_p16 = load_fn("hash_16_parents_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p])
+                p1k = bytes((i * 29 + 11) & 0xFF for i in range(1024))
+                dst128 = (ctypes.c_uint32 * 128)()
+                f_p16(p1k, ctypes.byref(cv0), 4, ctypes.byref(dst128))
+                want = []
+                for j in range(16): want.extend(_ref_cv(_IV, p1k[64 * j : 64 * (j + 1)], 64, 0, 4))
+                self.assertEqual(list(dst128), want)
+                # 6. hash_16_chunks_avx512
+                f_c16 = load_fn("hash_16_chunks_avx512", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_void_p])
+                c16k = bytes((i * 31 + 7) & 0xFF for i in range(16384))
+                for ctr in (0, (1 << 32) - 5):
+                    f_c16(c16k, ctypes.byref(cv0), ctr, 16, ctypes.byref(dst128))
+                    want = []
+                    for j in range(16): want.extend(_ref_chunk(_IV, c16k[1024 * j : 1024 * (j + 1)], ctr + j, 16))
+                    self.assertEqual(list(dst128), want, ctr)
+            elif host_tgt == "arm64":
+                # Execute all 9 arm64 kernels (NEON + FEAT_SHA3) on native Apple Silicon / AArch64!
+                cv0 = (ctypes.c_uint32 * 8)(*_IV)
+                for nm in ("compress_in_place_neon", "compress_in_place_sha3"):
+                    fn = load_fn(nm, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8])
+                    cv = (ctypes.c_uint32 * 8)(*_IV)
+                    fn(ctypes.byref(cv), blk, 47, (1 << 32) - 1, 11)
+                    self.assertEqual(list(cv), _ref_cv(_IV, blk, 47, (1 << 32) - 1, 11), nm)
+                for nm in ("compress_xof_neon", "compress_xof_sha3"):
+                    fn = load_fn(nm, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_void_p])
+                    out16 = (ctypes.c_uint32 * 16)()
+                    fn(ctypes.byref(cv0), blk, 47, (1 << 32) + 7, 11, ctypes.byref(out16))
+                    self.assertEqual(list(out16), _ref_xof(_IV, blk, 47, (1 << 32) + 7, 11), nm)
+                for nm in ("compress_blocks_neon", "compress_blocks_sha3"):
+                    fn = load_fn(nm, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8])
+                    for nb in (0, 1, 3, 15):
+                        src = bytes((i * 13 + 5) & 0xFF for i in range(64 * nb))
+                        cv = (ctypes.c_uint32 * 8)(*_IV)
+                        fn(ctypes.byref(cv), src, len(src), 42, 1, 0)
+                        want = list(_IV)
+                        for b in range(nb):
+                            want = _ref_cv(want, src[64 * b : 64 * (b + 1)], 64, 42, 1 if b == 0 else 0)
+                        self.assertEqual(list(cv), want, (nm, nb))
+                f_xmn = load_fn("xof_many_neon", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint64])
+                for ctr in (0, (1 << 32) - 2):
+                    for nb in (0, 1, 3, 4, 5, 9):
+                        dst = (ctypes.c_uint32 * max(1, 16 * nb))()
+                        f_xmn(ctypes.byref(cv0), blk, 47, ctr, 11, ctypes.byref(dst), 16 * nb)
+                        want = []
+                        for j in range(nb): want.extend(_ref_xof(_IV, blk, 47, ctr + j, 11))
+                        self.assertEqual(list(dst)[:16 * nb], want, (ctr, nb))
+                f_p4 = load_fn("hash_4_parents_neon", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p])
+                p256 = bytes((i * 29 + 11) & 0xFF for i in range(256))
+                dst32 = (ctypes.c_uint32 * 32)()
+                f_p4(p256, ctypes.byref(cv0), 4, ctypes.byref(dst32))
+                want = []
+                for j in range(4): want.extend(_ref_cv(_IV, p256[64 * j : 64 * (j + 1)], 64, 0, 4))
+                self.assertEqual(list(dst32), want)
+                f_c4 = load_fn("hash_4_chunks_neon", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_void_p])
+                c4k = bytes((i * 31 + 7) & 0xFF for i in range(4096))
+                for ctr in (0, (1 << 32) - 2):
+                    f_c4(c4k, ctypes.byref(cv0), ctr, 16, ctypes.byref(dst32))
+                    want = []
+                    for j in range(4): want.extend(_ref_chunk(_IV, c4k[1024 * j : 1024 * (j + 1)], ctr + j, 16))
+                    self.assertEqual(list(dst32), want, ctr)
 
 
 if __name__ == "__main__":

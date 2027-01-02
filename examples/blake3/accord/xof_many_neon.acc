@@ -98,4 +98,5 @@ procedure spec
     requires start_ctr + len(dst) div 16 < 2**64
     may change dst
     may reveal block_len, start_ctr, flags, len(dst)
+    may use 512 bytes of stack
     ensures dst = list k in 0..<len(dst) of compress_xof(cv, block, block_len, start_ctr + k div 16, flags)[k mod 16]

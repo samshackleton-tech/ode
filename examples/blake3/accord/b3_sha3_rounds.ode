@@ -1,0 +1,112 @@
+// Seven-round AArch64 FEAT_SHA3 (`xar.2d`) dup-layout BLAKE3 compression engine.
+// Each 32-bit word is duplicated in a 64-bit lane (`[w0, w0, w1, w1]`), so
+// `xar64(d, a, r)` computes `(d ^ a) >>> r` on both 32-bit words in one instruction.
+
+inline fn g_xar2(
+    mut a0: u32x4, mut a1: u32x4, mut b0: u32x4, mut b1: u32x4,
+    mut c0: u32x4, mut c1: u32x4, mut d0: u32x4, mut d1: u32x4,
+    mx0: u32x4, mx1: u32x4, my0: u32x4, my1: u32x4,
+) {
+    a0 := a0 +% mx0
+    a1 := a1 +% mx1
+    a0 := a0 +% b0
+    a1 := a1 +% b1
+    d0 := xar64(d0, a0, 16)
+    d1 := xar64(d1, a1, 16)
+    c0 := c0 +% d0
+    c1 := c1 +% d1
+    b0 := xar64(b0, c0, 12)
+    b1 := xar64(b1, c1, 12)
+    a0 := a0 +% my0
+    a1 := a1 +% my1
+    a0 := a0 +% b0
+    a1 := a1 +% b1
+    d0 := xar64(d0, a0, 8)
+    d1 := xar64(d1, a1, 8)
+    c0 := c0 +% d0
+    c1 := c1 +% d1
+    b0 := xar64(b0, c0, 7)
+    b1 := xar64(b1, c1, 7)
+}
+
+inline fn diag_rot(mut b0: u32x4, mut b1: u32x4, mut d0: u32x4, mut d1: u32x4) {
+    let tb: u32x4 = ext8(b0, b1)
+    b1 := ext8(b1, b0)
+    b0 := tb
+    let td: u32x4 = ext8(d1, d0)
+    d1 := ext8(d0, d1)
+    d0 := td
+}
+
+inline fn diag_unrot(mut b0: u32x4, mut b1: u32x4, mut d0: u32x4, mut d1: u32x4) {
+    let tb: u32x4 = ext8(b1, b0)
+    b1 := ext8(b0, b1)
+    b0 := tb
+    let td: u32x4 = ext8(d0, d1)
+    d1 := ext8(d1, d0)
+    d0 := td
+}
+
+inline fn rounds_xar(
+    mut v0: u32x4, mut v1: u32x4, mut v2: u32x4, mut v3: u32x4,
+    mut v4: u32x4, mut v5: u32x4, mut v6: u32x4, mut v7: u32x4,
+    m0: u32x4, m1: u32x4, m2: u32x4, m3: u32x4,
+    m4: u32x4, m5: u32x4, m6: u32x4, m7: u32x4,
+) {
+    // Round 0
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           unpacklo64(m0, m1), unpacklo64(m2, m3), unpackhi64(m0, m1), unpackhi64(m2, m3))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           unpacklo64(m4, m5), unpacklo64(m6, m7), unpackhi64(m4, m5), unpackhi64(m6, m7))
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 1
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           m1, ext8(m3, m2), unpacklo64(m3, m5), unpacklo64(m0, unpackhi64(m6, m6)))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           ext8(m0, m6), unpackhi64(m4, m7), unpackhi64(m5, m2), unpacklo64(m7, m4))
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 2
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           ext8(m1, m5), unpackhi64(m6, m3), unpacklo64(m2, m6), unpacklo64(m1, m7))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           unpacklo64(m3, unpackhi64(m4, m4)), ext8(m5, m4), ext8(m2, m0), unpackhi64(m7, m0))
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 3
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           unpacklo64(m5, m6), unpacklo64(m7, unpackhi64(m6, m6)), unpackhi64(m3, m4), unpackhi64(m1, m7))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           unpacklo64(m2, unpackhi64(m5, m5)), unpackhi64(m2, m0), unpacklo64(m0, m1), unpacklo64(m4, m3))
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 4
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           unpacklo64(m6, unpackhi64(m4, m4)), ext8(m7, m7), unpackhi64(m6, m5), unpacklo64(m5, m4))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           unpackhi64(m3, m2), unpacklo64(m0, m3), m1, ext8(m0, m2))
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 5
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           unpackhi64(m4, m5), unpacklo64(m4, unpackhi64(m7, m7)),
+           unpacklo64(m7, unpackhi64(m2, m2)), unpacklo64(m6, unpackhi64(m0, m0)))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           ext8(m6, m0), unpacklo64(m1, m2), ext8(m1, m5), m3)
+    diag_unrot(v2, v3, v6, v7)
+
+    // Round 6
+    g_xar2(v0, v1, v2, v3, v4, v5, v6, v7,
+           unpackhi64(m5, m2), ext8(m0, m4), ext8(m7, m0), ext8(m4, m3))
+    diag_rot(v2, v3, v6, v7)
+    g_xar2(v0, v1, v2, v3, v5, v4, v6, v7,
+           unpacklo64(m7, m1), unpackhi64(m1, m3), unpacklo64(m5, m6), unpacklo64(m2, unpackhi64(m6, m6)))
+    diag_unrot(v2, v3, v6, v7)
+}

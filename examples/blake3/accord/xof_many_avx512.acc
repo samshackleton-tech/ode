@@ -98,5 +98,6 @@ procedure spec
     requires start_ctr + len(dst) div 16 < 2**64
     may change dst
     may reveal len_flags, start_ctr, len(dst)
+    may use 256 bytes of stack
     may use avx, avx512
     ensures dst = list k in 0..<len(dst) of compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]

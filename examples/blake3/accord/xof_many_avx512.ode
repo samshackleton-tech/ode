@@ -1,0 +1,180 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+use b3w = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"
+
+fn one_xof(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [16]u32)
+    ensures dst == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr, u8(len_flags >> 8))
+    needs(avx, avx512)
+    stack(0)
+{
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    let blen: u64 = len_flags & 255
+    let flgs: u64 = (len_flags >> 8) & 255
+    var v3: u32x4 := vec.pack_u64x2(ctr, blen + (flgs << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}
+
+fn xof16_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [256]u32)
+    requires ctr + 16 < 18446744073709551616
+    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 0, u8(len_flags >> 8))
+    ensures dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 1, u8(len_flags >> 8))
+    ensures dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 2, u8(len_flags >> 8))
+    ensures dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 3, u8(len_flags >> 8))
+    ensures dst[64..80] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 4, u8(len_flags >> 8))
+    ensures dst[80..96] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 5, u8(len_flags >> 8))
+    ensures dst[96..112] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 6, u8(len_flags >> 8))
+    ensures dst[112..128] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 7, u8(len_flags >> 8))
+    ensures dst[128..144] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 8, u8(len_flags >> 8))
+    ensures dst[144..160] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 9, u8(len_flags >> 8))
+    ensures dst[160..176] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 10, u8(len_flags >> 8))
+    ensures dst[176..192] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 11, u8(len_flags >> 8))
+    ensures dst[192..208] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 12, u8(len_flags >> 8))
+    ensures dst[208..224] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 13, u8(len_flags >> 8))
+    ensures dst[224..240] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 14, u8(len_flags >> 8))
+    ensures dst[240..256] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 15, u8(len_flags >> 8))
+    needs(avx, avx512)
+    stack(128)
+{
+    var c_lo: [16]u32
+    var c_hi: [16]u32
+    let cj0: u64 = ctr + 0
+    c_lo[0] := u32(cj0)
+    c_hi[0] := u32(cj0 >> 32)
+    let cj1: u64 = ctr + 1
+    c_lo[1] := u32(cj1)
+    c_hi[1] := u32(cj1 >> 32)
+    let cj2: u64 = ctr + 2
+    c_lo[2] := u32(cj2)
+    c_hi[2] := u32(cj2 >> 32)
+    let cj3: u64 = ctr + 3
+    c_lo[3] := u32(cj3)
+    c_hi[3] := u32(cj3 >> 32)
+    let cj4: u64 = ctr + 4
+    c_lo[4] := u32(cj4)
+    c_hi[4] := u32(cj4 >> 32)
+    let cj5: u64 = ctr + 5
+    c_lo[5] := u32(cj5)
+    c_hi[5] := u32(cj5 >> 32)
+    let cj6: u64 = ctr + 6
+    c_lo[6] := u32(cj6)
+    c_hi[6] := u32(cj6 >> 32)
+    let cj7: u64 = ctr + 7
+    c_lo[7] := u32(cj7)
+    c_hi[7] := u32(cj7 >> 32)
+    let cj8: u64 = ctr + 8
+    c_lo[8] := u32(cj8)
+    c_hi[8] := u32(cj8 >> 32)
+    let cj9: u64 = ctr + 9
+    c_lo[9] := u32(cj9)
+    c_hi[9] := u32(cj9 >> 32)
+    let cj10: u64 = ctr + 10
+    c_lo[10] := u32(cj10)
+    c_hi[10] := u32(cj10 >> 32)
+    let cj11: u64 = ctr + 11
+    c_lo[11] := u32(cj11)
+    c_hi[11] := u32(cj11 >> 32)
+    let cj12: u64 = ctr + 12
+    c_lo[12] := u32(cj12)
+    c_hi[12] := u32(cj12 >> 32)
+    let cj13: u64 = ctr + 13
+    c_lo[13] := u32(cj13)
+    c_hi[13] := u32(cj13 >> 32)
+    let cj14: u64 = ctr + 14
+    c_lo[14] := u32(cj14)
+    c_hi[14] := u32(cj14 >> 32)
+    let cj15: u64 = ctr + 15
+    c_lo[15] := u32(cj15)
+    c_hi[15] := u32(cj15 >> 32)
+    var v0: u32x16 := broadcast_u32x16(cv[0])
+    var v1: u32x16 := broadcast_u32x16(cv[1])
+    var v2: u32x16 := broadcast_u32x16(cv[2])
+    var v3: u32x16 := broadcast_u32x16(cv[3])
+    var v4: u32x16 := broadcast_u32x16(cv[4])
+    var v5: u32x16 := broadcast_u32x16(cv[5])
+    var v6: u32x16 := broadcast_u32x16(cv[6])
+    var v7: u32x16 := broadcast_u32x16(cv[7])
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := c_lo.u32x16(0)
+    var v13: u32x16 := c_hi.u32x16(0)
+    var v14: u32x16 := broadcast_u32x16(len_flags & 255)
+    var v15: u32x16 := broadcast_u32x16((len_flags >> 8) & 255)
+    let m0: u32x16 = broadcast_u32x16(block.u32(0))
+    let m1: u32x16 = broadcast_u32x16(block.u32(4))
+    let m2: u32x16 = broadcast_u32x16(block.u32(8))
+    let m3: u32x16 = broadcast_u32x16(block.u32(12))
+    let m4: u32x16 = broadcast_u32x16(block.u32(16))
+    let m5: u32x16 = broadcast_u32x16(block.u32(20))
+    let m6: u32x16 = broadcast_u32x16(block.u32(24))
+    let m7: u32x16 = broadcast_u32x16(block.u32(28))
+    let m8: u32x16 = broadcast_u32x16(block.u32(32))
+    let m9: u32x16 = broadcast_u32x16(block.u32(36))
+    let m10: u32x16 = broadcast_u32x16(block.u32(40))
+    let m11: u32x16 = broadcast_u32x16(block.u32(44))
+    let m12: u32x16 = broadcast_u32x16(block.u32(48))
+    let m13: u32x16 = broadcast_u32x16(block.u32(52))
+    let m14: u32x16 = broadcast_u32x16(block.u32(56))
+    let m15: u32x16 = broadcast_u32x16(block.u32(60))
+    b3w.rounds(16, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+               m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
+    v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
+    v8 := v8 ^ broadcast_u32x16(cv[0]); v9 := v9 ^ broadcast_u32x16(cv[1])
+    v10 := v10 ^ broadcast_u32x16(cv[2]); v11 := v11 ^ broadcast_u32x16(cv[3])
+    v12 := v12 ^ broadcast_u32x16(cv[4]); v13 := v13 ^ broadcast_u32x16(cv[5])
+    v14 := v14 ^ broadcast_u32x16(cv[6]); v15 := v15 ^ broadcast_u32x16(cv[7])
+    b3w.square(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
+    dst.u32x16(0) := v0
+    dst.u32x16(64) := v1
+    dst.u32x16(128) := v2
+    dst.u32x16(192) := v3
+    dst.u32x16(256) := v4
+    dst.u32x16(320) := v5
+    dst.u32x16(384) := v6
+    dst.u32x16(448) := v7
+    dst.u32x16(512) := v8
+    dst.u32x16(576) := v9
+    dst.u32x16(640) := v10
+    dst.u32x16(704) := v11
+    dst.u32x16(768) := v12
+    dst.u32x16(832) := v13
+    dst.u32x16(896) := v14
+    dst.u32x16(960) := v15
+}
+
+extern "C" fn xof_many_avx512(cv, block, len_flags, start_ctr, dst) = "wjyagsrwttn3d76e3k7pwwpis6hxrtmeifomyhd2vrmjgrbcay3a" {
+    let nblocks: u64 = dst.len >> 4
+    var i: u64 := 0
+    while (i << 4) + 256 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
+        decreases nblocks - i
+    {
+        xof16_zmm(cv, block, len_flags, start_ctr + i, out dst + (i << 6))
+        i := i + 16
+    }
+    while (i << 4) + 16 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
+        decreases nblocks - i
+    {
+        one_xof(cv, block, len_flags, start_ctr + i, out dst + (i << 6))
+        i := i + 1
+    }
+}

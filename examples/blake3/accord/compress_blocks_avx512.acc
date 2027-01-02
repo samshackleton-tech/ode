@@ -97,5 +97,6 @@ procedure spec
     requires len(src) mod 64 = 0
     may change cv
     may reveal len(src), counter, f_first, f_mid
+    may use 96 bytes of stack
     may use avx, avx512
     ensures cv = chain_chunk(old cv, src, len(src) div 64, counter, f_first, f_mid)

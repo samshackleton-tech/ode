@@ -1,0 +1,114 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+use b3n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+
+fn one_xof_neon(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [16]u32)
+    ensures dst == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr, u8(len_flags >> 8))
+    stack(0)
+{
+    let h0: u32x4 = cv.u32x4(0)
+    let h1: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := h0
+    var v1: u32x4 := h1
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    let blen: u64 = len_flags & 255
+    let flgs: u64 = (len_flags >> 8) & 255
+    var v3: u32x4 := vec.pack_u64x2(ctr, blen + (flgs << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+    dst.u32x4(32) := v2 ^ h0
+    dst.u32x4(48) := v3 ^ h1
+}
+
+fn xof4_neon(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [64]u32)
+    requires ctr + 4 < 18446744073709551616
+    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 0, u8(len_flags >> 8))
+    ensures dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 1, u8(len_flags >> 8))
+    ensures dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 2, u8(len_flags >> 8))
+    ensures dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 3, u8(len_flags >> 8))
+    stack(384)
+{
+    var m0: u32x4 := b3n4.bcast32(block.u32(0))
+    var m1: u32x4 := b3n4.bcast32(block.u32(4))
+    var m2: u32x4 := b3n4.bcast32(block.u32(8))
+    var m3: u32x4 := b3n4.bcast32(block.u32(12))
+    var m4: u32x4 := b3n4.bcast32(block.u32(16))
+    frame let b5: u32x4 = b3n4.bcast32(block.u32(20))
+    frame let b6: u32x4 = b3n4.bcast32(block.u32(24))
+    frame let b7: u32x4 = b3n4.bcast32(block.u32(28))
+    frame let b8: u32x4 = b3n4.bcast32(block.u32(32))
+    frame let b9: u32x4 = b3n4.bcast32(block.u32(36))
+    frame let b10: u32x4 = b3n4.bcast32(block.u32(40))
+    frame let b11: u32x4 = b3n4.bcast32(block.u32(44))
+    frame let b12: u32x4 = b3n4.bcast32(block.u32(48))
+    frame let b13: u32x4 = b3n4.bcast32(block.u32(52))
+    frame let b14: u32x4 = b3n4.bcast32(block.u32(56))
+    frame let b15: u32x4 = b3n4.bcast32(block.u32(60))
+    var v0: u32x4 := b3n4.bcast32(cv[0])
+    var v1: u32x4 := b3n4.bcast32(cv[1])
+    var v2: u32x4 := b3n4.bcast32(cv[2])
+    var v3: u32x4 := b3n4.bcast32(cv[3])
+    var v4: u32x4 := b3n4.bcast32(cv[4])
+    var v5: u32x4 := b3n4.bcast32(cv[5])
+    var v6: u32x4 := b3n4.bcast32(cv[6])
+    var v7: u32x4 := b3n4.bcast32(cv[7])
+    var v8: u32x4 := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
+    var v9: u32x4 := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
+    var v10: u32x4 := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
+    var v11: u32x4 := vec.const_u32x4(0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A)
+    let cx: u32x4 = vec.pack_u64x2(ctr, ctr + 1)
+    let cy: u32x4 = vec.pack_u64x2(ctr + 2, ctr + 3)
+    var v12: u32x4 := uzp1_32(cx, cy)
+    var v13: u32x4 := uzp2_32(cx, cy)
+    let blen: u64 = len_flags & 255
+    let flgs: u64 = (len_flags >> 8) & 255
+    let bl64: u64 = blen | (blen << 32)
+    let fl64: u64 = flgs | (flgs << 32)
+    var v14: u32x4 := vec.pack_u64x2(bl64, bl64)
+    var v15: u32x4 := vec.pack_u64x2(fl64, fl64)
+    b3n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                 m0, m1, m2, m3, m4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15)
+    v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
+    v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
+    v8 := v8 ^ b3n4.bcast32(cv[0]); v9 := v9 ^ b3n4.bcast32(cv[1])
+    v10 := v10 ^ b3n4.bcast32(cv[2]); v11 := v11 ^ b3n4.bcast32(cv[3])
+    v12 := v12 ^ b3n4.bcast32(cv[4]); v13 := v13 ^ b3n4.bcast32(cv[5])
+    v14 := v14 ^ b3n4.bcast32(cv[6]); v15 := v15 ^ b3n4.bcast32(cv[7])
+    b3n4.transpose4(v0, v1, v2, v3)
+    b3n4.transpose4(v4, v5, v6, v7)
+    b3n4.transpose4(v8, v9, v10, v11)
+    b3n4.transpose4(v12, v13, v14, v15)
+    dst.u32x4(0) := v0; dst.u32x4(16) := v4; dst.u32x4(32) := v8; dst.u32x4(48) := v12
+    dst.u32x4(64) := v1; dst.u32x4(80) := v5; dst.u32x4(96) := v9; dst.u32x4(112) := v13
+    dst.u32x4(128) := v2; dst.u32x4(144) := v6; dst.u32x4(160) := v10; dst.u32x4(176) := v14
+    dst.u32x4(192) := v3; dst.u32x4(208) := v7; dst.u32x4(224) := v11; dst.u32x4(240) := v15
+}
+
+extern "C" fn xof_many_neon(cv, block, block_len, start_ctr, flags, dst) = "wadwn3rdbcl6nlhyf3q4d5lqm4fv2rfeonh26tkl3cdsi5w2npvq" {
+    let lf: u64 = (block_len & 255) | ((flags & 255) << 8)
+    let nblocks: u64 = dst.len >> 4
+    var i: u64 := 0
+    while (i << 4) + 64 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, block_len, start_ctr + k div 16, flags)[k mod 16]
+        decreases nblocks - i
+    {
+        xof4_neon(cv, block, lf, start_ctr + i, out dst + (i << 6))
+        i := i + 4
+    }
+    while (i << 4) + 16 <= dst.len
+        invariant i <= nblocks
+        invariant 16 * nblocks = len(dst)
+        invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, block_len, start_ctr + k div 16, flags)[k mod 16]
+        decreases nblocks - i
+    {
+        one_xof_neon(cv, block, lf, start_ctr + i, out dst + (i << 6))
+        i := i + 1
+    }
+}

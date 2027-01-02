@@ -1,0 +1,55 @@
+use sha3 = "y3aupu2lnpithgsyo72jxacmni3hif3jd3pvbpsabxulxp6ijzoq"
+
+fn one_block_sha3(mut cv: [8]u32, block: [64]u8, counter: u64, flags: u64)
+    ensures cv == compress_cv_tjqrwfkw(old(cv), block, 64, counter, u8(flags))
+    needs(sha3)
+    stack(0)
+{
+    let h01: u32x4 = cv.u32x4(0)
+    let h23: u32x4 = cv.u32x4(16)
+    var v0: u32x4 := unpacklo32(h01, h01)
+    var v1: u32x4 := unpackhi32(h01, h01)
+    var v2: u32x4 := unpacklo32(h23, h23)
+    var v3: u32x4 := unpackhi32(h23, h23)
+    let iv01: u32x4 = u64_to_vec(0xBB67AE856A09E667)
+    let iv23: u32x4 = u64_to_vec(0xA54FF53A3C6EF372)
+    var v4: u32x4 := unpacklo32(iv01, iv01)
+    var v5: u32x4 := unpacklo32(iv23, iv23)
+    let tc: u32x4 = u64_to_vec(counter)
+    let lf: u32x4 = u64_to_vec(64 + ((flags & 255) << 32))
+    var v6: u32x4 := unpacklo32(tc, tc)
+    var v7: u32x4 := unpacklo32(lf, lf)
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    let m0: u32x4 = unpacklo32(b0, b0)
+    let m1: u32x4 = unpackhi32(b0, b0)
+    let m2: u32x4 = unpacklo32(b1, b1)
+    let m3: u32x4 = unpackhi32(b1, b1)
+    let m4: u32x4 = unpacklo32(b2, b2)
+    let m5: u32x4 = unpackhi32(b2, b2)
+    let m6: u32x4 = unpacklo32(b3, b3)
+    let m7: u32x4 = unpackhi32(b3, b3)
+    sha3.rounds_xar(v0, v1, v2, v3, v4, v5, v6, v7, m0, m1, m2, m3, m4, m5, m6, m7)
+    cv.u32x4(0) := uzp1_32(v0 ^ v4, v1 ^ v5)
+    cv.u32x4(16) := uzp1_32(v2 ^ v6, v3 ^ v7)
+}
+
+extern "C" fn compress_blocks_sha3(cv, src, counter, f_first, f_mid) = "qjbcjs3ua7v5tiqjxbfnss4zkrbifkqmhrptqert3mqz7bfjxtyq" {
+    let nblocks: u64 = src.len >> 6
+    var i: u64 := 0
+    while i < nblocks
+        invariant i <= nblocks
+        invariant 64 * nblocks = len(src)
+        invariant cv = chain_chunk(old cv, src, i, counter, f_first, f_mid)
+        decreases nblocks - i
+    {
+        if i == 0 {
+            one_block_sha3(mut cv, src + 0, counter, f_first)
+        } else {
+            one_block_sha3(mut cv, src + (i << 6), counter, f_mid)
+        }
+        i := i + 1
+    }
+}

@@ -1,0 +1,68 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+
+extern "C" fn hash_4_parents_neon(src, key, flags, dst) = "danu4jp3mbqjkh5rrypolw3c2vogxattsitsofqa3sdmpqnti55a" {
+    var m0: u32x4 := src.u32x4(0)
+    var m1: u32x4 := src.u32x4(64)
+    var m2: u32x4 := src.u32x4(128)
+    var m3: u32x4 := src.u32x4(192)
+    b3n4.transpose4(m0, m1, m2, m3)
+
+    var m4: u32x4 := src.u32x4(16)
+    var t5: u32x4 := src.u32x4(80)
+    var t6: u32x4 := src.u32x4(144)
+    var t7: u32x4 := src.u32x4(208)
+    b3n4.transpose4(m4, t5, t6, t7)
+    frame let b5: u32x4 = t5
+    frame let b6: u32x4 = t6
+    frame let b7: u32x4 = t7
+
+    var t8: u32x4 := src.u32x4(32)
+    var t9: u32x4 := src.u32x4(96)
+    var t10: u32x4 := src.u32x4(160)
+    var t11: u32x4 := src.u32x4(224)
+    b3n4.transpose4(t8, t9, t10, t11)
+    frame let b8: u32x4 = t8
+    frame let b9: u32x4 = t9
+    frame let b10: u32x4 = t10
+    frame let b11: u32x4 = t11
+
+    var t12: u32x4 := src.u32x4(48)
+    var t13: u32x4 := src.u32x4(112)
+    var t14: u32x4 := src.u32x4(176)
+    var t15: u32x4 := src.u32x4(240)
+    b3n4.transpose4(t12, t13, t14, t15)
+    frame let b12: u32x4 = t12
+    frame let b13: u32x4 = t13
+    frame let b14: u32x4 = t14
+    frame let b15: u32x4 = t15
+
+    var v0: u32x4 := b3n4.bcast32(key[0])
+    var v1: u32x4 := b3n4.bcast32(key[1])
+    var v2: u32x4 := b3n4.bcast32(key[2])
+    var v3: u32x4 := b3n4.bcast32(key[3])
+    var v4: u32x4 := b3n4.bcast32(key[4])
+    var v5: u32x4 := b3n4.bcast32(key[5])
+    var v6: u32x4 := b3n4.bcast32(key[6])
+    var v7: u32x4 := b3n4.bcast32(key[7])
+    var v8: u32x4 := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
+    var v9: u32x4 := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
+    var v10: u32x4 := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
+    var v11: u32x4 := vec.const_u32x4(0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A)
+    var v12: u32x4 := vec.const_u32x4(0, 0, 0, 0)
+    var v13: u32x4 := vec.const_u32x4(0, 0, 0, 0)
+    var v14: u32x4 := vec.const_u32x4(64, 64, 64, 64)
+    let f: u64 = flags & 255
+    let f64: u64 = f | (f << 32)
+    var v15: u32x4 := vec.pack_u64x2(f64, f64)
+    b3n4.rounds4(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                 m0, m1, m2, m3, m4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15)
+    v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
+    v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
+    b3n4.transpose4(v0, v1, v2, v3)
+    b3n4.transpose4(v4, v5, v6, v7)
+    dst.u32x4(0) := v0; dst.u32x4(16) := v4
+    dst.u32x4(32) := v1; dst.u32x4(48) := v5
+    dst.u32x4(64) := v2; dst.u32x4(80) := v6
+    dst.u32x4(96) := v3; dst.u32x4(112) := v7
+}

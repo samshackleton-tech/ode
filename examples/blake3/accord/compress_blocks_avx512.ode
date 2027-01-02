@@ -1,0 +1,38 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+
+fn one_block(mut cv: [8]u32, block: [64]u8, counter: u64, flags: u64)
+    ensures cv == compress_cv_tjqrwfkw(old(cv), block, 64, counter, u8(flags))
+    needs(avx, avx512)
+    stack(0)
+{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(counter, 64 + ((flags & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}
+
+extern "C" fn compress_blocks_avx512(cv, src, counter, f_first, f_mid) = "5xpvuhi7a6o526dyp6x6reogfhpkflcixqywboairkq5vhuy7pza" {
+    let nblocks: u64 = src.len >> 6
+    var i: u64 := 0
+    while i < nblocks
+        invariant i <= nblocks
+        invariant 64 * nblocks = len(src)
+        invariant cv = chain_chunk(old cv, src, i, counter, f_first, f_mid)
+        decreases nblocks - i
+    {
+        if i == 0 {
+            one_block(mut cv, src + 0, counter, f_first)
+        } else {
+            one_block(mut cv, src + (i << 6), counter, f_mid)
+        }
+        i := i + 1
+    }
+}

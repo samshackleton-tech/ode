@@ -1778,6 +1778,14 @@ class HLLower:
                 with self._hold_vec_expr(args[0], ty, line) as sr:
                     self.emit(line, f"rev32 {dst}.8h, {sr}.8h")
                 return
+            if nm == "xar64":
+                if self.arch != "arm64":
+                    raise HLErr(f"{self.src}: line {line}: `xar64` (`xar.2d`) is `arm64` SHA-3 only")
+                if ty != "u32x4" or len(args) != 3 or not isinstance(args[2], Num) or not (0 <= args[2].val < 64):
+                    raise HLErr(f"{self.src}: line {line}: `xar64(a, b, k)` takes two `u32x4` vectors and a constant shift `0 <= k < 64`")
+                with self._vec_pair(args[0], args[1], dst, ty, line) as (a, b):
+                    self.emit(line, f"xar {dst}.2d, {a}.2d, {b}.2d, {args[2].val}")
+                return
             if nm == "vprord":
                 if self.arch != "x86_64":
                     raise HLErr(f"{self.src}: line {line}: `vprord` (AVX-512) is `x86_64` only")
@@ -1864,7 +1872,7 @@ class HLLower:
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
                 f"`unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`, `ext4`/`ext8`/`ext12`; "
                 f"x86-64 only: `vpaddd(v, buf.u32x16(i + k))`, `vprord(v,k)`, `shuf32(v,imm)`, `pshufb(data,selectors)`, `shufps`, `blend32`; "
-                f"arm64 only: `rev32_16(v)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
+                f"arm64 only: `rev32_16(v)`, `xar64(a, b, k)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
                 f"`x := sha256su1(x, y, z)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
             )
         raise HLErr(f"{self.src}: line {line}: unsupported vector expression")

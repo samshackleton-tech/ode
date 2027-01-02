@@ -1,0 +1,100 @@
+accord 1
+
+definition rotr32(x: u32, n: int) =
+    (x * 2**(32 - n)) mod 2**32 + x div 2**n
+    requires 0 < n < 32
+
+definition le32(b: [64]u8, i: int) =
+    b[4 * i] + 256 * b[4 * i + 1] + 65536 * b[4 * i + 2] + 16777216 * b[4 * i + 3]
+    requires 0 <= i < 16
+
+definition g(s: [4]u32, mx: u32, my: u32) =
+    [a2, b2, c2, d2]
+    where a1 = (s[0] + s[1] + mx) mod 2**32
+          d1 = rotr32(s[3] xor a1, 16)
+          c1 = (s[2] + d1) mod 2**32
+          b1 = rotr32(s[1] xor c1, 12)
+          a2 = (a1 + b1 + my) mod 2**32
+          d2 = rotr32(d1 xor a2, 8)
+          c2 = (c1 + d2) mod 2**32
+          b2 = rotr32(b1 xor c2, 7)
+
+definition round(s: [16]u32, m: [16]u32) =
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1],
+     v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
+    where v0 = g([s[0], s[4], s[8], s[12]], m[0], m[1])
+          v1 = g([s[1], s[5], s[9], s[13]], m[2], m[3])
+          v2 = g([s[2], s[6], s[10], s[14]], m[4], m[5])
+          v3 = g([s[3], s[7], s[11], s[15]], m[6], m[7])
+          v4 = g([v0[0], v1[1], v2[2], v3[3]], m[8], m[9])
+          v5 = g([v1[0], v2[1], v3[2], v0[3]], m[10], m[11])
+          v6 = g([v2[0], v3[1], v0[2], v1[3]], m[12], m[13])
+          v7 = g([v3[0], v0[1], v1[2], v2[3]], m[14], m[15])
+
+definition permute(m: [16]u32) =
+    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+     m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+
+definition compress_xof(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15],
+     r7[8] xor cv[0], r7[9] xor cv[1], r7[10] xor cv[2], r7[11] xor cv[3],
+     r7[12] xor cv[4], r7[13] xor cv[5], r7[14] xor cv[6], r7[15] xor cv[7]]
+    where m0 = [le32(block, 0), le32(block, 1), le32(block, 2), le32(block, 3),
+                le32(block, 4), le32(block, 5), le32(block, 6), le32(block, 7),
+                le32(block, 8), le32(block, 9), le32(block, 10), le32(block, 11),
+                le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)]
+          s0 = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                counter mod 2**32, counter div 2**32, block_len, flags]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+
+definition compress_cv(cv: [8]u32, block: [64]u8, block_len: u8, counter: u64, flags: u8) =
+    [r7[0] xor r7[8], r7[1] xor r7[9], r7[2] xor r7[10], r7[3] xor r7[11],
+     r7[4] xor r7[12], r7[5] xor r7[13], r7[6] xor r7[14], r7[7] xor r7[15]]
+    where m0 = [le32(block, 0), le32(block, 1), le32(block, 2), le32(block, 3),
+                le32(block, 4), le32(block, 5), le32(block, 6), le32(block, 7),
+                le32(block, 8), le32(block, 9), le32(block, 10), le32(block, 11),
+                le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)]
+          s0 = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                1779033703, 3144134277, 1013904242, 2773480762,
+                counter mod 2**32, counter div 2**32, block_len, flags]
+          r1 = round(s0, m0)
+          m1 = permute(m0)
+          r2 = round(r1, m1)
+          m2 = permute(m1)
+          r3 = round(r2, m2)
+          m3 = permute(m2)
+          r4 = round(r3, m3)
+          m4 = permute(m3)
+          r5 = round(r4, m4)
+          m5 = permute(m4)
+          r6 = round(r5, m5)
+          m6 = permute(m5)
+          r7 = round(r6, m6)
+
+definition chain_chunk(cv: [8]u32, src: []u8, k: int, counter: u64, f_first: u8, f_mid: u8) =
+    if k = 0 then cv
+    else compress_cv(chain_chunk(cv, src, k - 1, counter, f_first, f_mid), src[64 * (k - 1)..<64 * k], 64, counter, if k = 1 then f_first else f_mid)
+    requires 0 <= k
+    requires 64 * k <= len(src)
+    decreases k
+
+procedure spec
+    takes src: [1024]u8, key: [8]u32, flags: u8, dst: [128]u32
+    may change dst
+    may reveal flags
+    may use avx, avx512
+    ensures dst = list k in 0..<128 of compress_cv(key, src[64 * (k div 8)..<64 * (k div 8 + 1)], 64, 0, flags)[k mod 8]

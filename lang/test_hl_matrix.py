@@ -59,6 +59,7 @@ class TestHighLevelMatrix(unittest.TestCase):
             "shr32": ("u32x4", "shr32(a, 10)", ("x86_64", "arm64"), ""),
             "u64_to_vec": ("u32x4", "u64_to_vec(k)", ("x86_64", "arm64"), ""),
             "rev32_16": ("u32x4", "rev32_16(a)", ("arm64",), ""),
+            "xar64": ("u32x4", "xar64(a, b, 16)", ("arm64",), ""),
             "vprord": ("u32x4", "vprord(a, 12)", ("x86_64",), "needs(avx512)"),
             "shuf32": ("u32x4", "shuf32(a, 0x39)", ("x86_64",), ""),
             "pshufb": ("u32x4", "pshufb(a, b)", ("x86_64",), ""),
