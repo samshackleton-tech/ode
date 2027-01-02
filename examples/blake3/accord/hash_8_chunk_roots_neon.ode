@@ -1,0 +1,122 @@
+use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
+use n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+
+inline fn bcast_word(w: u32) -> u32x4 {
+    let u: u64 = u64(w) | (u64(w) << 32)
+    let t: u32x4 = u64_to_vec(u)
+    return unpacklo64(t, t)
+}
+
+fn first_step8_r(key: [8]u32, src: [7232]u8, flags: u64, out cv: [64]u32)
+    ensures cv == step8_r_odho6e3h(bcast8_ebn35i6i(key), src, u8(flags) | 1)
+    stack(1088)
+{
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { n8.columns(out m, src, q, k, 1024) }
+    }
+    unroll i in 0..4 {
+        let kw: u32x4 = bcast_word(key[i])
+        s.u32x4(16 * i) := kw
+        s.u32x4(192 + 16 * i) := kw
+    }
+    var b0: u32x4 := bcast_word(key[4])
+    var b1: u32x4 := bcast_word(key[5])
+    var b2: u32x4 := bcast_word(key[6])
+    var b3: u32x4 := bcast_word(key[7])
+    var e0: u32x4 := b0
+    var e1: u32x4 := b1
+    var e2: u32x4 := b2
+    var e3: u32x4 := b3
+    n8.row_c(mut s)
+    let z: u32x4 = u64_to_vec(0)
+    let z4: u32x4 = unpacklo64(z, z)
+    s.u32x4(128) := z4; s.u32x4(144) := z4
+    s.u32x4(320) := z4; s.u32x4(336) := z4
+    let n64: u32x4 = n8.all4(64)
+    s.u32x4(160) := n64; s.u32x4(352) := n64
+    let f4: u32x4 = bcast_word(u32((flags & 255) | 1))
+    s.u32x4(176) := f4; s.u32x4(368) := f4
+    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    unroll i in 0..4 {
+        cv.u32x4(32 * i) := s.u32x4(16 * i) ^ s.u32x4(64 + 16 * i)
+        cv.u32x4(32 * i + 16) := s.u32x4(192 + 16 * i) ^ s.u32x4(256 + 16 * i)
+    }
+    cv.u32x4(128) := b0 ^ s.u32x4(128); cv.u32x4(144) := e0 ^ s.u32x4(320)
+    cv.u32x4(160) := b1 ^ s.u32x4(144); cv.u32x4(176) := e1 ^ s.u32x4(336)
+    cv.u32x4(192) := b2 ^ s.u32x4(160); cv.u32x4(208) := e2 ^ s.u32x4(352)
+    cv.u32x4(224) := b3 ^ s.u32x4(176); cv.u32x4(240) := e3 ^ s.u32x4(368)
+}
+
+fn do_step8_r(mut cv: [64]u32, src: [7232]u8, flags: u64)
+    ensures cv == step8_r_odho6e3h(old(cv), src, u8(flags))
+    stack(1088)
+{
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { n8.columns(out m, src, q, k, 1024) }
+    }
+    unroll i in 0..4 {
+        s.u32x4(16 * i) := cv.u32x4(32 * i)
+        s.u32x4(192 + 16 * i) := cv.u32x4(32 * i + 16)
+    }
+    var b0: u32x4 := cv.u32x4(128)
+    var b1: u32x4 := cv.u32x4(160)
+    var b2: u32x4 := cv.u32x4(192)
+    var b3: u32x4 := cv.u32x4(224)
+    var e0: u32x4 := cv.u32x4(144)
+    var e1: u32x4 := cv.u32x4(176)
+    var e2: u32x4 := cv.u32x4(208)
+    var e3: u32x4 := cv.u32x4(240)
+    n8.row_c(mut s)
+    let z: u32x4 = u64_to_vec(0)
+    let z4: u32x4 = unpacklo64(z, z)
+    s.u32x4(128) := z4; s.u32x4(144) := z4
+    s.u32x4(320) := z4; s.u32x4(336) := z4
+    let n64: u32x4 = n8.all4(64)
+    s.u32x4(160) := n64; s.u32x4(352) := n64
+    let f4: u32x4 = bcast_word(u32(flags & 255))
+    s.u32x4(176) := f4; s.u32x4(368) := f4
+    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    unroll i in 0..4 {
+        cv.u32x4(32 * i) := s.u32x4(16 * i) ^ s.u32x4(64 + 16 * i)
+        cv.u32x4(32 * i + 16) := s.u32x4(192 + 16 * i) ^ s.u32x4(256 + 16 * i)
+    }
+    cv.u32x4(128) := b0 ^ s.u32x4(128); cv.u32x4(144) := e0 ^ s.u32x4(320)
+    cv.u32x4(160) := b1 ^ s.u32x4(144); cv.u32x4(176) := e1 ^ s.u32x4(336)
+    cv.u32x4(192) := b2 ^ s.u32x4(160); cv.u32x4(208) := e2 ^ s.u32x4(352)
+    cv.u32x4(224) := b3 ^ s.u32x4(176); cv.u32x4(240) := e3 ^ s.u32x4(368)
+}
+
+extern "C" fn hash_8_chunk_roots_neon(src, key, flags, dst) = "ovv7plo4g2gc2i4ysu5qb43ld3hyzf4wuy7xaqyrufrpizj6q5uq" {
+    var cv: [64]u32 align(8)
+    first_step8_r(key, src + 0, flags, out cv)
+    var b: u64 := 0
+    while b < 14
+        invariant b <= 14
+        invariant cv = chain8_r(step8_r(bcast8(key), src[0..<7232], flags bitor 1), src, b, flags)
+        decreases 14 - b
+    {
+        do_step8_r(mut cv, src + ((b + 1) << 6), flags)
+        b := b + 1
+    }
+    do_step8_r(mut cv, src + 960, (flags & 255) | 10)
+    unroll q in 0..2 {
+        var a0: u32x4 := cv.u32x4(16 * q + 0)
+        var a1: u32x4 := cv.u32x4(16 * q + 32)
+        var a2: u32x4 := cv.u32x4(16 * q + 64)
+        var a3: u32x4 := cv.u32x4(16 * q + 96)
+        n4.transpose4(a0, a1, a2, a3)
+        var c0: u32x4 := cv.u32x4(16 * q + 128)
+        var c1: u32x4 := cv.u32x4(16 * q + 160)
+        var c2: u32x4 := cv.u32x4(16 * q + 192)
+        var c3: u32x4 := cv.u32x4(16 * q + 224)
+        n4.transpose4(c0, c1, c2, c3)
+        dst.u32x4(128 * q + 0) := a0; dst.u32x4(128 * q + 16) := c0
+        dst.u32x4(128 * q + 32) := a1; dst.u32x4(128 * q + 48) := c1
+        dst.u32x4(128 * q + 64) := a2; dst.u32x4(128 * q + 80) := c2
+        dst.u32x4(128 * q + 96) := a3; dst.u32x4(128 * q + 112) := c3
+    }
+}

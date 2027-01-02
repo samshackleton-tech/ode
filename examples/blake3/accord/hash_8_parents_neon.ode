@@ -1,0 +1,73 @@
+use n8 = "dp7q6fktwt43oqzmqbbfpb6mkhvrjtubnwcw6jte2z2ihrdkl7vq"
+use n4 = "hdmiexeytn4n7tjgrly4d3cydu6hk7iskb7f6ip3t57ncdfx6haa"
+
+inline fn bcast_word(w: u32) -> u32x4 {
+    let u: u64 = u64(w) | (u64(w) << 32)
+    let t: u32x4 = u64_to_vec(u)
+    return unpacklo64(t, t)
+}
+
+extern "C" fn hash_8_parents_neon(src, key, flags, dst) = "w2qlfu4vlt4v3ventsurm6etph2eoxmionyofrikc3trarjgwasa" {
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { n8.columns(out m, src, q, k, 64) }
+    }
+    unroll i in 0..4 {
+        let kw: u32x4 = bcast_word(key[i])
+        s.u32x4(16 * i) := kw
+        s.u32x4(192 + 16 * i) := kw
+    }
+    var b0: u32x4 := bcast_word(key[4])
+    var b1: u32x4 := bcast_word(key[5])
+    var b2: u32x4 := bcast_word(key[6])
+    var b3: u32x4 := bcast_word(key[7])
+    var e0: u32x4 := b0
+    var e1: u32x4 := b1
+    var e2: u32x4 := b2
+    var e3: u32x4 := b3
+    n8.row_c(mut s)
+    let z: u32x4 = u64_to_vec(0)
+    let z4: u32x4 = unpacklo64(z, z)
+    s.u32x4(128) := z4
+    s.u32x4(144) := z4
+    s.u32x4(320) := z4
+    s.u32x4(336) := z4
+    let n64: u32x4 = n8.all4(64)
+    s.u32x4(160) := n64
+    s.u32x4(352) := n64
+    let f4: u32x4 = bcast_word(u32(flags & 255))
+    s.u32x4(176) := f4
+    s.u32x4(368) := f4
+    n8.rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+    // Half 0 (lanes 0..3)
+    var a0: u32x4 := s.u32x4(0) ^ s.u32x4(64)
+    var a1: u32x4 := s.u32x4(16) ^ s.u32x4(80)
+    var a2: u32x4 := s.u32x4(32) ^ s.u32x4(96)
+    var a3: u32x4 := s.u32x4(48) ^ s.u32x4(112)
+    n4.transpose4(a0, a1, a2, a3)
+    b0 := b0 ^ s.u32x4(128)
+    b1 := b1 ^ s.u32x4(144)
+    b2 := b2 ^ s.u32x4(160)
+    b3 := b3 ^ s.u32x4(176)
+    n4.transpose4(b0, b1, b2, b3)
+    dst.u32x4(0) := a0; dst.u32x4(16) := b0
+    dst.u32x4(32) := a1; dst.u32x4(48) := b1
+    dst.u32x4(64) := a2; dst.u32x4(80) := b2
+    dst.u32x4(96) := a3; dst.u32x4(112) := b3
+    // Half 1 (lanes 4..7)
+    var c0: u32x4 := s.u32x4(192) ^ s.u32x4(256)
+    var c1: u32x4 := s.u32x4(208) ^ s.u32x4(272)
+    var c2: u32x4 := s.u32x4(224) ^ s.u32x4(288)
+    var c3: u32x4 := s.u32x4(240) ^ s.u32x4(304)
+    n4.transpose4(c0, c1, c2, c3)
+    e0 := e0 ^ s.u32x4(320)
+    e1 := e1 ^ s.u32x4(336)
+    e2 := e2 ^ s.u32x4(352)
+    e3 := e3 ^ s.u32x4(368)
+    n4.transpose4(e0, e1, e2, e3)
+    dst.u32x4(128) := c0; dst.u32x4(144) := e0
+    dst.u32x4(160) := c1; dst.u32x4(176) := e1
+    dst.u32x4(192) := c2; dst.u32x4(208) := e2
+    dst.u32x4(224) := c3; dst.u32x4(240) := e3
+}

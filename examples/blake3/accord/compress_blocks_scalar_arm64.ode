@@ -1,0 +1,91 @@
+
+inline fn half(mut a0: u32, mut a1: u32, mut a2: u32, mut a3: u32, mut b0: u32, mut b1: u32, mut b2: u32, mut b3: u32,
+               mut c0: u32, mut c1: u32, mut c2: u32, mut c3: u32, mut d0: u32, mut d1: u32, mut d2: u32, mut d3: u32,
+               block: [64]u8, comptime i0: u64, comptime i1: u64, comptime i2: u64, comptime i3: u64, comptime r: u64, comptime s: u64) {
+    a0 := a0 +% block.u32(4 * i0) +% b0
+    a1 := a1 +% block.u32(4 * i1) +% b1
+    a2 := a2 +% block.u32(4 * i2) +% b2
+    a3 := a3 +% block.u32(4 * i3) +% b3
+    d0 := (d0 ^ a0) >>> r
+    d1 := (d1 ^ a1) >>> r
+    d2 := (d2 ^ a2) >>> r
+    d3 := (d3 ^ a3) >>> r
+    c0 := c0 +% d0
+    c1 := c1 +% d1
+    c2 := c2 +% d2
+    c3 := c3 +% d3
+    b0 := (b0 ^ c0) >>> s
+    b1 := (b1 ^ c1) >>> s
+    b2 := (b2 ^ c2) >>> s
+    b3 := (b3 ^ c3) >>> s
+}
+
+inline fn eight(mut a0: u32, mut a1: u32, mut a2: u32, mut a3: u32, mut b0: u32, mut b1: u32, mut b2: u32, mut b3: u32,
+                mut c0: u32, mut c1: u32, mut c2: u32, mut c3: u32, mut d0: u32, mut d1: u32, mut d2: u32, mut d3: u32,
+                block: [64]u8, comptime i0: u64, comptime i1: u64, comptime i2: u64, comptime i3: u64,
+                comptime i4: u64, comptime i5: u64, comptime i6: u64, comptime i7: u64) {
+    half(a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3, block, i0, i2, i4, i6, 16, 12)
+    half(a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3, block, i1, i3, i5, i7, 8, 7)
+}
+
+fn one_block_gpr(mut cv: [8]u32, block: [64]u8, counter: u64, flags: u64)
+    ensures cv == compress_cv_tjqrwfkw(old(cv), block, 64, counter, u8(flags))
+    stack(96)
+{
+    var s0: u32 := cv[0]
+    var s1: u32 := cv[1]
+    var s2: u32 := cv[2]
+    var s3: u32 := cv[3]
+    var s4: u32 := cv[4]
+    var s5: u32 := cv[5]
+    var s6: u32 := cv[6]
+    var s7: u32 := cv[7]
+    var s8: u32 := 0x6A09E667
+    var s9: u32 := 0xBB67AE85
+    var s10: u32 := 0x3C6EF372
+    var s11: u32 := 0xA54FF53A
+    var s12: u32 := u32(counter)
+    var s13: u32 := u32(counter >> 32)
+    var s14: u32 := 64
+    var s15: u32 := u32(flags & 255)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 0, 1, 2, 3, 4, 5, 6, 7)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 8, 9, 10, 11, 12, 13, 14, 15)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 2, 6, 3, 10, 7, 0, 4, 13)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 1, 11, 12, 5, 9, 14, 15, 8)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 3, 4, 10, 12, 13, 2, 7, 14)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 6, 5, 9, 0, 11, 15, 8, 1)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 10, 7, 12, 9, 14, 3, 13, 15)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 4, 0, 11, 2, 5, 8, 1, 6)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 12, 13, 9, 11, 15, 10, 14, 8)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 7, 2, 5, 3, 0, 1, 6, 4)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 9, 14, 11, 5, 8, 12, 15, 1)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 13, 3, 0, 10, 2, 6, 4, 7)
+    eight(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, block, 11, 15, 5, 0, 1, 9, 8, 6)
+    eight(s0, s1, s2, s3, s5, s6, s7, s4, s10, s11, s8, s9, s15, s12, s13, s14, block, 14, 10, 2, 12, 3, 4, 7, 13)
+    cv[0] := s0 ^ s8
+    cv[1] := s1 ^ s9
+    cv[2] := s2 ^ s10
+    cv[3] := s3 ^ s11
+    cv[4] := s4 ^ s12
+    cv[5] := s5 ^ s13
+    cv[6] := s6 ^ s14
+    cv[7] := s7 ^ s15
+}
+
+extern "C" fn compress_blocks_scalar_arm64(cv, src, counter, f_first, f_mid) = "xub7qd2v5y33f6wgur3qqp232jom6t3rtlxeo2sy5diwhscamhfq" {
+    let nblocks: u64 = src.len >> 6
+    var i: u64 := 0
+    while i < nblocks
+        invariant i <= nblocks
+        invariant 64 * nblocks = len(src)
+        invariant cv = chain_chunk(old cv, src, i, counter, f_first, f_mid)
+        decreases nblocks - i
+    {
+        if i == 0 {
+            one_block_gpr(mut cv, src + 0, counter, f_first)
+        } else {
+            one_block_gpr(mut cv, src + (i << 6), counter, f_mid)
+        }
+        i := i + 1
+    }
+}

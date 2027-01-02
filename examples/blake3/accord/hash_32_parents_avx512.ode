@@ -1,0 +1,94 @@
+use v = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"
+
+inline fn load_sq(out m: [2048]u8, src: [2048]u8, comptime half: u64) {
+    let base: u64 = half * 1024
+    var r0: u32x16 := src.u32x16(base + 0)
+    var r1: u32x16 := src.u32x16(base + 64)
+    var r2: u32x16 := src.u32x16(base + 128)
+    var r3: u32x16 := src.u32x16(base + 192)
+    var r4: u32x16 := src.u32x16(base + 256)
+    var r5: u32x16 := src.u32x16(base + 320)
+    var r6: u32x16 := src.u32x16(base + 384)
+    var r7: u32x16 := src.u32x16(base + 448)
+    var r8: u32x16 := src.u32x16(base + 512)
+    var r9: u32x16 := src.u32x16(base + 576)
+    var r10: u32x16 := src.u32x16(base + 640)
+    var r11: u32x16 := src.u32x16(base + 704)
+    var r12: u32x16 := src.u32x16(base + 768)
+    var r13: u32x16 := src.u32x16(base + 832)
+    var r14: u32x16 := src.u32x16(base + 896)
+    var r15: u32x16 := src.u32x16(base + 960)
+    v.square(r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15)
+    m.u32x16(base + 0) := r0
+    m.u32x16(base + 64) := r1
+    m.u32x16(base + 128) := r2
+    m.u32x16(base + 192) := r3
+    m.u32x16(base + 256) := r4
+    m.u32x16(base + 320) := r5
+    m.u32x16(base + 384) := r6
+    m.u32x16(base + 448) := r7
+    m.u32x16(base + 512) := r8
+    m.u32x16(base + 576) := r9
+    m.u32x16(base + 640) := r10
+    m.u32x16(base + 704) := r11
+    m.u32x16(base + 768) := r12
+    m.u32x16(base + 832) := r13
+    m.u32x16(base + 896) := r14
+    m.u32x16(base + 960) := r15
+}
+
+inline fn store_half(out dst: [256]u32, comptime off: u64,
+                     mut x0: u32x16, mut x1: u32x16, mut x2: u32x16, mut x3: u32x16,
+                     mut x4: u32x16, mut x5: u32x16, mut x6: u32x16, mut x7: u32x16) {
+    v.words4(x0, x1, x2, x3)
+    v.words4(x4, x5, x6, x7)
+    let u0: u32x16 = shufi32x4(x0, x4, 0x44)
+    let u1: u32x16 = shufi32x4(x0, x4, 0xee)
+    let w0: u32x16 = shufi32x4(x1, x5, 0x44)
+    let w1: u32x16 = shufi32x4(x1, x5, 0xee)
+    let y0: u32x16 = shufi32x4(x2, x6, 0x44)
+    let y1: u32x16 = shufi32x4(x2, x6, 0xee)
+    let z0: u32x16 = shufi32x4(x3, x7, 0x44)
+    let z1: u32x16 = shufi32x4(x3, x7, 0xee)
+    dst.u32x16(off + 0)   := shufi32x4(u0, w0, 0x88)
+    dst.u32x16(off + 64)  := shufi32x4(y0, z0, 0x88)
+    dst.u32x16(off + 128) := shufi32x4(u0, w0, 0xdd)
+    dst.u32x16(off + 192) := shufi32x4(y0, z0, 0xdd)
+    dst.u32x16(off + 256) := shufi32x4(u1, w1, 0x88)
+    dst.u32x16(off + 320) := shufi32x4(y1, z1, 0x88)
+    dst.u32x16(off + 384) := shufi32x4(u1, w1, 0xdd)
+    dst.u32x16(off + 448) := shufi32x4(y1, z1, 0xdd)
+}
+
+extern "C" fn hash_32_parents_avx512(src, key, flags, dst) = "knwa2svhu5nsi4scwbmdlg5xmecnm7voz5b24nrlh2re6vw55qza" {
+    var m: [2048]u8 align(8)
+    var ct: [64]u32 align(8)
+    load_sq(out m, src, 0)
+    load_sq(out m, src, 1)
+    let z: u32x16 = zeros_u32x16()
+    ct.u32x16(0) := z
+    ct.u32x16(64) := z
+    ct.u32x16(128) := z
+    ct.u32x16(192) := z
+    var a0: u32x16 := broadcast_u32x16(key[0])
+    var a1: u32x16 := broadcast_u32x16(key[1])
+    var a2: u32x16 := broadcast_u32x16(key[2])
+    var a3: u32x16 := broadcast_u32x16(key[3])
+    var b0: u32x16 := broadcast_u32x16(key[4])
+    var b1: u32x16 := broadcast_u32x16(key[5])
+    var b2: u32x16 := broadcast_u32x16(key[6])
+    var b3: u32x16 := broadcast_u32x16(key[7])
+    var a4: u32x16 := a0
+    var a5: u32x16 := a1
+    var a6: u32x16 := a2
+    var a7: u32x16 := a3
+    var b4: u32x16 := b0
+    var b5: u32x16 := b1
+    var b6: u32x16 := b2
+    var b7: u32x16 := b3
+    v.compress32(m, ct, u32(flags & 255), 16, 64,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7)
+    store_half(out dst, 0, a0, a1, a2, a3, b0, b1, b2, b3)
+    store_half(out dst, 512, a4, a5, a6, a7, b4, b5, b6, b7)
+}
