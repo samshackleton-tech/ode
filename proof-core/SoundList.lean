@@ -1120,11 +1120,14 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       | none => simp [hyl] at hy
       | some pair =>
         obtain ⟨ly, sty⟩ := pair
-        simp only [hyl, Option.any_some, Bool.and_eq_true, beq_iff_eq] at hy
-        have hmeta := hy.1
-        simp only [Each.sameAs, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hmeta
-        obtain ⟨v, small, el, ins, bytes⟩ := said my hyl hy.2 hmeta.1.1 j (Nat.lt_of_lt_of_le lt hmeta.1.2) hin
-        exact Listed.right_of E pos small (Each.sameAs_elem H.facts hy.1 el) ins bytes
+        simp only [hyl, Option.any_some, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hy
+        rcases hy.1 with rfl | ⟨_, hsame⟩
+        · obtain ⟨v, small, el, ins, bytes⟩ := said my hyl hy.2 rfl j lt hin
+          exact Listed.right_of E pos small el ins bytes
+        · have hmeta := hsame
+          simp only [Each.sameAs, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hmeta
+          obtain ⟨v, small, el, ins, bytes⟩ := said my hyl hy.2 hmeta.1.1 j (Nat.lt_of_lt_of_le lt hmeta.1.2) hin
+          exact Listed.right_of E pos small (Each.sameAs_elem H.facts hsame el) ins bytes
     · vsplit at h
       · next n _ hn =>
           have en := constOf_sound hn ρ H.facts; rw [ev_sub] at en

@@ -96,6 +96,43 @@ fn each_same_as(facts: &FactList, l: &Each, m: &Each) -> bool {
         && sexpr_same_as(facts, &l.env, &m.env, &[(l.x.as_str(), m.x.as_str())], &l.body, &m.body)
 }
 
+/// Does `e` end in a byte-packed (`le_bytes`) or written-out (`list`) list? (`Core.SExpr.isListBody`)
+fn is_list_body(e: &SExpr) -> bool {
+    let Some(i) = e.as_list() else { return false };
+    let Some(t) = i.first().and_then(SExpr::as_atom) else { return false };
+    match t {
+        "let" => i.len() == 4 && is_list_body(&i[3]),
+        "ifx" => i.len() == 4 && (is_list_body(&i[2]) || is_list_body(&i[3])),
+        "call" => i.len() >= 2 && i[1].as_atom() == Some("le_bytes"),
+        "list" => true,
+        _ => false,
+    }
+}
+
+/// Does `e` call a user definition whose body returns a list? (`Core.SExpr.callsListDef`)
+fn calls_list_def(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
+    let Some(i) = e.as_list() else { return false };
+    let Some(t) = i.first().and_then(SExpr::as_atom) else { return false };
+    match t {
+        "call" => {
+            i.len() >= 2
+                && (i[1].as_atom().and_then(|f| ctx.defs.get(f)).is_some_and(|d| is_list_body(&d.body))
+                    || i[2..].iter().any(|a| calls_list_def(ctx, a)))
+        }
+        "bin" => i.len() == 4 && (calls_list_def(ctx, &i[2]) || calls_list_def(ctx, &i[3])),
+        "index" | "cons" => i.len() == 3 && (calls_list_def(ctx, &i[1]) || calls_list_def(ctx, &i[2])),
+        "ifx" | "slice" => {
+            i.len() == 4 && (calls_list_def(ctx, &i[1]) || calls_list_def(ctx, &i[2]) || calls_list_def(ctx, &i[3]))
+        }
+        "let" => i.len() == 4 && (calls_list_def(ctx, &i[2]) || calls_list_def(ctx, &i[3])),
+        "each" => {
+            i.len() == 5 && (calls_list_def(ctx, &i[1]) || calls_list_def(ctx, &i[3]) || calls_list_def(ctx, &i[4]))
+        }
+        "list" | "with" => i[1..].iter().any(|a| calls_list_def(ctx, a)),
+        _ => false,
+    }
+}
+
 /// An array is said to hold a list made thing by thing.
 pub struct Listed {
     /// Where it stands, and the place of its first byte there.
@@ -182,7 +219,10 @@ impl Listed {
         let last = (!ends_there).then(|| Owed::Element(z.clone()));
         let start = r_const(self.start.clone());
         let lists = p.says.iter().filter_map(|x| x.list(ctx)).collect::<Vec<_>>();
-        if lists.iter().any(|(l, at)| each_same_as(&st.facts, l, &self.each) && **at == start) {
+        if lists.iter().any(|(l, at)| {
+            (**l == *self.each || (calls_list_def(ctx, &self.each.body) && each_same_as(&st.facts, l, &self.each)))
+                && **at == start
+        }) {
             return Ok(last.into_iter().collect());
         }
         let alike = lists.into_iter().find(|(l, at)| {

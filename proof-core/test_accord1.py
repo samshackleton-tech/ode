@@ -48,9 +48,9 @@ FALSE = {  # what the restated contract says, and what it says here instead
         ("every other element", "a0, a1, a2 - 1) }", "a0, a1, a2 - 2) }"),
     ],
     "add_into": [
-        ("the other array twice", "old(a0)[v0] + a1[v0]", "a1[v0] + a1[v0]"),
-        ("the elements the other way round", "a1[v0])", "a1[7 - v0])"),
-        ("sixteen bits of each", "u32(old", "u16(old"),
+        ("the other array twice", "old(a0)[v0] +% a1[v0]", "a1[v0] +% a1[v0]"),
+        ("the elements the other way round", "a1[v0]", "a1[7 - v0]"),
+        ("sixteen bits of each", "old(a0)[v0] +% a1[v0]", "u16(old(a0)[v0] + a1[v0])"),
         ("that the other array may show", "a1: [8]u32)", "a1: [8]vartime u32)"),
     ],
     "choose": [

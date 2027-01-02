@@ -4946,6 +4946,23 @@ def SExpr.sameAs (facts : Facts) (env1 env2 : List (String × SVal)) : List (Str
 def Each.sameAs (facts : Facts) (l m : Each) : Bool :=
   l.eb == m.eb && decide (m.n ≤ l.n) && SExpr.sameAs facts l.env m.env [(l.x, m.x)] l.b m.b
 
+/-- Does `e` end in a byte-packed (`le_bytes`) or written-out (`.list`) list? -/
+def SExpr.isListBody : SExpr → Bool
+  | .letx _ _ rest => rest.isListBody
+  | .ifx _ a b => a.isListBody || b.isListBody
+  | .call f _ => f == "le_bytes"
+  | .list _ => true
+  | _ => false
+
+/-- Does `e` call a user definition whose body returns a list (which `seval` cannot index symbolically)? -/
+def SExpr.callsListDef (defs : List Def) : SExpr → Bool
+  | .call f args =>
+    (defs.find? (·.name == f)).any (fun d => d.body.isListBody) || args.callsListDef defs
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => a.callsListDef defs || b.callsListDef defs
+  | .ifx c a b | .slice c a b | .each c _ a b => c.callsListDef defs || a.callsListDef defs || b.callsListDef defs
+  | .list a => a.callsListDef defs
+  | .num _ | .name _ | .nil => false
+
 /-- What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or it was
 written as numbers or words, and its elements are shown one by one, but those of an array that were written as one number together, as
 one read of the array; or one element stands for all of those that lie in the stretch as a whole, and is compared with that of the list which the
@@ -4964,7 +4981,8 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
     let last := if over = 0 || inside.any (· < 0) then [] else [Owed.element z]
     let j := Lin.var s.nvars                                        -- (one that stands for all of these)
     let own (_ : Unit) : Sym := { s with nvars := s.nvars + 1, facts := [j, Lin.sub (Lin.const ((m.list.n : Int) - 1)) j, Lin.sub j first, Lin.sub (Lin.sub z j) (Lin.const 1)] ++ s.facts }
-    if p.says.any fun y => (y.list? ctx).any fun (l, st) => l.sameAs s.facts m.list && st == Lin.const m.o then pure last
+    if p.says.any fun y => (y.list? ctx).any fun (l, st) =>
+        (l == m.list || (m.list.b.callsListDef ctx.defs && l.sameAs s.facts m.list)) && st == Lin.const m.o then pure last
     else match p.says.findSome? fun y => (y.list? ctx).filter fun (l, st) =>
         l.eb == m.list.eb && decide (m.list.n ≤ l.n) && st == Lin.const m.o && !l.writtenOut && !m.list.writtenOut, inside with
     | none, some n =>
