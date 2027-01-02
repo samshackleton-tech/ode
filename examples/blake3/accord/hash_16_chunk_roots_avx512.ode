@@ -1,4 +1,5 @@
 use b3w = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"
+use il = "nhpw5nhl33tnlvow5p3kjkd525gtftoy5btnmo7pkabywmymnzfa"
 
 fn first_step16_r(key: [8]u32, src: [15424]u8, flags: u64, out cv: [128]u32)
     ensures cv == step16_r_qkdi3r65(bcast16_dlbvvfwe(key), src, u8(flags) | 1)
@@ -38,8 +39,8 @@ fn first_step16_r(key: [8]u32, src: [15424]u8, flags: u64, out cv: [128]u32)
     var v13: u32x16 := zeros_u32x16()
     var v14: u32x16 := broadcast_u32x16(64)
     var v15: u32x16 := broadcast_u32x16((flags & 255) | 1)
-    b3w.rounds(16, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-               m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
     v0 := v0 ^ v8; cv.u32x16(0) := v0
     v1 := v1 ^ v9; cv.u32x16(64) := v1
     v2 := v2 ^ v10; cv.u32x16(128) := v2
@@ -88,8 +89,8 @@ fn do_step16_r(mut cv: [128]u32, src: [15424]u8, fl: u64)
     var v13: u32x16 := zeros_u32x16()
     var v14: u32x16 := broadcast_u32x16(64)
     var v15: u32x16 := broadcast_u32x16(fl & 255)
-    b3w.rounds(16, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-               m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
     v0 := v0 ^ v8; cv.u32x16(0) := v0
     v1 := v1 ^ v9; cv.u32x16(64) := v1
     v2 := v2 ^ v10; cv.u32x16(128) := v2

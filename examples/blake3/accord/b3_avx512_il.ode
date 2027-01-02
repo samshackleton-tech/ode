@@ -1,0 +1,84 @@
+// Interleaved 4-column AVX-512 BLAKE3 rounds and register-only iota16 helper.
+// Inline-only module: every caller keeps its own contract.
+
+inline fn make_iota16(out res: u32x16) {
+    let z0: u32x16 = zeros_u32x16()
+    let z1: u32x16 = broadcast_u32x16(1)
+    let z2: u32x16 = broadcast_u32x16(2)
+    let z3: u32x16 = broadcast_u32x16(3)
+    let p01: u32x16 = unpacklo32(z0, z1)
+    let p23: u32x16 = unpacklo32(z2, z3)
+    let q0: u32x16 = shufps(p01, p23, 0x44)
+    let q1: u32x16 = q0 +% broadcast_u32x16(4)
+    let q2: u32x16 = q0 +% broadcast_u32x16(8)
+    let q3: u32x16 = q0 +% broadcast_u32x16(12)
+    let lo8: u32x16 = shufi32x4(q0, q1, 0x00)
+    let hi8: u32x16 = shufi32x4(q2, q3, 0x00)
+    res := shufi32x4(lo8, hi8, 0x88)
+}
+
+inline fn half16(
+    mut a0: u32x16, mut a1: u32x16, mut a2: u32x16, mut a3: u32x16,
+    mut b0: u32x16, mut b1: u32x16, mut b2: u32x16, mut b3: u32x16,
+    mut c0: u32x16, mut c1: u32x16, mut c2: u32x16, mut c3: u32x16,
+    mut d0: u32x16, mut d1: u32x16, mut d2: u32x16, mut d3: u32x16,
+    m0: u32x16, m1: u32x16, m2: u32x16, m3: u32x16,
+    m4: u32x16, m5: u32x16, m6: u32x16, m7: u32x16,
+) {
+    a0 := a0 +% m0; a1 := a1 +% m2; a2 := a2 +% m4; a3 := a3 +% m6
+    a0 := a0 +% b0; a1 := a1 +% b1; a2 := a2 +% b2; a3 := a3 +% b3
+    d0 := d0 ^ a0;  d1 := d1 ^ a1;  d2 := d2 ^ a2;  d3 := d3 ^ a3
+    d0 := vprord(d0, 16); d1 := vprord(d1, 16); d2 := vprord(d2, 16); d3 := vprord(d3, 16)
+    c0 := c0 +% d0; c1 := c1 +% d1; c2 := c2 +% d2; c3 := c3 +% d3
+    b0 := b0 ^ c0;  b1 := b1 ^ c1;  b2 := b2 ^ c2;  b3 := b3 ^ c3
+    b0 := vprord(b0, 12); b1 := vprord(b1, 12); b2 := vprord(b2, 12); b3 := vprord(b3, 12)
+    a0 := a0 +% m1; a1 := a1 +% m3; a2 := a2 +% m5; a3 := a3 +% m7
+    a0 := a0 +% b0; a1 := a1 +% b1; a2 := a2 +% b2; a3 := a3 +% b3
+    d0 := d0 ^ a0;  d1 := d1 ^ a1;  d2 := d2 ^ a2;  d3 := d3 ^ a3
+    d0 := vprord(d0, 8); d1 := vprord(d1, 8); d2 := vprord(d2, 8); d3 := vprord(d3, 8)
+    c0 := c0 +% d0; c1 := c1 +% d1; c2 := c2 +% d2; c3 := c3 +% d3
+    b0 := b0 ^ c0;  b1 := b1 ^ c1;  b2 := b2 ^ c2;  b3 := b3 ^ c3
+    b0 := vprord(b0, 7); b1 := vprord(b1, 7); b2 := vprord(b2, 7); b3 := vprord(b3, 7)
+}
+
+inline fn round16(
+    mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+    mut v4: u32x16, mut v5: u32x16, mut v6: u32x16, mut v7: u32x16,
+    mut v8: u32x16, mut v9: u32x16, mut v10: u32x16, mut v11: u32x16,
+    mut v12: u32x16, mut v13: u32x16, mut v14: u32x16, mut v15: u32x16,
+    m0: u32x16, m1: u32x16, m2: u32x16, m3: u32x16,
+    m4: u32x16, m5: u32x16, m6: u32x16, m7: u32x16,
+    m8: u32x16, m9: u32x16, m10: u32x16, m11: u32x16,
+    m12: u32x16, m13: u32x16, m14: u32x16, m15: u32x16,
+) {
+    half16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+           m0, m1, m2, m3, m4, m5, m6, m7)
+    half16(v0, v1, v2, v3, v5, v6, v7, v4, v10, v11, v8, v9, v15, v12, v13, v14,
+           m8, m9, m10, m11, m12, m13, m14, m15)
+}
+
+inline fn rounds16(
+    mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+    mut v4: u32x16, mut v5: u32x16, mut v6: u32x16, mut v7: u32x16,
+    mut v8: u32x16, mut v9: u32x16, mut v10: u32x16, mut v11: u32x16,
+    mut v12: u32x16, mut v13: u32x16, mut v14: u32x16, mut v15: u32x16,
+    m0: u32x16, m1: u32x16, m2: u32x16, m3: u32x16,
+    m4: u32x16, m5: u32x16, m6: u32x16, m7: u32x16,
+    m8: u32x16, m9: u32x16, m10: u32x16, m11: u32x16,
+    m12: u32x16, m13: u32x16, m14: u32x16, m15: u32x16,
+) {
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m2, m6, m3, m10, m7, m0, m4, m13, m1, m11, m12, m5, m9, m14, m15, m8)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m3, m4, m10, m12, m13, m2, m7, m14, m6, m5, m9, m0, m11, m15, m8, m1)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m10, m7, m12, m9, m14, m3, m13, m15, m4, m0, m11, m2, m5, m8, m1, m6)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m12, m13, m9, m11, m15, m10, m14, m8, m7, m2, m5, m3, m0, m1, m6, m4)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m9, m14, m11, m5, m8, m12, m15, m1, m13, m3, m0, m10, m2, m6, m4, m7)
+    round16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+            m11, m15, m5, m0, m1, m9, m8, m6, m14, m10, m2, m12, m3, m4, m7, m13)
+}

@@ -1,6 +1,7 @@
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
 use b3w = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"
+use il = "nhpw5nhl33tnlvow5p3kjkd525gtftoy5btnmo7pkabywmymnzfa"
 
 fn one_xof(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [16]u32)
     ensures dst == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr, u8(len_flags >> 8))
@@ -26,77 +27,32 @@ fn one_xof(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [16]u32
     dst.u32x4(48) := v3 ^ h1
 }
 
-fn xof16_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [256]u32)
-    requires ctr + 16 < 18446744073709551616
-    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 0, u8(len_flags >> 8))
-    ensures dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 1, u8(len_flags >> 8))
-    ensures dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 2, u8(len_flags >> 8))
-    ensures dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 3, u8(len_flags >> 8))
-    ensures dst[64..80] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 4, u8(len_flags >> 8))
-    ensures dst[80..96] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 5, u8(len_flags >> 8))
-    ensures dst[96..112] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 6, u8(len_flags >> 8))
-    ensures dst[112..128] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 7, u8(len_flags >> 8))
-    ensures dst[128..144] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 8, u8(len_flags >> 8))
-    ensures dst[144..160] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 9, u8(len_flags >> 8))
-    ensures dst[160..176] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 10, u8(len_flags >> 8))
-    ensures dst[176..192] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 11, u8(len_flags >> 8))
-    ensures dst[192..208] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 12, u8(len_flags >> 8))
-    ensures dst[208..224] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 13, u8(len_flags >> 8))
-    ensures dst[224..240] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 14, u8(len_flags >> 8))
-    ensures dst[240..256] == compress_xof_epg3s5u2(cv, block, u8(len_flags), ctr + 15, u8(len_flags >> 8))
+fn xof16_fast(cv: [8]u32, block: [64]u8, len_flags: u64, lo: u64, hi: u64, out dst: [256]u32)
+    requires lo + 16 < 4294967296
+    requires hi < 4294967296
+    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 0, u8(len_flags >> 8))
+    ensures dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 1, u8(len_flags >> 8))
+    ensures dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 2, u8(len_flags >> 8))
+    ensures dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 3, u8(len_flags >> 8))
+    ensures dst[64..80] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 4, u8(len_flags >> 8))
+    ensures dst[80..96] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 5, u8(len_flags >> 8))
+    ensures dst[96..112] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 6, u8(len_flags >> 8))
+    ensures dst[112..128] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 7, u8(len_flags >> 8))
+    ensures dst[128..144] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 8, u8(len_flags >> 8))
+    ensures dst[144..160] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 9, u8(len_flags >> 8))
+    ensures dst[160..176] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 10, u8(len_flags >> 8))
+    ensures dst[176..192] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 11, u8(len_flags >> 8))
+    ensures dst[192..208] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 12, u8(len_flags >> 8))
+    ensures dst[208..224] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 13, u8(len_flags >> 8))
+    ensures dst[224..240] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 14, u8(len_flags >> 8))
+    ensures dst[240..256] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 15, u8(len_flags >> 8))
     needs(avx, avx512)
-    stack(128)
+    stack(0)
 {
-    var c_lo: [16]u32
-    var c_hi: [16]u32
-    let cj0: u64 = ctr + 0
-    c_lo[0] := u32(cj0)
-    c_hi[0] := u32(cj0 >> 32)
-    let cj1: u64 = ctr + 1
-    c_lo[1] := u32(cj1)
-    c_hi[1] := u32(cj1 >> 32)
-    let cj2: u64 = ctr + 2
-    c_lo[2] := u32(cj2)
-    c_hi[2] := u32(cj2 >> 32)
-    let cj3: u64 = ctr + 3
-    c_lo[3] := u32(cj3)
-    c_hi[3] := u32(cj3 >> 32)
-    let cj4: u64 = ctr + 4
-    c_lo[4] := u32(cj4)
-    c_hi[4] := u32(cj4 >> 32)
-    let cj5: u64 = ctr + 5
-    c_lo[5] := u32(cj5)
-    c_hi[5] := u32(cj5 >> 32)
-    let cj6: u64 = ctr + 6
-    c_lo[6] := u32(cj6)
-    c_hi[6] := u32(cj6 >> 32)
-    let cj7: u64 = ctr + 7
-    c_lo[7] := u32(cj7)
-    c_hi[7] := u32(cj7 >> 32)
-    let cj8: u64 = ctr + 8
-    c_lo[8] := u32(cj8)
-    c_hi[8] := u32(cj8 >> 32)
-    let cj9: u64 = ctr + 9
-    c_lo[9] := u32(cj9)
-    c_hi[9] := u32(cj9 >> 32)
-    let cj10: u64 = ctr + 10
-    c_lo[10] := u32(cj10)
-    c_hi[10] := u32(cj10 >> 32)
-    let cj11: u64 = ctr + 11
-    c_lo[11] := u32(cj11)
-    c_hi[11] := u32(cj11 >> 32)
-    let cj12: u64 = ctr + 12
-    c_lo[12] := u32(cj12)
-    c_hi[12] := u32(cj12 >> 32)
-    let cj13: u64 = ctr + 13
-    c_lo[13] := u32(cj13)
-    c_hi[13] := u32(cj13 >> 32)
-    let cj14: u64 = ctr + 14
-    c_lo[14] := u32(cj14)
-    c_hi[14] := u32(cj14 >> 32)
-    let cj15: u64 = ctr + 15
-    c_lo[15] := u32(cj15)
-    c_hi[15] := u32(cj15 >> 32)
+    var iota: u32x16 := zeros_u32x16()
+    il.make_iota16(out iota)
+    var v12: u32x16 := broadcast_u32x16(lo) +% iota
+    var v13: u32x16 := broadcast_u32x16(hi)
     var v0: u32x16 := broadcast_u32x16(cv[0])
     var v1: u32x16 := broadcast_u32x16(cv[1])
     var v2: u32x16 := broadcast_u32x16(cv[2])
@@ -109,8 +65,6 @@ fn xof16_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [256]
     var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
     var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
     var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
-    var v12: u32x16 := c_lo.u32x16(0)
-    var v13: u32x16 := c_hi.u32x16(0)
     var v14: u32x16 := broadcast_u32x16(len_flags & 255)
     var v15: u32x16 := broadcast_u32x16((len_flags >> 8) & 255)
     let m0: u32x16 = broadcast_u32x16(block.u32(0))
@@ -129,8 +83,8 @@ fn xof16_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, ctr: u64, out dst: [256]
     let m13: u32x16 = broadcast_u32x16(block.u32(52))
     let m14: u32x16 = broadcast_u32x16(block.u32(56))
     let m15: u32x16 = broadcast_u32x16(block.u32(60))
-    b3w.rounds(16, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-               m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
     v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
     v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
     v8 := v8 ^ broadcast_u32x16(cv[0]); v9 := v9 ^ broadcast_u32x16(cv[1])
@@ -223,57 +177,55 @@ inline fn xof32_round(
     xof32_half(m, base, a0, a1, a2, a3, a4, a5, a6, a7, b1, b2, b3, b0, b5, b6, b7, b4, c2, c3, c0, c1, c6, c7, c4, c5, d3, d0, d1, d2, d7, d4, d5, d6, p8, p9, p10, p11, p12, p13, p14, p15)
 }
 
-fn xof32_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, start_ctr: u64, out dst: [512]u32)
-    requires start_ctr + 32 < 18446744073709551616
-    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 0, u8(len_flags >> 8)),
-            dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 1, u8(len_flags >> 8)),
-            dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 2, u8(len_flags >> 8)),
-            dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 3, u8(len_flags >> 8)),
-            dst[64..80] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 4, u8(len_flags >> 8)),
-            dst[80..96] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 5, u8(len_flags >> 8)),
-            dst[96..112] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 6, u8(len_flags >> 8)),
-            dst[112..128] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 7, u8(len_flags >> 8)),
-            dst[128..144] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 8, u8(len_flags >> 8)),
-            dst[144..160] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 9, u8(len_flags >> 8)),
-            dst[160..176] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 10, u8(len_flags >> 8)),
-            dst[176..192] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 11, u8(len_flags >> 8)),
-            dst[192..208] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 12, u8(len_flags >> 8)),
-            dst[208..224] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 13, u8(len_flags >> 8)),
-            dst[224..240] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 14, u8(len_flags >> 8)),
-            dst[240..256] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 15, u8(len_flags >> 8)),
-            dst[256..272] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 16, u8(len_flags >> 8)),
-            dst[272..288] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 17, u8(len_flags >> 8)),
-            dst[288..304] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 18, u8(len_flags >> 8)),
-            dst[304..320] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 19, u8(len_flags >> 8)),
-            dst[320..336] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 20, u8(len_flags >> 8)),
-            dst[336..352] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 21, u8(len_flags >> 8)),
-            dst[352..368] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 22, u8(len_flags >> 8)),
-            dst[368..384] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 23, u8(len_flags >> 8)),
-            dst[384..400] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 24, u8(len_flags >> 8)),
-            dst[400..416] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 25, u8(len_flags >> 8)),
-            dst[416..432] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 26, u8(len_flags >> 8)),
-            dst[432..448] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 27, u8(len_flags >> 8)),
-            dst[448..464] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 28, u8(len_flags >> 8)),
-            dst[464..480] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 29, u8(len_flags >> 8)),
-            dst[480..496] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 30, u8(len_flags >> 8)),
-            dst[496..512] == compress_xof_epg3s5u2(cv, block, u8(len_flags), start_ctr + 31, u8(len_flags >> 8))
+fn xof32_fast(cv: [8]u32, block: [64]u8, len_flags: u64, lo: u64, hi: u64, out dst: [512]u32)
+    requires lo + 32 < 4294967296
+    requires hi < 4294967296
+    ensures dst[0..16] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 0, u8(len_flags >> 8)),
+            dst[16..32] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 1, u8(len_flags >> 8)),
+            dst[32..48] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 2, u8(len_flags >> 8)),
+            dst[48..64] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 3, u8(len_flags >> 8)),
+            dst[64..80] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 4, u8(len_flags >> 8)),
+            dst[80..96] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 5, u8(len_flags >> 8)),
+            dst[96..112] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 6, u8(len_flags >> 8)),
+            dst[112..128] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 7, u8(len_flags >> 8)),
+            dst[128..144] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 8, u8(len_flags >> 8)),
+            dst[144..160] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 9, u8(len_flags >> 8)),
+            dst[160..176] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 10, u8(len_flags >> 8)),
+            dst[176..192] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 11, u8(len_flags >> 8)),
+            dst[192..208] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 12, u8(len_flags >> 8)),
+            dst[208..224] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 13, u8(len_flags >> 8)),
+            dst[224..240] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 14, u8(len_flags >> 8)),
+            dst[240..256] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 15, u8(len_flags >> 8)),
+            dst[256..272] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 16, u8(len_flags >> 8)),
+            dst[272..288] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 17, u8(len_flags >> 8)),
+            dst[288..304] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 18, u8(len_flags >> 8)),
+            dst[304..320] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 19, u8(len_flags >> 8)),
+            dst[320..336] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 20, u8(len_flags >> 8)),
+            dst[336..352] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 21, u8(len_flags >> 8)),
+            dst[352..368] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 22, u8(len_flags >> 8)),
+            dst[368..384] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 23, u8(len_flags >> 8)),
+            dst[384..400] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 24, u8(len_flags >> 8)),
+            dst[400..416] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 25, u8(len_flags >> 8)),
+            dst[416..432] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 26, u8(len_flags >> 8)),
+            dst[432..448] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 27, u8(len_flags >> 8)),
+            dst[448..464] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 28, u8(len_flags >> 8)),
+            dst[464..480] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 29, u8(len_flags >> 8)),
+            dst[480..496] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 30, u8(len_flags >> 8)),
+            dst[496..512] == compress_xof_epg3s5u2(cv, block, u8(len_flags), hi * 4294967296 + lo + 31, u8(len_flags >> 8))
     needs(avx, avx512)
-    stack(2432)
+    stack(2176)
 {
     var m: [1024]u8 align(8)
     var spill: [256]u32 align(8)
-    var ct: [64]u32 align(8)
-    unroll j in 0..16 {
-        let c0: u64 = start_ctr + j
-        ct[j] := u32(c0)
-        ct[16 + j] := u32(c0 >> 32)
-        let c1: u64 = start_ctr + 16 + j
-        ct[32 + j] := u32(c1)
-        ct[48 + j] := u32(c1 >> 32)
-    }
     unroll j in 0..16 {
         m.u32x16(64 * j) := broadcast_u32x16(block.u32(4 * j))
     }
+    var iota: u32x16 := zeros_u32x16()
+    il.make_iota16(out iota)
+    var d0: u32x16 := broadcast_u32x16(lo) +% iota
+    var d1: u32x16 := broadcast_u32x16(hi)
+    var d4: u32x16 := d0 +% broadcast_u32x16(16)
+    var d5: u32x16 := d1
     var a0: u32x16 := broadcast_u32x16(cv[0])
     var a1: u32x16 := broadcast_u32x16(cv[1])
     var a2: u32x16 := broadcast_u32x16(cv[2])
@@ -290,8 +242,6 @@ fn xof32_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, start_ctr: u64, out dst:
     var c3: u32x16 := broadcast_u32x16(0xA54FF53A); var c7: u32x16 := c3
     var d2: u32x16 := broadcast_u32x16(len_flags & 255);        var d6: u32x16 := d2
     var d3: u32x16 := broadcast_u32x16((len_flags >> 8) & 255); var d7: u32x16 := d3
-    var d0: u32x16 := ct.u32x16(0);   var d1: u32x16 := ct.u32x16(64)
-    var d4: u32x16 := ct.u32x16(128); var d5: u32x16 := ct.u32x16(192)
     var base: u64 := 0
     xof32_round(m, base, a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3, d4, d5, d6, d7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
     xof32_round(m, base, a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3, d4, d5, d6, d7, 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
@@ -333,22 +283,24 @@ fn xof32_zmm(cv: [8]u32, block: [64]u8, len_flags: u64, start_ctr: u64, out dst:
 extern "C" fn xof_many32_avx512(cv, block, len_flags, start_ctr, dst) = "rymyvun4gf422m6tbd54zjxrdvtdpu3ieytmkgtudyky6acmphna" {
     frame(x86_64) let nblocks: u64 = dst.len >> 4
     frame(x86_64) var i: u64 := 0
-    while (i << 4) + 512 <= dst.len
+    while (i << 4) + 512 <= dst.len && ((start_ctr + i) & 4294967295) + 32 < 4294967296
         invariant i <= nblocks
         invariant 16 * nblocks = len(dst)
         invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
         decreases nblocks - i
     {
-        xof32_zmm(cv, block, len_flags, start_ctr + i, out dst + (i << 6))
+        let c: u64 = start_ctr + i
+        xof32_fast(cv, block, len_flags, c & 4294967295, c >> 32, out dst + (i << 6))
         i := i + 32
     }
-    while (i << 4) + 256 <= dst.len
+    while (i << 4) + 256 <= dst.len && ((start_ctr + i) & 4294967295) + 16 < 4294967296
         invariant i <= nblocks
         invariant 16 * nblocks = len(dst)
         invariant every k in 0..<16 * i has dst[k] = compress_xof(cv, block, len_flags mod 256, start_ctr + k div 16, (len_flags div 256) mod 256)[k mod 16]
         decreases nblocks - i
     {
-        xof16_zmm(cv, block, len_flags, start_ctr + i, out dst + (i << 6))
+        let c: u64 = start_ctr + i
+        xof16_fast(cv, block, len_flags, c & 4294967295, c >> 32, out dst + (i << 6))
         i := i + 16
     }
     while (i << 4) + 16 <= dst.len
