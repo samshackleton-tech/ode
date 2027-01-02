@@ -213,7 +213,7 @@ contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
             by_target = {}
             for target in ("x86_64", "arm64"):
                 try:
-                    by_target[target] = ode_unified.parse_unified(src_text, src=str(path), stores=[root / "examples/gate"], target=target)
+                    by_target[target] = ode_unified.parse_unified(src_text, src=str(path), stores=[root / "examples/gate", root / "examples/b3stdin/fast"], target=target)
                 except ValueError as exc:
                     by_target[target] = str(exc)
             any_ok = next((v for v in by_target.values() if isinstance(v, dict)), None)
