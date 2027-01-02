@@ -1659,7 +1659,7 @@ theorem has_or {defs : List Definition} {E : Env} {a b : Expr} {ba bb : Bool}
   rw [eval_mono (Nat.le_max_left _ _) hfa, eval_mono (Nat.le_max_right _ _) hfb]
   cases ba <;> cases bb <;> rfl
 
-private theorem has_slice_fixed {defs : List Definition} {E0 : Env} {src : List UInt8} {pos w : Nat}
+theorem has_slice_fixed {defs : List Definition} {E0 : Env} {src : List UInt8} {pos w : Nat}
     (hfit : pos + w ≤ src.length)
     (hP1 : Has defs E0 (.param 1) (valBytes src))
     (hP2 : Has defs E0 (.param 2) (.int pos)) :

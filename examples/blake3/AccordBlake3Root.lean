@@ -4,9 +4,19 @@ namespace AccordBlake3
 
 open Accord
 
-/-! ## Whole-message `Blake3.Node` root contracts (`blake3_root_{avx512,sha3,neon}`) -/
+/-! ## Arbitrary-counter subtrees (`blake3_subtree_*`) and `Blake3.Node` roots (`blake3_root_*`) -/
 
-/-- The 26 `UInt32` words encoding a `Blake3.Node` root (`[h[0..8], m[0..16], len, flags]`). -/
+/-- Chunk nodes of `src` starting at arbitrary chunk counter `baseCtr`. At `baseCtr = 0`, this is `allChunks`. -/
+def allChunksAt (key : Vector UInt32 8) (mode : UInt32) (baseCtr : Nat) (src : List UInt8) : Array Blake3.Node :=
+  let count := max 1 ((src.length + 1023) / 1024)
+  (Array.range count).map fun i =>
+    Blake3.chunkNode key mode (ByteArray.extract ⟨src.toArray⟩ (1024 * i) (1024 * (i + 1))) (baseCtr + i)
+
+theorem allChunksAt_zero (key : Vector UInt32 8) (mode : UInt32) (src : List UInt8) :
+    allChunksAt key mode 0 src = allChunks key mode src := by
+  simp [allChunksAt, allChunks]
+
+/-- The 26 `UInt32` words encoding a `Blake3.Node` (`[h[0..8], m[0..16], len, flags]`). -/
 def nodeWords (nd : Blake3.Node) : List UInt32 :=
   nd.h.toList ++ nd.m.toList ++ [nd.len, nd.flags]
 
@@ -46,6 +56,122 @@ theorem blake3_output_of_nodeWords (nd : Blake3.Node) (w : List UInt32) (hw : w 
   rw [hh, hm, h24, h25]
   rfl
 
+theorem treeGo_one_at (key : Vector UInt32 8) (mode : UInt32) (baseCtr : Nat) (src : List UInt8) (c : Nat)
+    (hc : 1024 * c + 1024 ≤ src.length) :
+    Blake3.tree.go key mode (allChunksAt key mode baseCtr src) c 1 =
+      Blake3.chunkNode key mode ⟨((src.drop (1024 * c)).take 1024).toArray⟩ (baseCtr + c) := by
+  rw [Blake3.tree.go, dite_eq_left (Nat.le_refl 1)]
+  have hlt : c < (allChunksAt key mode baseCtr src).size := by
+    simp only [allChunksAt, Array.size_map, Array.size_range]; omega
+  rw [getElem!_pos (allChunksAt key mode baseCtr src) c hlt]
+  simp only [allChunksAt, Array.getElem_map, Array.getElem_range]
+  rw [extract_eq_drop_take, show 1024 * (c + 1) - 1024 * c = 1024 by omega]
+
+theorem leaf_treeGo_at (key : Vector UInt32 8) (mode : UInt32) (baseCtr : Nat) (src : List UInt8)
+    (c n : Nat) (hn : n ≤ 1024) (hfit : 1024 * c + n ≤ src.length)
+    (hwhole : (n % 1024 = 0 ∧ 0 < n) ∨ 1024 * c + n = src.length) (hpos : 0 < n ∨ c = 0) :
+    Blake3.chunkNode key mode ⟨((src.drop (1024 * c)).take n).toArray⟩ (baseCtr + c) =
+      Blake3.tree.go key mode (allChunksAt key mode baseCtr src) c (max 1 ((n + 1023) / 1024)) := by
+  have hm1 : max 1 ((n + 1023) / 1024) = 1 := by omega
+  rw [hm1, Blake3.tree.go, dite_eq_left (Nat.le_refl 1)]
+  have hlt : c < (allChunksAt key mode baseCtr src).size := by
+    simp only [allChunksAt, Array.size_map, Array.size_range]
+    rcases hpos with hp | rfl <;> omega
+  rw [getElem!_pos (allChunksAt key mode baseCtr src) c hlt]
+  simp only [allChunksAt, Array.getElem_map, Array.getElem_range]
+  rw [extract_eq_drop_take, show 1024 * (c + 1) - 1024 * c = 1024 by omega]
+  have htake : (src.drop (1024 * c)).take n = (src.drop (1024 * c)).take 1024 := by
+    rcases hwhole with ⟨hmod, hgt⟩ | hend
+    · have : n = 1024 := by omega
+      rw [this]
+    · rw [List.take_of_length_le (by simp; omega), List.take_of_length_le (by simp; omega)]
+  rw [htake]
+
+theorem chunksW_eq_treeGo_at (key : Vector UInt32 8) (flags : UInt8) (baseCtr : Nat) (src : List UInt8)
+    (c w : Nat) (hfit : 1024 * c + 1024 * w ≤ src.length) :
+    ((List.range (8 * w)).map fun k =>
+      (chunkSpec key ((((src.drop (1024 * c)).take (1024 * w)).drop (1024 * (k / 8))).take 1024)
+        ((baseCtr + c).toUInt64 + UInt64.ofNat (k / 8)) flags)[k % 8]!) =
+    flatCVs w fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) (c + j) 1).cv := by
+  unfold flatCVs
+  apply List.map_congr_left
+  intro k hk
+  simp only [List.mem_range] at hk
+  have hj : k / 8 < w := by omega
+  have hslice : (((src.drop (1024 * c)).take (1024 * w)).drop (1024 * (k / 8))).take 1024 =
+      (src.drop (1024 * (c + k / 8))).take 1024 := by
+    rw [List.drop_take, List.drop_drop, List.take_take]
+    have h1 : 1024 * c + 1024 * (k / 8) = 1024 * (c + k / 8) := by omega
+    have h2 : min 1024 (1024 * w - 1024 * (k / 8)) = 1024 := by omega
+    rw [h1, h2]
+  have hctr : (baseCtr + c).toUInt64 + UInt64.ofNat (k / 8) = (baseCtr + (c + k / 8)).toUInt64 := by
+    apply UInt64.toNat_inj.mp
+    simp [UInt64.toNat_add, Nat.toUInt64, Nat.add_assoc]
+  dsimp only
+  rw [hslice, hctr, chunkSpec_eq_chunkNode_cv key _ (by simp; omega),
+      treeGo_one_at key flags.toUInt32 baseCtr src (c + k / 8) (by omega)]
+
+private theorem has_ctr_add_div1024 {defs : List Definition} {E0 : Env} {baseCtr c : Nat}
+    (hP2 : Has defs E0 (.param 2) (.int (1024 * c : Nat)))
+    (hP5 : Has defs E0 (.param 5) (.int baseCtr)) :
+    Has defs E0 (.op .mod (.op .add (.param 5) (.op .div (.param 2) (.num 1024))) (.op .pow (.num 2) (.num 64)))
+      (.int (baseCtr + c).toUInt64.toNat) := by
+  have hd : Has defs E0 (.op .div (.param 2) (.num 1024)) (.int c) := by
+    refine hP2.op (Has.num 1024) ?_
+    simp only [Op.apply, show (0 : Int) < (1024 : Nat) by decide, ite_true, fdiv_nat]
+    rw [Nat.mul_div_cancel_left c (by decide)]
+  have hsum : Has defs E0 (.op .add (.param 5) (.op .div (.param 2) (.num 1024))) (.int (baseCtr + c : Nat)) :=
+    hP5.op hd (by simp only [Op.apply]; norm_cast)
+  have hpow : Has defs E0 (.op .pow (.num 2) (.num 64)) (.int (2 ^ 64 : Nat)) :=
+    (Has.num 2).op (Has.num 64) (by simp [Op.apply])
+  refine hsum.op hpow ?_
+  have hu : (UInt64.ofNat (baseCtr + c)).toNat = (baseCtr + c) % 2 ^ 64 := by simp
+  simp only [Op.apply, show (0 : Int) < (2 ^ 64 : Nat) by decide, ite_true, fmod_nat, Nat.toUInt64, hu]
+
+def treeAtCtrAvx512Def (kChunk kParent kSub4 kSub16 kSub32 kTree : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .int, .unsigned 8, .unsigned 1]
+  requires := []
+  body :=
+    let ctr := Expr.op .mod (.op .add (.param 5) (.op .div (.param 2) (.num 1024))) (.op .pow (.num 2) (.num 64))
+    let half := Expr.op .div (.param 4) (.num 2)
+    let cut := Expr.op .add half (.num 1)
+    .ite (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0)))
+      (.use kChunk (exprCons [.param 0, .param 1, .param 2, .param 3, ctr, .param 6, .num 0]))
+      (.ite (.op .eq (.param 3) (.num 32768))
+        (.use kSub32 (exprCons [.param 0, .index (.param 1) (.op .range (.param 2) (.op .add (.param 2) (.num 32768))), ctr, .param 6, .num 0]))
+        (.ite (.op .eq (.param 3) (.num 16384))
+          (.use kSub16 (exprCons [.param 0, .index (.param 1) (.op .range (.param 2) (.op .add (.param 2) (.num 16384))), ctr, .param 6, .num 0]))
+          (.ite (.op .eq (.param 3) (.num 4096))
+            (.use kSub4 (exprCons [.param 0, .index (.param 1) (.op .range (.param 2) (.op .add (.param 2) (.num 4096))), ctr, .param 6, .num 0]))
+            (.ite (.op .le (.param 3) cut)
+              (.use kTree (exprCons [.param 0, .param 1, .param 2, .param 3, half, .param 5, .param 6]))
+              (.use kParent (exprCons [
+                .param 0,
+                .use kTree (exprCons [.param 0, .param 1, .param 2, cut, half, .param 5, .param 6]),
+                .use kTree (exprCons [.param 0, .param 1, .op .add (.op .add (.param 2) half) (.num 1), .op .sub (.param 3) cut, half, .param 5, .param 6]),
+                .param 6, .num 0]))))))
+
+def treeAtCtrArm64Def (kChunk kParent kSub4 kSub8 kTree : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .int, .unsigned 8, .unsigned 1]
+  requires := []
+  body :=
+    let ctr := Expr.op .mod (.op .add (.param 5) (.op .div (.param 2) (.num 1024))) (.op .pow (.num 2) (.num 64))
+    let half := Expr.op .div (.param 4) (.num 2)
+    let cut := Expr.op .add half (.num 1)
+    .ite (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0)))
+      (.use kChunk (exprCons [.param 0, .param 1, .param 2, .param 3, ctr, .param 6, .num 0]))
+      (.ite (.op .eq (.param 3) (.num 8192))
+        (.use kSub8 (exprCons [.param 0, .index (.param 1) (.op .range (.param 2) (.op .add (.param 2) (.num 8192))), ctr, .param 6, .num 0]))
+        (.ite (.op .eq (.param 3) (.num 4096))
+          (.use kSub4 (exprCons [.param 0, .index (.param 1) (.op .range (.param 2) (.op .add (.param 2) (.num 4096))), ctr, .param 6, .num 0]))
+          (.ite (.op .le (.param 3) cut)
+            (.use kTree (exprCons [.param 0, .param 1, .param 2, .param 3, half, .param 5, .param 6]))
+            (.use kParent (exprCons [
+              .param 0,
+              .use kTree (exprCons [.param 0, .param 1, .param 2, cut, half, .param 5, .param 6]),
+              .use kTree (exprCons [.param 0, .param 1, .op .add (.op .add (.param 2) half) (.num 1), .op .sub (.param 3) cut, half, .param 5, .param 6]),
+              .param 6, .num 0])))))
+
 def rootParentDef : Definition where
   params := [.list (some 8) (.unsigned 4), .list (some 8) (.unsigned 4),
              .list (some 8) (.unsigned 4), .unsigned 1]
@@ -76,36 +202,36 @@ def rootChunkBlkDef (kRcw kLe32 : Nat) : Definition where
     exprList ((List.range 16).map fun i => .use kLe32 (exprCons [.param 1, .num i])),
     .param 2, .param 3])
 
-def rootChunkDef (kRcw kRcb kPadWs kChain : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .unsigned 1]
+def rootChunkCtrDef (kRcw kRcb kPadWs kChain : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .unsigned 8, .unsigned 1]
   requires := []
   body :=
     let k := Expr.op .div (.op .sub (.param 2) (.num 1)) (.num 64)
     let k64 := Expr.op .mul (.num 64) k
     let rem := Expr.op .sub (.param 2) k64
     let ch := Expr.use kChain (exprCons [
-      .param 0, .param 1, .num 0, k, .num 0, .op .bitor (.param 3) (.num 1), .param 3])
+      .param 0, .param 1, .num 0, k, .param 3, .op .bitor (.param 4) (.num 1), .param 4])
     .ite (.op .eq (.param 2) (.num 64))
       (.use kRcb (exprCons [
         .param 0,
         .index (.param 1) (.op .range (.num 0) (.num 64)),
-        .num 64, .op .bitor (.param 3) (.num 3)]))
+        .num 64, .op .bitor (.param 4) (.num 3)]))
       (.ite (.op .lt (.param 2) (.num 64))
         (.use kRcw (exprCons [
           .param 0,
           .use kPadWs (exprCons [.param 1, .num 0, .param 2]),
           .op .mod (.param 2) (.num 256),
-          .op .bitor (.param 3) (.num 3)]))
+          .op .bitor (.param 4) (.num 3)]))
         (.ite (.op .eq (.op .mod (.param 2) (.num 64)) (.num 0))
           (.use kRcb (exprCons [
             ch,
             .index (.param 1) (.op .range k64 (.op .add k64 (.num 64))),
-            .num 64, .op .bitor (.param 3) (.num 2)]))
+            .num 64, .op .bitor (.param 4) (.num 2)]))
           (.use kRcw (exprCons [
             ch,
             .use kPadWs (exprCons [.param 1, k64, rem]),
             .op .mod rem (.num 256),
-            .op .bitor (.param 3) (.num 2)]))))
+            .op .bitor (.param 4) (.num 2)]))))
 
 def reduce4RootDef (kRp kParent : Nat) : Definition where
   params := [.list (some 8) (.unsigned 4), .list (some 32) (.unsigned 4), .unsigned 1]
@@ -118,32 +244,32 @@ def reduce4RootDef (kRp kParent : Nat) : Definition where
       .use kParent (exprCons [.param 0, sl 16, sl 24, .param 2, .num 0]),
       .param 2])
 
-def sub4RootDef (kRed4R kO4 : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list (some 4096) (.unsigned 1), .unsigned 1]
+def sub4RootCtrDef (kRed4R kO4 : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 4096) (.unsigned 1), .unsigned 8, .unsigned 1]
   requires := []
-  body := .use kRed4R (exprCons [.param 0, .use kO4 (exprCons [.param 0, .param 1, .num 0, .param 2]), .param 2])
+  body := .use kRed4R (exprCons [.param 0, .use kO4 (exprCons [.param 0, .param 1, .param 2, .param 3]), .param 3])
 
-def sub8RootDef (kRed4R kP4 kO8 : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list (some 8192) (.unsigned 1), .unsigned 1]
+def sub8RootCtrDef (kRed4R kP4 kO8 : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 8192) (.unsigned 1), .unsigned 8, .unsigned 1]
   requires := []
   body := .use kRed4R (exprCons [
     .param 0,
-    .use kP4 (exprCons [.param 0, .use kO8 (exprCons [.param 0, .param 1, .num 0, .param 2]), .param 2]),
-    .param 2])
+    .use kP4 (exprCons [.param 0, .use kO8 (exprCons [.param 0, .param 1, .param 2, .param 3]), .param 3]),
+    .param 3])
 
-def sub16RootDef (kRed4R kP4 kP8 kO16 : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list (some 16384) (.unsigned 1), .unsigned 1]
+def sub16RootCtrDef (kRed4R kP4 kP8 kO16 : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 16384) (.unsigned 1), .unsigned 8, .unsigned 1]
   requires := []
   body := .use kRed4R (exprCons [
     .param 0,
     .use kP4 (exprCons [
       .param 0,
-      .use kP8 (exprCons [.param 0, .use kO16 (exprCons [.param 0, .param 1, .num 0, .param 2]), .param 2]),
-      .param 2]),
-    .param 2])
+      .use kP8 (exprCons [.param 0, .use kO16 (exprCons [.param 0, .param 1, .param 2, .param 3]), .param 3]),
+      .param 3]),
+    .param 3])
 
-def sub32RootDef (kRed4R kP4 kP8 kP16 kO32 : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list (some 32768) (.unsigned 1), .unsigned 1]
+def sub32RootCtrDef (kRed4R kP4 kP8 kP16 kO32 : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list (some 32768) (.unsigned 1), .unsigned 8, .unsigned 1]
   requires := []
   body := .use kRed4R (exprCons [
     .param 0,
@@ -151,63 +277,694 @@ def sub32RootDef (kRed4R kP4 kP8 kP16 kO32 : Nat) : Definition where
       .param 0,
       .use kP8 (exprCons [
         .param 0,
-        .use kP16 (exprCons [.param 0, .use kO32 (exprCons [.param 0, .param 1, .num 0, .param 2]), .param 2]),
-        .param 2]),
-      .param 2]),
-    .param 2])
+        .use kP16 (exprCons [.param 0, .use kO32 (exprCons [.param 0, .param 1, .param 2, .param 3]), .param 3]),
+        .param 3]),
+      .param 3]),
+    .param 3])
 
-def rootAtAvx512Def (kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .unsigned 1]
+def rootAtCtrAvx512Def (kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .unsigned 8, .unsigned 1]
   requires := []
   body :=
     let half := Expr.op .div (.param 3) (.num 2)
     let cut := Expr.op .add half (.num 1)
     .ite (.op .or (.op .le (.param 2) (.num 1024)) (.op .eq (.param 3) (.num 0)))
-      (.use kRChunk (exprCons [.param 0, .param 1, .param 2, .param 4]))
+      (.use kRChunk (exprCons [.param 0, .param 1, .param 2, .param 4, .param 5]))
       (.ite (.op .eq (.param 2) (.num 32768))
-        (.use kSub32R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 32768)), .param 4]))
+        (.use kSub32R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 32768)), .param 4, .param 5]))
         (.ite (.op .eq (.param 2) (.num 16384))
-          (.use kSub16R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 16384)), .param 4]))
+          (.use kSub16R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 16384)), .param 4, .param 5]))
           (.ite (.op .eq (.param 2) (.num 4096))
-            (.use kSub4R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 4096)), .param 4]))
+            (.use kSub4R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 4096)), .param 4, .param 5]))
             (.ite (.op .le (.param 2) cut)
-              (.use kRoot (exprCons [.param 0, .param 1, .param 2, half, .param 4]))
+              (.use kRoot (exprCons [.param 0, .param 1, .param 2, half, .param 4, .param 5]))
               (.use kRp (exprCons [
                 .param 0,
-                .use kTree (exprCons [.param 0, .param 1, .num 0, cut, half, .param 4, .num 0]),
-                .use kTree (exprCons [.param 0, .param 1, cut, .op .sub (.param 2) cut, half, .param 4, .num 0]),
-                .param 4]))))))
+                .use kTree (exprCons [.param 0, .param 1, .num 0, cut, half, .param 4, .param 5]),
+                .use kTree (exprCons [.param 0, .param 1, cut, .op .sub (.param 2) cut, half, .param 4, .param 5]),
+                .param 5]))))))
 
-def rootAtArm64Def (kRChunk kRp kSub4R kSub8R kTree kRoot : Nat) : Definition where
-  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .unsigned 1]
+def rootAtCtrArm64Def (kRChunk kRp kSub4R kSub8R kTree kRoot : Nat) : Definition where
+  params := [.list (some 8) (.unsigned 4), .list none (.unsigned 1), .int, .int, .unsigned 8, .unsigned 1]
   requires := []
   body :=
     let half := Expr.op .div (.param 3) (.num 2)
     let cut := Expr.op .add half (.num 1)
     .ite (.op .or (.op .le (.param 2) (.num 1024)) (.op .eq (.param 3) (.num 0)))
-      (.use kRChunk (exprCons [.param 0, .param 1, .param 2, .param 4]))
+      (.use kRChunk (exprCons [.param 0, .param 1, .param 2, .param 4, .param 5]))
       (.ite (.op .eq (.param 2) (.num 8192))
-        (.use kSub8R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 8192)), .param 4]))
+        (.use kSub8R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 8192)), .param 4, .param 5]))
         (.ite (.op .eq (.param 2) (.num 4096))
-          (.use kSub4R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 4096)), .param 4]))
+          (.use kSub4R (exprCons [.param 0, .index (.param 1) (.op .range (.num 0) (.num 4096)), .param 4, .param 5]))
           (.ite (.op .le (.param 2) cut)
-            (.use kRoot (exprCons [.param 0, .param 1, .param 2, half, .param 4]))
+            (.use kRoot (exprCons [.param 0, .param 1, .param 2, half, .param 4, .param 5]))
             (.use kRp (exprCons [
               .param 0,
-              .use kTree (exprCons [.param 0, .param 1, .num 0, cut, half, .param 4, .num 0]),
-              .use kTree (exprCons [.param 0, .param 1, cut, .op .sub (.param 2) cut, half, .param 4, .num 0]),
-              .param 4])))))
+              .use kTree (exprCons [.param 0, .param 1, .num 0, cut, half, .param 4, .param 5]),
+              .use kTree (exprCons [.param 0, .param 1, cut, .op .sub (.param 2) cut, half, .param 4, .param 5]),
+              .param 5])))))
 
-def blake3RootProc (needs : List String) (kRoot kTop : Nat) : Procedure where
-  takes := [.list none (.unsigned 1), .list (some 8) (.unsigned 4), .unsigned 1, .list (some 26) (.unsigned 4)]
-  requires := [.op .lt (.len (.param 0)) (.num 4611686018427387904)]
-  mayChange := [3]
-  mayReveal := [Expr.len (.param 0), Expr.param 2]
+def blake3SubtreeProc (needs : List String) (kTree kTop : Nat) : Procedure where
+  takes := [.list none (.unsigned 1), .list (some 8) (.unsigned 4), .unsigned 8, .unsigned 1, .list (some 8) (.unsigned 4)]
+  requires := [.op .lt (.len (.param 0)) (.num 4611686018427387904),
+               .op .lt (.param 2) (.num 13835058055282163712)]
+  mayChange := [4]
+  mayReveal := [Expr.len (.param 0), Expr.param 2, Expr.param 3]
   stack := stackExpr 24576
   needs := needs
-  ensures := [.op .eq (.param 3) (.use kRoot (exprCons [
+  ensures := [.op .eq (.param 4) (.use kTree (exprCons [
+    .param 1, .param 0, .num 0, .len (.param 0),
+    .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3]))]
+
+def blake3RootCtrProc (needs : List String) (kRoot kTop : Nat) : Procedure where
+  takes := [.list none (.unsigned 1), .list (some 8) (.unsigned 4), .unsigned 8, .unsigned 1, .list (some 26) (.unsigned 4)]
+  requires := [.op .lt (.len (.param 0)) (.num 4611686018427387904),
+               .op .lt (.param 2) (.num 13835058055282163712)]
+  mayChange := [4]
+  mayReveal := [Expr.len (.param 0), Expr.param 2, Expr.param 3]
+  stack := stackExpr 24576
+  needs := needs
+  ensures := [.op .eq (.param 4) (.use kRoot (exprCons [
     .param 1, .param 0, .len (.param 0),
-    .use kTop (exprCons [.len (.param 0)]), .param 2]))]
+    .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3]))]
+
+theorem sub4At_has {defs : List Definition} {E : Env}
+    {kRotr kG kRound kPerm kCw kParent kRed4 kOut kSub : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hSub : defs[kSub]? = some (sub4Def kRed4 kOut))
+    (hOutOk : ∀ {E0 : Env} (key : Vector UInt32 8) (src4 : List UInt8), src4.length = 4096 →
+      ∀ (ctr : UInt64) (flags : UInt8) {eK eS eC eF : Expr},
+      Has defs E0 eK (valVec key) → Has defs E0 eS (valBytes src4) →
+      Has defs E0 eC (.int ctr.toNat) → Has defs E0 eF (valU8 flags) →
+      Has defs E0 (.use kOut (exprCons [eK, eS, eC, eF]))
+        (valWords ((List.range 32).map fun k =>
+          (chunkSpec key ((src4.drop (1024 * (k / 8))).take 1024) (ctr + UInt64.ofNat (k / 8)) flags)[k % 8]!)))
+    (key : Vector UInt32 8) (baseCtr : Nat) (src : List UInt8) (c : Nat) (hfit : 1024 * c + 4096 ≤ src.length)
+    (flags root : UInt8) {eKey eSrc eCtr eFlg eRoot : Expr}
+    (hKey : Has defs E eKey (valVec key))
+    (hSrc : Has defs E eSrc (valBytes ((src.drop (1024 * c)).take 4096)))
+    (hCtr : Has defs E eCtr (.int (baseCtr + c).toUInt64.toNat))
+    (hFlg : Has defs E eFlg (valU8 flags)) (hRoot : Has defs E eRoot (valU8 root)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg, eRoot]))
+      (valVec (nodeCv (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) c 4) root)) := by
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons (hRoot.cons Has.nil))))
+  refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
+  · intro p hp
+    simp only [sub4Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl | rfl
+    · exact has_vec key
+    · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 (baseCtr + c).toUInt64
+    · exact has_u8 flags
+    · exact has_u8 root
+  · let E0 : Env := { params := [valVec key, valBytes ((src.drop (1024 * c)).take 4096), .int (baseCtr + c).toUInt64.toNat, valU8 flags, valU8 root], names := [] }
+    have hc4 := hOutOk key ((src.drop (1024 * c)).take 4096) (by simp; omega) (baseCtr + c).toUInt64 flags
+      (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    rw [chunksW_eq_treeGo_at key flags baseCtr src c 4 (by omega)] at hc4
+    have hc4' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs 4 fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) (c + 1 * j) 1).cv)) := by
+      simpa using hc4
+    dsimp only [sub4Def]
+    simpa [E0] using reduce4_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hRed4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags root
+      (Has.param (E := E0) (k := 0) rfl) hc4' (Has.param (E := E0) (k := 3) rfl) (Has.param (E := E0) (k := 4) rfl)
+
+theorem sub8At_has {defs : List Definition} {E : Env}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kRed4 kBcast kStep kChain kOut kSub : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : defs[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hP4 : defs[kP4]? = some (parentsDef 4 kParent))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hBcast : defs[kBcast]? = some (bcastListDef 8))
+    (hStep : defs[kStep]? = some (stepTDef 8 kCv))
+    (hChain : defs[kChain]? = some (chainMidDef 8 kStep kChain false))
+    (hOut : defs[kOut]? = some (chunksOutDef 8 false kBcast kStep kChain true))
+    (hSub : defs[kSub]? = some (sub8Def kRed4 kP4 kOut))
+    (key : Vector UInt32 8) (baseCtr : Nat) (src : List UInt8) (c : Nat) (hfit : 1024 * c + 8192 ≤ src.length)
+    (flags root : UInt8) {eKey eSrc eCtr eFlg eRoot : Expr}
+    (hKey : Has defs E eKey (valVec key))
+    (hSrc : Has defs E eSrc (valBytes ((src.drop (1024 * c)).take 8192)))
+    (hCtr : Has defs E eCtr (.int (baseCtr + c).toUInt64.toNat))
+    (hFlg : Has defs E eFlg (valU8 flags)) (hRoot : Has defs E eRoot (valU8 root)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg, eRoot]))
+      (valVec (nodeCv (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) c 8) root)) := by
+  have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons (hRoot.cons Has.nil))))
+  refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
+  · intro p hp
+    simp only [sub8Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl | rfl
+    · exact has_vec key
+    · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 (baseCtr + c).toUInt64
+    · exact has_u8 flags
+    · exact has_u8 root
+  · let E0 : Env := { params := [valVec key, valBytes ((src.drop (1024 * c)).take 8192), .int (baseCtr + c).toUInt64.toNat, valU8 flags, valU8 root], names := [] }
+    have hc8 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
+      ((src.drop (1024 * c)).take 8192) (by simp; omega) (baseCtr + c).toUInt64 flags
+      (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    rw [chunksW_eq_treeGo_at key flags baseCtr src c 8 (by omega)] at hc8
+    have hc8' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 4) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) (c + 1 * j) 1).cv)) := by
+      simpa using hc8
+    have hp4 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hc8' (Has.param (E := E0) (k := 3) rfl)
+    dsimp only [sub8Def]
+    simpa [E0] using reduce4_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hRed4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags root
+      (Has.param (E := E0) (k := 0) rfl) hp4 (Has.param (E := E0) (k := 3) rfl) (Has.param (E := E0) (k := 4) rfl)
+
+theorem sub16At_has {defs : List Definition} {E : Env}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kP8 kRed4 kBcast kStep kChain kOut kSub : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : defs[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hP4 : defs[kP4]? = some (parentsDef 4 kParent))
+    (hP8 : defs[kP8]? = some (parentsDef 8 kParent))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hBcast : defs[kBcast]? = some (bcastListDef 16))
+    (hStep : defs[kStep]? = some (stepTDef 16 kCv))
+    (hChain : defs[kChain]? = some (chainMidDef 16 kStep kChain false))
+    (hOut : defs[kOut]? = some (chunksOutDef 16 false kBcast kStep kChain false))
+    (hSub : defs[kSub]? = some (sub16Def kRed4 kP4 kP8 kOut))
+    (key : Vector UInt32 8) (baseCtr : Nat) (src : List UInt8) (c : Nat) (hfit : 1024 * c + 16384 ≤ src.length)
+    (flags root : UInt8) {eKey eSrc eCtr eFlg eRoot : Expr}
+    (hKey : Has defs E eKey (valVec key))
+    (hSrc : Has defs E eSrc (valBytes ((src.drop (1024 * c)).take 16384)))
+    (hCtr : Has defs E eCtr (.int (baseCtr + c).toUInt64.toNat))
+    (hFlg : Has defs E eFlg (valU8 flags)) (hRoot : Has defs E eRoot (valU8 root)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg, eRoot]))
+      (valVec (nodeCv (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) c 16) root)) := by
+  have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons (hRoot.cons Has.nil))))
+  refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
+  · intro p hp
+    simp only [sub16Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl | rfl
+    · exact has_vec key
+    · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 (baseCtr + c).toUInt64
+    · exact has_u8 flags
+    · exact has_u8 root
+  · let E0 : Env := { params := [valVec key, valBytes ((src.drop (1024 * c)).take 16384), .int (baseCtr + c).toUInt64.toNat, valU8 flags, valU8 root], names := [] }
+    have hc16 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
+      ((src.drop (1024 * c)).take 16384) (by simp; omega) (baseCtr + c).toUInt64 flags
+      (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    rw [chunksW_eq_treeGo_at key flags baseCtr src c 16 (by omega)] at hc16
+    have hc16' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 8) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) (c + 1 * j) 1).cv)) := by
+      simpa using hc16
+    have hp8 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP8
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hc16' (Has.param (E := E0) (k := 3) rfl)
+    have hp4 := parents_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 3) rfl)
+    dsimp only [sub16Def]
+    simpa [E0] using reduce4_treeGo (m := 4) ⟨2, rfl⟩ hRotr hG hRound hPerm hCw hParent hRed4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags root
+      (Has.param (E := E0) (k := 0) rfl) hp4 (Has.param (E := E0) (k := 3) rfl) (Has.param (E := E0) (k := 4) rfl)
+
+theorem sub32At_has {defs : List Definition} {E : Env}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kP8 kP16 kRed4 kBcast kStep kChain kOut kSub : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : defs[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hP4 : defs[kP4]? = some (parentsDef 4 kParent))
+    (hP8 : defs[kP8]? = some (parentsDef 8 kParent))
+    (hP16 : defs[kP16]? = some (parentsDef 16 kParent))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hBcast : defs[kBcast]? = some (bcastListDef 32))
+    (hStep : defs[kStep]? = some (stepTDef 32 kCv))
+    (hChain : defs[kChain]? = some (chainMidDef 32 kStep kChain false))
+    (hOut : defs[kOut]? = some (chunksOutDef 32 false kBcast kStep kChain false))
+    (hSub : defs[kSub]? = some (sub32Def kRed4 kP4 kP8 kP16 kOut))
+    (key : Vector UInt32 8) (baseCtr : Nat) (src : List UInt8) (c : Nat) (hfit : 1024 * c + 32768 ≤ src.length)
+    (flags root : UInt8) {eKey eSrc eCtr eFlg eRoot : Expr}
+    (hKey : Has defs E eKey (valVec key))
+    (hSrc : Has defs E eSrc (valBytes ((src.drop (1024 * c)).take 32768)))
+    (hCtr : Has defs E eCtr (.int (baseCtr + c).toUInt64.toNat))
+    (hFlg : Has defs E eFlg (valU8 flags)) (hRoot : Has defs E eRoot (valU8 root)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg, eRoot]))
+      (valVec (nodeCv (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) c 32) root)) := by
+  have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons (hRoot.cons Has.nil))))
+  refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
+  · intro p hp
+    simp only [sub32Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl | rfl
+    · exact has_vec key
+    · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 (baseCtr + c).toUInt64
+    · exact has_u8 flags
+    · exact has_u8 root
+  · let E0 : Env := { params := [valVec key, valBytes ((src.drop (1024 * c)).take 32768), .int (baseCtr + c).toUInt64.toNat, valU8 flags, valU8 root], names := [] }
+    have hc32 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
+      ((src.drop (1024 * c)).take 32768) (by simp; omega) (baseCtr + c).toUInt64 flags
+      (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    rw [chunksW_eq_treeGo_at key flags baseCtr src c 32 (by omega)] at hc32
+    have hc32' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 16) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr src) (c + 1 * j) 1).cv)) := by
+      simpa using hc32
+    have hp16 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP16
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hc32' (Has.param (E := E0) (k := 3) rfl)
+    have hp8 := parents_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hP8
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hp16 (Has.param (E := E0) (k := 3) rfl)
+    have hp4 := parents_treeGo (m := 4) ⟨2, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 3) rfl)
+    dsimp only [sub32Def]
+    simpa [E0] using reduce4_treeGo (m := 8) ⟨3, rfl⟩ hRotr hG hRound hPerm hCw hParent hRed4
+      key (allChunksAt key flags.toUInt32 baseCtr src) c flags root
+      (Has.param (E := E0) (k := 0) rfl) hp4 (Has.param (E := E0) (k := 3) rfl) (Has.param (E := E0) (k := 4) rfl)
+
+theorem treeAtCtrAvx512_has {defs : List Definition}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
+     kP4 kP8 kP16 kRed4 kB4 kS4 kC4 kO4 kSub4 kB16 kS16 kC16 kO16 kSub16
+     kB32 kS32 kC32 kO32 kSub32 kTree : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : defs[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hPadB : defs[kPadB]? = some pad64ByteDef) (hPadW : defs[kPadW]? = some (pad64WordDef kPadB))
+    (hPadWs : defs[kPadWs]? = some (pad64WordsDef kPadW))
+    (hChain : defs[kChain]? = some (chainBlocksDef kCv kChain))
+    (hChunk : defs[kChunk]? = some (chunkCvDef kCw kCv kPadWs kChain))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hP4 : defs[kP4]? = some (parentsDef 4 kParent))
+    (hP8 : defs[kP8]? = some (parentsDef 8 kParent))
+    (hP16 : defs[kP16]? = some (parentsDef 16 kParent))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hB4 : defs[kB4]? = some bcast4hDef) (hS4 : defs[kS4]? = some (step4hDef kCv))
+    (hC4 : defs[kC4]? = some (chainMidDef 4 kS4 kC4 false))
+    (hO4 : defs[kO4]? = some (chunks4hOutDef kB4 kS4 kC4 true))
+    (hSub4 : defs[kSub4]? = some (sub4Def kRed4 kO4))
+    (hB16 : defs[kB16]? = some (bcastListDef 16)) (hS16 : defs[kS16]? = some (stepTDef 16 kCv))
+    (hC16 : defs[kC16]? = some (chainMidDef 16 kS16 kC16 false))
+    (hO16 : defs[kO16]? = some (chunksOutDef 16 false kB16 kS16 kC16 false))
+    (hSub16 : defs[kSub16]? = some (sub16Def kRed4 kP4 kP8 kO16))
+    (hB32 : defs[kB32]? = some (bcastListDef 32)) (hS32 : defs[kS32]? = some (stepTDef 32 kCv))
+    (hC32 : defs[kC32]? = some (chainMidDef 32 kS32 kC32 false))
+    (hO32 : defs[kO32]? = some (chunksOutDef 32 false kB32 kS32 kC32 false))
+    (hSub32 : defs[kSub32]? = some (sub32Def kRed4 kP4 kP8 kP16 kO32))
+    (hTree : defs[kTree]? = some (treeAtCtrAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
+    (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8) :
+    ∀ (limit : Nat), (limit = 0 ∨ ∃ k, limit = 1024 * 2 ^ k - 1) →
+      ∀ c n,
+        (limit = 0 → n ≤ 1024) → (limit ≠ 0 → n ≤ limit + 1) →
+        1024 * c + n ≤ src.length →
+        ((n % 1024 = 0 ∧ 0 < n) ∨ 1024 * c + n = src.length) →
+        (0 < n ∨ c = 0) →
+        ∀ {E : Env} {eKey eSrc ePos en eLim eCtr eFlg : Expr},
+          Has defs E eKey (valVec key) → Has defs E eSrc (valBytes src) →
+          Has defs E ePos (.int (1024 * c : Nat)) → Has defs E en (.int n) →
+          Has defs E eLim (.int limit) → Has defs E eCtr (.int baseCtr.toNat) →
+          Has defs E eFlg (valU8 flags) →
+          Has defs E (.use kTree (exprCons [eKey, eSrc, ePos, en, eLim, eCtr, eFlg]))
+            (valVec (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c
+              (max 1 ((n + 1023) / 1024))).cv) := by
+  intro limit
+  induction limit using Nat.strongRecOn with
+  | ind limit ih =>
+    intro hPow c n h0 hnz hfit hwhole hpos E eKey eSrc ePos en eLim eCtr eFlg hKey hSrc hPos hN hLim hCtr hFlg
+    have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
+    have hargs := hKey.cons (hSrc.cons (hPos.cons (hN.cons (hLim.cons (hCtr.cons (hFlg.cons Has.nil))))))
+    refine Has.use hTree hargs rfl ?_ (fun _ h => nomatch h) ?_
+    · intro p hp
+      simp only [treeAtCtrAvx512Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · exact has_vec key
+      · exact has_bytes_dyn src
+      · simp [Kind.has]
+      · simp [Kind.has]
+      · simp [Kind.has]
+      · exact has_u64 baseCtr
+      · exact has_u8 flags
+    · let E0 : Env := { params := [valVec key, valBytes src, .int (1024 * c : Nat), .int n, .int limit, .int baseCtr.toNat, valU8 flags], names := [] }
+      dsimp only [treeAtCtrAvx512Def]
+      have hctrE := has_ctr_add_div1024 (defs := defs) (E0 := E0) (baseCtr := baseCtr.toNat) (c := c)
+        (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 5) rfl)
+      by_cases hbase : n ≤ 1024 ∨ limit = 0
+      · have hle1024 : n ≤ 1024 := by rcases hbase with h | h; exact h; exact h0 h
+        have hcond : Has defs E0 (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0))) (.bool true) := by
+          have ha : Has defs E0 (.op .le (.param 3) (.num 1024)) (.bool (decide ((n : Int) ≤ 1024))) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 1024) (by simp [Op.apply])
+          have hb : Has defs E0 (.op .eq (.param 4) (.num 0)) (.bool (decide ((limit : Int) = 0))) :=
+            (Has.param (E := E0) (k := 4) rfl).op (Has.num 0) (by simp [Op.apply])
+          have htr : (decide ((n : Int) ≤ 1024) || decide ((limit : Int) = 0)) = true := by
+            rcases hbase with h | h
+            · simp [show (n : Int) ≤ 1024 by omega]
+            · simp [h]
+          rw [← htr]; exact has_or ha hb
+        refine Has.ite hcond ?_
+        have hch := chunkCv_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk
+          key src (1024 * c) n (baseCtr.toNat + c) hle1024 hfit flags 0
+          (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+          (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+          hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+        rw [nodeCv_zero, leaf_treeGo_at key flags.toUInt32 baseCtr.toNat src c n hle1024 hfit hwhole hpos] at hch
+        simpa [E0] using hch
+      · have hgt1024 : 1024 < n := by omega
+        have hlimNz : limit ≠ 0 := by intro h; exact hbase (Or.inr h)
+        have hle : n ≤ limit + 1 := hnz hlimNz
+        have hcond : Has defs E0 (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0))) (.bool false) := by
+          have ha : Has defs E0 (.op .le (.param 3) (.num 1024)) (.bool false) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 1024) (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
+          have hb : Has defs E0 (.op .eq (.param 4) (.num 0)) (.bool false) :=
+            (Has.param (E := E0) (k := 4) rfl).op (Has.num 0)
+              (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+          exact has_or ha hb
+        refine Has.ite hcond ?_
+        by_cases h32 : n = 32768
+        · have hc32 : Has defs E0 (.op .eq (.param 3) (.num 32768)) (.bool true) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 32768) (by simp only [Op.apply, h32]; rfl)
+          refine Has.ite hc32 ?_
+          have hsl := has_slice_fixed (defs := defs) (w := 32768) (by omega)
+            (Has.param (E := E0) (k := 1) rfl) (Has.param (E := E0) (k := 2) rfl)
+          have hs := sub32At_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hP16 hRed4
+            hB32 hS32 hC32 hO32 hSub32 key baseCtr.toNat src c (by omega) flags 0
+            (Has.param (E := E0) (k := 0) rfl) hsl hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+          have hcnt : max 1 ((n + 1023) / 1024) = 32 := by omega
+          rw [nodeCv_zero] at hs; rw [hcnt]; simpa [E0] using hs
+        · have hc32 : Has defs E0 (.op .eq (.param 3) (.num 32768)) (.bool false) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 32768)
+              (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+          refine Has.ite hc32 ?_
+          by_cases h16 : n = 16384
+          · have hc16 : Has defs E0 (.op .eq (.param 3) (.num 16384)) (.bool true) :=
+              (Has.param (E := E0) (k := 3) rfl).op (Has.num 16384) (by simp only [Op.apply, h16]; rfl)
+            refine Has.ite hc16 ?_
+            have hsl := has_slice_fixed (defs := defs) (w := 16384) (by omega)
+              (Has.param (E := E0) (k := 1) rfl) (Has.param (E := E0) (k := 2) rfl)
+            have hs := sub16At_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hRed4
+              hB16 hS16 hC16 hO16 hSub16 key baseCtr.toNat src c (by omega) flags 0
+              (Has.param (E := E0) (k := 0) rfl) hsl hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+            have hcnt : max 1 ((n + 1023) / 1024) = 16 := by omega
+            rw [nodeCv_zero] at hs; rw [hcnt]; simpa [E0] using hs
+          · have hc16 : Has defs E0 (.op .eq (.param 3) (.num 16384)) (.bool false) :=
+              (Has.param (E := E0) (k := 3) rfl).op (Has.num 16384)
+                (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+            refine Has.ite hc16 ?_
+            by_cases h4 : n = 4096
+            · have hc4 : Has defs E0 (.op .eq (.param 3) (.num 4096)) (.bool true) :=
+                (Has.param (E := E0) (k := 3) rfl).op (Has.num 4096) (by simp only [Op.apply, h4]; rfl)
+              refine Has.ite hc4 ?_
+              have hsl := has_slice_fixed (defs := defs) (w := 4096) (by omega)
+                (Has.param (E := E0) (k := 1) rfl) (Has.param (E := E0) (k := 2) rfl)
+              have hs := sub4At_has hRotr hG hRound hPerm hCw hParent hRed4 hSub4
+                (fun k s4 hs4 ctr fl eK eS eC eF hK hS hC hF =>
+                  chunks4hOut_has_ok hCvOk hB4 hS4 hC4 hO4 k s4 hs4 ctr fl hK hS hC hF)
+                key baseCtr.toNat src c (by omega) flags 0
+                (Has.param (E := E0) (k := 0) rfl) hsl hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+              have hcnt : max 1 ((n + 1023) / 1024) = 4 := by omega
+              rw [nodeCv_zero] at hs; rw [hcnt]; simpa [E0] using hs
+            · have hc4 : Has defs E0 (.op .eq (.param 3) (.num 4096)) (.bool false) :=
+                (Has.param (E := E0) (k := 3) rfl).op (Has.num 4096)
+                  (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+              refine Has.ite hc4 ?_
+              rcases hPow with hlim0 | ⟨k, hk⟩
+              · exact absurd hlim0 hlimNz
+              have hkPos : 1 ≤ k := by
+                cases k with
+                | zero => simp at hk; omega
+                | succ k' => omega
+              obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+              have hhalf : limit / 2 = 1024 * 2 ^ k' - 1 := by rw [Nat.pow_succ] at hk; have := Nat.two_pow_pos k'; omega
+              have hcut : limit / 2 + 1 = 1024 * 2 ^ k' := by have := Nat.two_pow_pos k'; omega
+              have hhalfLt : limit / 2 < limit := by have := Nat.two_pow_pos k'; omega
+              have hhalfPow : limit / 2 = 0 ∨ ∃ j, limit / 2 = 1024 * 2 ^ j - 1 := Or.inr ⟨k', hhalf⟩
+              have hhalfE : Has defs E0 (.op .div (.param 4) (.num 2)) (.int (limit / 2 : Nat)) :=
+                (Has.param (E := E0) (k := 4) rfl).op (Has.num 2)
+                  (by simp only [Op.apply, show (0 : Int) < (2 : Nat) by decide, ite_true, fdiv_nat])
+              have hcutE : Has defs E0 (.op .add (.op .div (.param 4) (.num 2)) (.num 1)) (.int (limit / 2 + 1 : Nat)) :=
+                hhalfE.op (Has.num 1) (by simp only [Op.apply]; norm_cast)
+              by_cases hleCut : n ≤ limit / 2 + 1
+              · have hc5 : Has defs E0 (.op .le (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1))) (.bool true) :=
+                  (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_true (by omega)])
+                refine Has.ite hc5 ?_
+                exact ih (limit / 2) hhalfLt hhalfPow c n (by have := Nat.two_pow_pos k'; omega) (fun _ => hleCut)
+                  hfit hwhole hpos
+                  (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                  (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+                  hhalfE (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+              · have hc5 : Has defs E0 (.op .le (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1))) (.bool false) :=
+                  (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
+                refine Has.ite hc5 ?_
+                have hgtCut : 1024 * 2 ^ k' < n := by omega
+                have hleHi : n ≤ 1024 * 2 ^ (k' + 1) := by have := Nat.two_pow_pos (k' + 1); omega
+                have hlc := leftCount_between k' n hgtCut hleHi
+                have hgt1 : ¬ (max 1 ((n + 1023) / 1024) ≤ 1) := by omega
+                have hposR : Has defs E0 (.op .add (.op .add (.param 2) (.op .div (.param 4) (.num 2))) (.num 1))
+                    (.int (1024 * (c + 2 ^ k') : Nat)) := by
+                  have h1 : Has defs E0 (.op .add (.param 2) (.op .div (.param 4) (.num 2))) (.int (1024 * c + limit / 2 : Nat)) :=
+                    (Has.param (E := E0) (k := 2) rfl).op hhalfE (by simp only [Op.apply]; norm_cast)
+                  refine h1.op (Has.num 1) ?_
+                  simp only [Op.apply]; congr 2; omega
+                have hsubE : Has defs E0 (.op .sub (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1)))
+                    (.int (n - (limit / 2 + 1) : Nat)) :=
+                  (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; congr 2; omega)
+                have hL := ih (limit / 2) hhalfLt hhalfPow c (limit / 2 + 1)
+                  (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                  (Or.inl ⟨by omega, by omega⟩) (Or.inl (by omega))
+                  (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                  (Has.param (E := E0) (k := 2) rfl) hcutE hhalfE
+                  (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+                have hRwhole : ((n - (limit / 2 + 1)) % 1024 = 0 ∧ 0 < n - (limit / 2 + 1)) ∨
+                    1024 * (c + 2 ^ k') + (n - (limit / 2 + 1)) = src.length := by
+                  rcases hwhole with ⟨hmod, _⟩ | hend
+                  · exact Or.inl ⟨by omega, by omega⟩
+                  · exact Or.inr (by omega)
+                have hR := ih (limit / 2) hhalfLt hhalfPow (c + 2 ^ k') (n - (limit / 2 + 1))
+                  (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                  hRwhole (Or.inl (by omega))
+                  (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                  hposR hsubE hhalfE (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+                have hLcnt : max 1 ((limit / 2 + 1 + 1023) / 1024) = 2 ^ k' := by
+                  have := Nat.two_pow_pos k'; omega
+                have hRcnt : max 1 ((n - (limit / 2 + 1) + 1023) / 1024) =
+                    max 1 ((n + 1023) / 1024) - 2 ^ k' := by
+                  have := Nat.two_pow_pos k'; omega
+                rw [hLcnt] at hL; rw [hRcnt] at hR
+                have hp := parentCv_has hRotr hG hRound hPerm hCw hParent key _ _ flags 0
+                  (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+                rw [nodeCv_zero] at hp
+                have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c
+                    (max 1 ((n + 1023) / 1024)) =
+                    Blake3.parentNode key flags.toUInt32
+                      (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c (2 ^ k')).cv
+                      (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (c + 2 ^ k')
+                        (max 1 ((n + 1023) / 1024) - 2 ^ k')).cv := by
+                  rw [Blake3.tree.go, dite_eq_right hgt1]; simp only [hlc]
+                rw [hgoEq]; simpa [E0] using hp
+
+theorem treeAtCtrArm64_has {defs : List Definition}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
+     kP4 kRed4 kB4 kS4 kC4 kO4 kSub4 kB8 kS8 kC8 kO8 kSub8 kTree : Nat}
+    (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
+    (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
+    (hPerm : defs[kPerm]? = some permuteDef) (hCw : defs[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : defs[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hPadB : defs[kPadB]? = some pad64ByteDef) (hPadW : defs[kPadW]? = some (pad64WordDef kPadB))
+    (hPadWs : defs[kPadWs]? = some (pad64WordsDef kPadW))
+    (hChain : defs[kChain]? = some (chainBlocksDef kCv kChain))
+    (hChunk : defs[kChunk]? = some (chunkCvDef kCw kCv kPadWs kChain))
+    (hParent : defs[kParent]? = some (parentCvDef kCw))
+    (hP4 : defs[kP4]? = some (parentsDef 4 kParent))
+    (hRed4 : defs[kRed4]? = some (reduce4Def kParent))
+    (hB4 : defs[kB4]? = some (bcastListDef 4)) (hS4 : defs[kS4]? = some (stepTDef 4 kCv))
+    (hC4 : defs[kC4]? = some (chainMidDef 4 kS4 kC4 false))
+    (hO4 : defs[kO4]? = some (chunksOutDef 4 false kB4 kS4 kC4 true))
+    (hSub4 : defs[kSub4]? = some (sub4Def kRed4 kO4))
+    (hB8 : defs[kB8]? = some (bcastListDef 8)) (hS8 : defs[kS8]? = some (stepTDef 8 kCv))
+    (hC8 : defs[kC8]? = some (chainMidDef 8 kS8 kC8 false))
+    (hO8 : defs[kO8]? = some (chunksOutDef 8 false kB8 kS8 kC8 true))
+    (hSub8 : defs[kSub8]? = some (sub8Def kRed4 kP4 kO8))
+    (hTree : defs[kTree]? = some (treeAtCtrArm64Def kChunk kParent kSub4 kSub8 kTree))
+    (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8) :
+    ∀ (limit : Nat), (limit = 0 ∨ ∃ k, limit = 1024 * 2 ^ k - 1) →
+      ∀ c n,
+        (limit = 0 → n ≤ 1024) → (limit ≠ 0 → n ≤ limit + 1) →
+        1024 * c + n ≤ src.length →
+        ((n % 1024 = 0 ∧ 0 < n) ∨ 1024 * c + n = src.length) →
+        (0 < n ∨ c = 0) →
+        ∀ {E : Env} {eKey eSrc ePos en eLim eCtr eFlg : Expr},
+          Has defs E eKey (valVec key) → Has defs E eSrc (valBytes src) →
+          Has defs E ePos (.int (1024 * c : Nat)) → Has defs E en (.int n) →
+          Has defs E eLim (.int limit) → Has defs E eCtr (.int baseCtr.toNat) →
+          Has defs E eFlg (valU8 flags) →
+          Has defs E (.use kTree (exprCons [eKey, eSrc, ePos, en, eLim, eCtr, eFlg]))
+            (valVec (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c
+              (max 1 ((n + 1023) / 1024))).cv) := by
+  intro limit
+  induction limit using Nat.strongRecOn with
+  | ind limit ih =>
+    intro hPow c n h0 hnz hfit hwhole hpos E eKey eSrc ePos en eLim eCtr eFlg hKey hSrc hPos hN hLim hCtr hFlg
+    have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
+    have hargs := hKey.cons (hSrc.cons (hPos.cons (hN.cons (hLim.cons (hCtr.cons (hFlg.cons Has.nil))))))
+    refine Has.use hTree hargs rfl ?_ (fun _ h => nomatch h) ?_
+    · intro p hp
+      simp only [treeAtCtrArm64Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · exact has_vec key
+      · exact has_bytes_dyn src
+      · simp [Kind.has]
+      · simp [Kind.has]
+      · simp [Kind.has]
+      · exact has_u64 baseCtr
+      · exact has_u8 flags
+    · let E0 : Env := { params := [valVec key, valBytes src, .int (1024 * c : Nat), .int n, .int limit, .int baseCtr.toNat, valU8 flags], names := [] }
+      dsimp only [treeAtCtrArm64Def]
+      have hctrE := has_ctr_add_div1024 (defs := defs) (E0 := E0) (baseCtr := baseCtr.toNat) (c := c)
+        (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 5) rfl)
+      by_cases hbase : n ≤ 1024 ∨ limit = 0
+      · have hle1024 : n ≤ 1024 := by rcases hbase with h | h; exact h; exact h0 h
+        have hcond : Has defs E0 (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0))) (.bool true) := by
+          have ha : Has defs E0 (.op .le (.param 3) (.num 1024)) (.bool (decide ((n : Int) ≤ 1024))) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 1024) (by simp [Op.apply])
+          have hb : Has defs E0 (.op .eq (.param 4) (.num 0)) (.bool (decide ((limit : Int) = 0))) :=
+            (Has.param (E := E0) (k := 4) rfl).op (Has.num 0) (by simp [Op.apply])
+          have htr : (decide ((n : Int) ≤ 1024) || decide ((limit : Int) = 0)) = true := by
+            rcases hbase with h | h
+            · simp [show (n : Int) ≤ 1024 by omega]
+            · simp [h]
+          rw [← htr]; exact has_or ha hb
+        refine Has.ite hcond ?_
+        have hch := chunkCv_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk
+          key src (1024 * c) n (baseCtr.toNat + c) hle1024 hfit flags 0
+          (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+          (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+          hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+        rw [nodeCv_zero, leaf_treeGo_at key flags.toUInt32 baseCtr.toNat src c n hle1024 hfit hwhole hpos] at hch
+        simpa [E0] using hch
+      · have hgt1024 : 1024 < n := by omega
+        have hlimNz : limit ≠ 0 := by intro h; exact hbase (Or.inr h)
+        have hle : n ≤ limit + 1 := hnz hlimNz
+        have hcond : Has defs E0 (.op .or (.op .le (.param 3) (.num 1024)) (.op .eq (.param 4) (.num 0))) (.bool false) := by
+          have ha : Has defs E0 (.op .le (.param 3) (.num 1024)) (.bool false) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 1024) (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
+          have hb : Has defs E0 (.op .eq (.param 4) (.num 0)) (.bool false) :=
+            (Has.param (E := E0) (k := 4) rfl).op (Has.num 0)
+              (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+          exact has_or ha hb
+        refine Has.ite hcond ?_
+        by_cases h8 : n = 8192
+        · have hc8 : Has defs E0 (.op .eq (.param 3) (.num 8192)) (.bool true) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 8192) (by simp only [Op.apply, h8]; rfl)
+          refine Has.ite hc8 ?_
+          have hsl := has_slice_fixed (defs := defs) (w := 8192) (by omega)
+            (Has.param (E := E0) (k := 1) rfl) (Has.param (E := E0) (k := 2) rfl)
+          have hs := sub8At_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hRed4
+            hB8 hS8 hC8 hO8 hSub8 key baseCtr.toNat src c (by omega) flags 0
+            (Has.param (E := E0) (k := 0) rfl) hsl hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+          have hcnt : max 1 ((n + 1023) / 1024) = 8 := by omega
+          rw [nodeCv_zero] at hs; rw [hcnt]; simpa [E0] using hs
+        · have hc8 : Has defs E0 (.op .eq (.param 3) (.num 8192)) (.bool false) :=
+            (Has.param (E := E0) (k := 3) rfl).op (Has.num 8192)
+              (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+          refine Has.ite hc8 ?_
+          by_cases h4 : n = 4096
+          · have hc4 : Has defs E0 (.op .eq (.param 3) (.num 4096)) (.bool true) :=
+              (Has.param (E := E0) (k := 3) rfl).op (Has.num 4096) (by simp only [Op.apply, h4]; rfl)
+            refine Has.ite hc4 ?_
+            have hsl := has_slice_fixed (defs := defs) (w := 4096) (by omega)
+              (Has.param (E := E0) (k := 1) rfl) (Has.param (E := E0) (k := 2) rfl)
+            have hs := sub4At_has hRotr hG hRound hPerm hCw hParent hRed4 hSub4
+              (fun k s4 hs4 ctr fl eK eS eC eF hK hS hC hF =>
+                chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hB4) hS4 hC4 hO4 k s4 hs4 ctr fl hK hS hC hF)
+              key baseCtr.toNat src c (by omega) flags 0
+              (Has.param (E := E0) (k := 0) rfl) hsl hctrE (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+            have hcnt : max 1 ((n + 1023) / 1024) = 4 := by omega
+            rw [nodeCv_zero] at hs; rw [hcnt]; simpa [E0] using hs
+          · have hc4 : Has defs E0 (.op .eq (.param 3) (.num 4096)) (.bool false) :=
+              (Has.param (E := E0) (k := 3) rfl).op (Has.num 4096)
+                (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
+            refine Has.ite hc4 ?_
+            rcases hPow with hlim0 | ⟨k, hk⟩
+            · exact absurd hlim0 hlimNz
+            have hkPos : 1 ≤ k := by
+              cases k with
+              | zero => simp at hk; omega
+              | succ k' => omega
+            obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+            have hhalf : limit / 2 = 1024 * 2 ^ k' - 1 := by rw [Nat.pow_succ] at hk; have := Nat.two_pow_pos k'; omega
+            have hcut : limit / 2 + 1 = 1024 * 2 ^ k' := by have := Nat.two_pow_pos k'; omega
+            have hhalfLt : limit / 2 < limit := by have := Nat.two_pow_pos k'; omega
+            have hhalfPow : limit / 2 = 0 ∨ ∃ j, limit / 2 = 1024 * 2 ^ j - 1 := Or.inr ⟨k', hhalf⟩
+            have hhalfE : Has defs E0 (.op .div (.param 4) (.num 2)) (.int (limit / 2 : Nat)) :=
+              (Has.param (E := E0) (k := 4) rfl).op (Has.num 2)
+                (by simp only [Op.apply, show (0 : Int) < (2 : Nat) by decide, ite_true, fdiv_nat])
+            have hcutE : Has defs E0 (.op .add (.op .div (.param 4) (.num 2)) (.num 1)) (.int (limit / 2 + 1 : Nat)) :=
+              hhalfE.op (Has.num 1) (by simp only [Op.apply]; norm_cast)
+            by_cases hleCut : n ≤ limit / 2 + 1
+            · have hc5 : Has defs E0 (.op .le (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1))) (.bool true) :=
+                (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_true (by omega)])
+              refine Has.ite hc5 ?_
+              exact ih (limit / 2) hhalfLt hhalfPow c n (by have := Nat.two_pow_pos k'; omega) (fun _ => hleCut)
+                hfit hwhole hpos
+                (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+                hhalfE (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+            · have hc5 : Has defs E0 (.op .le (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1))) (.bool false) :=
+                (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
+              refine Has.ite hc5 ?_
+              have hgtCut : 1024 * 2 ^ k' < n := by omega
+              have hleHi : n ≤ 1024 * 2 ^ (k' + 1) := by have := Nat.two_pow_pos (k' + 1); omega
+              have hlc := leftCount_between k' n hgtCut hleHi
+              have hgt1 : ¬ (max 1 ((n + 1023) / 1024) ≤ 1) := by omega
+              have hposR : Has defs E0 (.op .add (.op .add (.param 2) (.op .div (.param 4) (.num 2))) (.num 1))
+                  (.int (1024 * (c + 2 ^ k') : Nat)) := by
+                have h1 : Has defs E0 (.op .add (.param 2) (.op .div (.param 4) (.num 2))) (.int (1024 * c + limit / 2 : Nat)) :=
+                  (Has.param (E := E0) (k := 2) rfl).op hhalfE (by simp only [Op.apply]; norm_cast)
+                refine h1.op (Has.num 1) ?_
+                simp only [Op.apply]; congr 2; omega
+              have hsubE : Has defs E0 (.op .sub (.param 3) (.op .add (.op .div (.param 4) (.num 2)) (.num 1)))
+                  (.int (n - (limit / 2 + 1) : Nat)) :=
+                (Has.param (E := E0) (k := 3) rfl).op hcutE (by simp only [Op.apply]; congr 2; omega)
+              have hL := ih (limit / 2) hhalfLt hhalfPow c (limit / 2 + 1)
+                (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                (Or.inl ⟨by omega, by omega⟩) (Or.inl (by omega))
+                (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                (Has.param (E := E0) (k := 2) rfl) hcutE hhalfE
+                (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+              have hRwhole : ((n - (limit / 2 + 1)) % 1024 = 0 ∧ 0 < n - (limit / 2 + 1)) ∨
+                  1024 * (c + 2 ^ k') + (n - (limit / 2 + 1)) = src.length := by
+                rcases hwhole with ⟨hmod, _⟩ | hend
+                · exact Or.inl ⟨by omega, by omega⟩
+                · exact Or.inr (by omega)
+              have hR := ih (limit / 2) hhalfLt hhalfPow (c + 2 ^ k') (n - (limit / 2 + 1))
+                (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                hRwhole (Or.inl (by omega))
+                (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
+                hposR hsubE hhalfE (Has.param (E := E0) (k := 5) rfl) (Has.param (E := E0) (k := 6) rfl)
+              have hLcnt : max 1 ((limit / 2 + 1 + 1023) / 1024) = 2 ^ k' := by
+                have := Nat.two_pow_pos k'; omega
+              have hRcnt : max 1 ((n - (limit / 2 + 1) + 1023) / 1024) =
+                  max 1 ((n + 1023) / 1024) - 2 ^ k' := by
+                have := Nat.two_pow_pos k'; omega
+              rw [hLcnt] at hL; rw [hRcnt] at hR
+              have hp := parentCv_has hRotr hG hRound hPerm hCw hParent key _ _ flags 0
+                (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 6) rfl) (Has.num 0)
+              rw [nodeCv_zero] at hp
+              have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c
+                  (max 1 ((n + 1023) / 1024)) =
+                  Blake3.parentNode key flags.toUInt32
+                    (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) c (2 ^ k')).cv
+                    (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (c + 2 ^ k')
+                      (max 1 ((n + 1023) / 1024) - 2 ^ k')).cv := by
+                rw [Blake3.tree.go, dite_eq_right hgt1]; simp only [hlc]
+              rw [hgoEq]; simpa [E0] using hp
 
 private theorem has_u32_mod (defs : List Definition) (E : Env) {e : Expr} {n : Nat}
     (he : Has defs E e (.int n)) (hn : n < 2 ^ 32) :
@@ -329,12 +1086,12 @@ theorem rootParent_has {defs : List Definition} {E : Env} {kRp : Nat}
 
 theorem rootChunkWords_has {defs : List Definition} {E : Env} {kRcw : Nat}
     (hRcw : defs[kRcw]? = some rootChunkWordsDef)
-    (cv : Vector UInt32 8) (m : Vector UInt32 16) (blen flg : UInt8)
+    (cv : Vector UInt32 8) (m : Vector UInt32 16) (ctr : UInt64) (blen flg : UInt8)
     {eCv eM eLen eFlg : Expr}
     (hCv : Has defs E eCv (valVec cv)) (hM : Has defs E eM (valVec m))
     (hLen : Has defs E eLen (valU8 blen)) (hFlg : Has defs E eFlg (valU8 flg)) :
     Has defs E (.use kRcw (exprCons [eCv, eM, eLen, eFlg]))
-      (valWords (nodeWords ⟨cv, m, 0, blen.toUInt32, flg.toUInt32⟩)) := by
+      (valWords (nodeWords ⟨cv, m, ctr, blen.toUInt32, flg.toUInt32⟩)) := by
   have hargs := hCv.cons (hM.cons (hLen.cons (hFlg.cons Has.nil)))
   refine Has.use hRcw hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
@@ -362,7 +1119,7 @@ theorem rootChunkWords_has {defs : List Definition} {E : Env} {kRcw : Nat}
         (.list [.int blen.toUInt32.toNat, .int flg.toUInt32.toNat]) :=
       h2.cons (h3.cons Has.nil)
     have hall := has_cons_append (has_cons_append h0 h1) htail
-    have hnd : valWords (nodeWords ⟨cv, m, 0, blen.toUInt32, flg.toUInt32⟩) =
+    have hnd : valWords (nodeWords ⟨cv, m, ctr, blen.toUInt32, flg.toUInt32⟩) =
         .list ((cv.toList.map fun w => .int w.toNat) ++ (m.toList.map fun w => .int w.toNat) ++
                [.int blen.toUInt32.toNat, .int flg.toUInt32.toNat]) := by
       simp only [valWords, nodeWords, List.map_append, List.append_assoc]; rfl
@@ -373,12 +1130,12 @@ theorem rootChunkBlk_has {defs : List Definition} {E : Env} {kLe32 kRcw kRcb : N
     (hLe32 : defs[kLe32]? = some le32Def)
     (hRcw : defs[kRcw]? = some rootChunkWordsDef)
     (hRcb : defs[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (cv : Vector UInt32 8) {blk : List UInt8} (hblk : blk.length = 64) (blen flg : UInt8)
+    (cv : Vector UInt32 8) {blk : List UInt8} (hblk : blk.length = 64) (ctr : UInt64) (blen flg : UInt8)
     {eCv eBlk eLen eFlg : Expr}
     (hCv : Has defs E eCv (valVec cv)) (hB : Has defs E eBlk (valBytes blk))
     (hLen : Has defs E eLen (valU8 blen)) (hFlg : Has defs E eFlg (valU8 flg)) :
     Has defs E (.use kRcb (exprCons [eCv, eBlk, eLen, eFlg]))
-      (valWords (nodeWords ⟨cv, Blake3.wordsLE ⟨blk.toArray⟩ 0 16, 0, blen.toUInt32, flg.toUInt32⟩)) := by
+      (valWords (nodeWords ⟨cv, Blake3.wordsLE ⟨blk.toArray⟩ 0 16, ctr, blen.toUInt32, flg.toUInt32⟩)) := by
   have hargs := hCv.cons (hB.cons (hLen.cons (hFlg.cons Has.nil)))
   refine Has.use hRcb hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
@@ -410,10 +1167,10 @@ theorem rootChunkBlk_has {defs : List Definition} {E : Env} {kLe32 kRcw kRcb : N
       have h16 := hgo 16 (Nat.le_refl 16)
       rw [List.take_of_length_le (by simp)] at h16
       exact h16.list
-    exact rootChunkWords_has hRcw cv (Blake3.wordsLE ⟨blk.toArray⟩ 0 16) blen flg
+    exact rootChunkWords_has hRcw cv (Blake3.wordsLE ⟨blk.toArray⟩ 0 16) ctr blen flg
       (Has.param (E := E0) (k := 0) rfl) hms (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
 
-theorem rootChunk_has {defs : List Definition} {E : Env}
+theorem rootChunkCtr_has {defs : List Definition} {E : Env}
     {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kRcw kRcb kRChunk : Nat}
     (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
     (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
@@ -424,28 +1181,31 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
     (hChain : defs[kChain]? = some (chainBlocksDef kCv kChain))
     (hRcw : defs[kRcw]? = some rootChunkWordsDef)
     (hRcb : defs[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (hRChunk : defs[kRChunk]? = some (rootChunkDef kRcw kRcb kPadWs kChain))
-    (key : Vector UInt32 8) (src : List UInt8) (n : Nat)
+    (hRChunk : defs[kRChunk]? = some (rootChunkCtrDef kRcw kRcb kPadWs kChain))
+    (key : Vector UInt32 8) (src : List UInt8) (n : Nat) (ctr : UInt64)
     (hn : n ≤ 1024) (hfit : n ≤ src.length) (flags : UInt8)
-    {eKey eSrc en eFlg : Expr}
+    {eKey eSrc en eCtr eFlg : Expr}
     (hKey : Has defs E eKey (valVec key)) (hSrc : Has defs E eSrc (valBytes src))
-    (hN : Has defs E en (.int n)) (hFlg : Has defs E eFlg (valU8 flags)) :
-    Has defs E (.use kRChunk (exprCons [eKey, eSrc, en, eFlg]))
-      (valWords (nodeWords (Blake3.chunkNode key flags.toUInt32 ⟨(src.take n).toArray⟩ 0))) := by
+    (hN : Has defs E en (.int n)) (hCtr : Has defs E eCtr (.int ctr.toNat))
+    (hFlg : Has defs E eFlg (valU8 flags)) :
+    Has defs E (.use kRChunk (exprCons [eKey, eSrc, en, eCtr, eFlg]))
+      (valWords (nodeWords (Blake3.chunkNode key flags.toUInt32 ⟨(src.take n).toArray⟩ ctr.toNat))) := by
   have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-  have hargs := hKey.cons (hSrc.cons (hN.cons (hFlg.cons Has.nil)))
+  have hargs := hKey.cons (hSrc.cons (hN.cons (hCtr.cons (hFlg.cons Has.nil))))
   refine Has.use hRChunk hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
-    simp only [rootChunkDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl | rfl
+    simp only [rootChunkCtrDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl | rfl
     · exact has_vec key
     · exact has_bytes_dyn src
     · simp [Kind.has]
+    · exact has_u64 ctr
     · exact has_u8 flags
-  · let E0 : Env := { params := [valVec key, valBytes src, .int n, valU8 flags], names := [] }
-    dsimp only [rootChunkDef]
+  · let E0 : Env := { params := [valVec key, valBytes src, .int n, .int ctr.toNat, valU8 flags], names := [] }
+    dsimp only [rootChunkCtrDef]
     have hsz : (ByteArray.mk (src.take n).toArray).size = n := by simp [ByteArray.size]; omega
-    rw [chunkNode_eq key flags.toUInt32 _ 0 n hsz]
+    rw [chunkNode_eq key flags.toUInt32 _ ctr.toNat n hsz]
+    have hcu : ctr.toNat.toUInt64 = ctr := by apply UInt64.toNat_inj.mp; simp [Nat.toUInt64]
     by_cases h64 : n = 64
     · subst h64
       have hc : Has defs E0 (.op .eq (.param 2) (.num 64)) (.bool true) :=
@@ -456,15 +1216,15 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
             (.list ((List.range 64).map fun (t : Nat) => .int ((0 : Nat) + t))) :=
           (Has.num 0).op (Has.num 64) (by decide)
         simpa [List.drop_zero] using (Has.param (E := E0) (k := 1) rfl).index hrng (slice_bytes (by omega) (by omega))
-      have hfl3 : Has defs E0 (.op .bitor (.param 3) (.num 3)) (valU8 (flags ||| 3)) :=
-        (Has.param (E := E0) (k := 3) rfl).op (Has.num 3)
+      have hfl3 : Has defs E0 (.op .bitor (.param 4) (.num 3)) (valU8 (flags ||| 3)) :=
+        (Has.param (E := E0) (k := 4) rfl).op (Has.num 3)
           (by simp only [Op.apply, valU8, show (0 : Int) ≤ flags.toNat by omega, Int.toNat_natCast]; rfl)
-      have hres := rootChunkBlk_has hLe32 hRcw hRcb key (by simp; omega) 64 (flags ||| 3)
+      have hres := rootChunkBlk_has hLe32 hRcw hRcb key (by simp; omega) ctr 64 (flags ||| 3)
         (Has.param (E := E0) (k := 0) rfl) hblk (Has.num 64) hfl3
       have hfeq : (flags ||| 3).toUInt32 =
           flags.toUInt32 ||| Blake3.CHUNK_START ||| Blake3.CHUNK_END := by
         apply UInt32.toNat_inj.mp; simp [Blake3.CHUNK_START, Blake3.CHUNK_END, Nat.or_assoc]
-      simpa [Blake3.blockCount, hfeq, E0] using hres
+      simpa [Blake3.blockCount, hfeq, hcu, E0] using hres
     · have hc1 : Has defs E0 (.op .eq (.param 2) (.num 64)) (.bool false) :=
         (Has.param (E := E0) (k := 2) rfl).op (Has.num 64)
           (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
@@ -480,11 +1240,11 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
         have hlen : Has defs E0 (.op .mod (.param 2) (.num 256)) (valU8 (UInt8.ofNat n)) :=
           (Has.param (E := E0) (k := 2) rfl).op (Has.num 256)
             (by simp only [Op.apply, show (0 : Int) < (256 : Nat) by decide, ite_true, fmod_nat, valU8]; rfl)
-        have hfl3 : Has defs E0 (.op .bitor (.param 3) (.num 3)) (valU8 (flags ||| 3)) :=
-          (Has.param (E := E0) (k := 3) rfl).op (Has.num 3)
+        have hfl3 : Has defs E0 (.op .bitor (.param 4) (.num 3)) (valU8 (flags ||| 3)) :=
+          (Has.param (E := E0) (k := 4) rfl).op (Has.num 3)
             (by simp only [Op.apply, valU8, show (0 : Int) ≤ flags.toNat by omega, Int.toNat_natCast]; rfl)
         have hres := rootChunkWords_has hRcw key (Blake3.wordsLE ⟨(src.take n).toArray⟩ 0 16)
-          (UInt8.ofNat n) (flags ||| 3) (Has.param (E := E0) (k := 0) rfl) hpad hlen hfl3
+          ctr (UInt8.ofNat n) (flags ||| 3) (Has.param (E := E0) (k := 0) rfl) hpad hlen hfl3
         have hk0 : (n - 1) / 64 = 0 := by omega
         have hbc1 : Blake3.blockCount n = 1 := by unfold Blake3.blockCount; omega
         have hleq : (UInt8.ofNat n).toUInt32 = n.toUInt32 := by
@@ -492,7 +1252,7 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
         have hfeq : (flags ||| 3).toUInt32 =
             flags.toUInt32 ||| Blake3.CHUNK_START ||| Blake3.CHUNK_END := by
           apply UInt32.toNat_inj.mp; simp [Blake3.CHUNK_START, Blake3.CHUNK_END, Nat.or_assoc]
-        simpa [hk0, hbc1, hleq, hfeq, E0] using hres
+        simpa [hk0, hbc1, hleq, hfeq, hcu, E0] using hres
       · have hc2 : Has defs E0 (.op .lt (.param 2) (.num 64)) (.bool false) :=
           (Has.param (E := E0) (k := 2) rfl).op (Has.num 64)
             (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
@@ -504,21 +1264,19 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
           have hs : Has defs E0 (.op .sub (.param 2) (.num 1)) (.int (n - 1 : Nat)) :=
             (Has.param (E := E0) (k := 2) rfl).op (Has.num 1) (by simp only [Op.apply]; congr 2; omega)
           exact hs.op (Has.num 64) (by simp only [Op.apply, show (0 : Int) < (64 : Nat) by decide, ite_true, fdiv_nat]; rfl)
-        have hf1 : Has defs E0 (.op .bitor (.param 3) (.num 1)) (valU8 (flags ||| 1)) :=
-          (Has.param (E := E0) (k := 3) rfl).op (Has.num 1)
+        have hf1 : Has defs E0 (.op .bitor (.param 4) (.num 1)) (valU8 (flags ||| 1)) :=
+          (Has.param (E := E0) (k := 4) rfl).op (Has.num 1)
             (by simp only [Op.apply, valU8, show (0 : Int) ≤ flags.toNat by omega, Int.toNat_natCast]; rfl)
-        have hch := chainBlocks_has hCvOk hChain key src 0 0 (flags ||| 1) flags k (by omega)
+        have hch := chainBlocks_has hCvOk hChain key src 0 ctr (flags ||| 1) flags k (by omega)
           (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-          (Has.num 0) hkExpr (Has.num 0) hf1 (Has.param (E := E0) (k := 3) rfl)
-        have hfold := chainSpec_eq_foldl key flags src 0 n 0 (by omega) k (by omega) (by omega)
-        rw [List.drop_zero] at hfold hch
-        have h0u : Nat.toUInt64 0 = 0 := rfl
-        rw [h0u] at hfold
+          (Has.num 0) hkExpr (Has.param (E := E0) (k := 3) rfl) hf1 (Has.param (E := E0) (k := 4) rfl)
+        have hfold := chainSpec_eq_foldl key flags src 0 n ctr.toNat (by omega) k (by omega) (by omega)
+        rw [List.drop_zero, hcu] at hfold; rw [List.drop_zero] at hch
         rw [hfold] at hch
         have h64k : Has defs E0 (.op .mul (.num 64) (.op .div (.op .sub (.param 2) (.num 1)) (.num 64))) (.int (64 * k : Nat)) :=
           (Has.num 64).op hkExpr (by simp only [Op.apply]; norm_cast)
-        have hf2 : Has defs E0 (.op .bitor (.param 3) (.num 2)) (valU8 (flags ||| 2)) :=
-          (Has.param (E := E0) (k := 3) rfl).op (Has.num 2)
+        have hf2 : Has defs E0 (.op .bitor (.param 4) (.num 2)) (valU8 (flags ||| 2)) :=
+          (Has.param (E := E0) (k := 4) rfl).op (Has.num 2)
             (by simp only [Op.apply, valU8, show (0 : Int) ≤ flags.toNat by omega, Int.toNat_natCast]; rfl)
         have hbc : Blake3.blockCount n = k + 1 := by unfold Blake3.blockCount; simp only [k]; omega
         have hfeq : (flags ||| 2).toUInt32 =
@@ -548,7 +1306,7 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
               (valBytes ((src.drop (64 * k)).take 64)) := by
             have h := (Has.param (E := E0) (k := 1) rfl).index hrng (slice_bytes (by omega) hfit64)
             rwa [Nat.add_sub_cancel_left] at h
-          have hres := rootChunkBlk_has hLe32 hRcw hRcb _ (by simp; omega) 64 (flags ||| 2)
+          have hres := rootChunkBlk_has hLe32 hRcw hRcb _ (by simp; omega) ctr 64 (flags ||| 2)
             hch hblk (Has.num 64) hf2
           have hwords : Blake3.wordsLE ⟨((src.drop (64 * k)).take 64).toArray⟩ 0 16 =
               Blake3.wordsLE ⟨(src.take n).toArray⟩ (64 * k) 16 := by
@@ -563,7 +1321,7 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
               simp [List.getElem_take, List.getElem_drop, Nat.add_assoc]
             rw [hb 0 (by omega), hb 1 (by omega), hb 2 (by omega), hb 3 (by omega)]
           have hlen64 : (64 : UInt8).toUInt32 = 64 := rfl
-          simpa [hwords, hrem64, hlen64, hfeq, h0u, E0, k] using hres
+          simpa [hwords, hrem64, hlen64, hfeq, hcu, E0, k] using hres
         · have hc3 : Has defs E0 (.op .eq (.op .mod (.param 2) (.num 64)) (.num 0)) (.bool false) :=
             hmod.op (Has.num 0) (by simp only [Op.apply]; rw [decide_eq_false (by intro h; injection h with hi; omega)])
           refine Has.ite hc3 ?_
@@ -577,7 +1335,7 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
               (valU8 (UInt8.ofNat (n - 64 * k))) :=
             hremExpr.op (Has.num 256)
               (by simp only [Op.apply, show (0 : Int) < (256 : Nat) by decide, ite_true, fmod_nat, valU8]; rfl)
-          have hres := rootChunkWords_has hRcw _ _ (UInt8.ofNat (n - 64 * k)) (flags ||| 2)
+          have hres := rootChunkWords_has hRcw _ _ ctr (UInt8.ofNat (n - 64 * k)) (flags ||| 2)
             hch hpad hlenExpr hf2
           have hwords : Blake3.wordsLE ⟨((src.drop (64 * k)).take (n - 64 * k)).toArray⟩ 0 16 =
               Blake3.wordsLE ⟨(src.take n).toArray⟩ (64 * k) 16 := by
@@ -595,7 +1353,7 @@ theorem rootChunk_has {defs : List Definition} {E : Env}
             rw [hb 0 (by omega), hb 1 (by omega), hb 2 (by omega), hb 3 (by omega)]
           have hleq : (UInt8.ofNat (n - 64 * k)).toUInt32 = (n - 64 * k).toUInt32 := by
             apply UInt32.toNat_inj.mp; simp [Nat.toUInt32]; omega
-          simpa [hwords, hleq, hfeq, h0u, E0, k] using hres
+          simpa [hwords, hleq, hfeq, hcu, E0, k] using hres
 
 theorem reduce4Root_treeGo {defs : List Definition} {E : Env}
     {m kRotr kG kRound kPerm kCw kParent kRp kRed4R : Nat}
@@ -687,7 +1445,7 @@ theorem reduce4Root_treeGo {defs : List Definition} {E : Env}
     rw [← h4m] at htop
     simpa [E0] using htop
 
-theorem sub4Root_has {defs : List Definition} {E : Env}
+theorem sub4RootCtr_has {defs : List Definition} {E : Env}
     {kRotr kG kRound kPerm kCw kParent kRp kRed4R kOut kSub : Nat}
     (hRotr : defs[kRotr]? = some rotr32Def)
     (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
@@ -695,7 +1453,7 @@ theorem sub4Root_has {defs : List Definition} {E : Env}
     (hParent : defs[kParent]? = some (parentCvDef kCw))
     (hRp : defs[kRp]? = some rootParentDef)
     (hRed4R : defs[kRed4R]? = some (reduce4RootDef kRp kParent))
-    (hSub : defs[kSub]? = some (sub4RootDef kRed4R kOut))
+    (hSub : defs[kSub]? = some (sub4RootCtrDef kRed4R kOut))
     (hOutOk : ∀ {E0 : Env} (key : Vector UInt32 8) (src4 : List UInt8), src4.length = 4096 →
       ∀ (ctr : UInt64) (flags : UInt8) {eK eS eC eF : Expr},
       Has defs E0 eK (valVec key) → Has defs E0 eS (valBytes src4) →
@@ -703,36 +1461,37 @@ theorem sub4Root_has {defs : List Definition} {E : Env}
       Has defs E0 (.use kOut (exprCons [eK, eS, eC, eF]))
         (valWords ((List.range 32).map fun k =>
           (chunkSpec key ((src4.drop (1024 * (k / 8))).take 1024) (ctr + UInt64.ofNat (k / 8)) flags)[k % 8]!)))
-    (key : Vector UInt32 8) (src : List UInt8) (hfit : 4096 ≤ src.length) (flags : UInt8)
-    {eKey eSrc eFlg : Expr}
+    (key : Vector UInt32 8) (baseCtr : UInt64) (src : List UInt8) (hfit : 4096 ≤ src.length) (flags : UInt8)
+    {eKey eSrc eCtr eFlg : Expr}
     (hKey : Has defs E eKey (valVec key)) (hSrc : Has defs E eSrc (valBytes (src.take 4096)))
-    (hFlg : Has defs E eFlg (valU8 flags)) :
-    Has defs E (.use kSub (exprCons [eKey, eSrc, eFlg]))
-      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 4))) := by
-  have hargs := hKey.cons (hSrc.cons (hFlg.cons Has.nil))
+    (hCtr : Has defs E eCtr (.int baseCtr.toNat)) (hFlg : Has defs E eFlg (valU8 flags)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg]))
+      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 4))) := by
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons Has.nil)))
   refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
-    simp only [sub4RootDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl
+    simp only [sub4RootCtrDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl
     · exact has_vec key
     · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 baseCtr
     · exact has_u8 flags
-  · let E0 : Env := { params := [valVec key, valBytes (src.take 4096), valU8 flags], names := [] }
-    dsimp only [sub4RootDef]
-    have hc4 := hOutOk key (src.take 4096) (by simp; omega) 0 flags
+  · let E0 : Env := { params := [valVec key, valBytes (src.take 4096), .int baseCtr.toNat, valU8 flags], names := [] }
+    dsimp only [sub4RootCtrDef]
+    have hc4 := hOutOk key (src.take 4096) (by simp; omega) baseCtr flags
       (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-      (Has.num 0) (Has.param (E := E0) (k := 2) rfl)
-    have hcw := chunksW_eq_treeGo_one key flags src 0 4 (by omega)
-    have h0u : Nat.toUInt64 0 = 0 := rfl
-    simp only [Nat.mul_zero, List.drop_zero, Nat.zero_add, h0u] at hcw
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    have hcw := chunksW_eq_treeGo_at key flags baseCtr.toNat src 0 4 (by omega)
+    have hcu : baseCtr.toNat.toUInt64 = baseCtr := by apply UInt64.toNat_inj.mp; simp [Nat.toUInt64]
+    simp only [Nat.mul_zero, List.drop_zero, Nat.add_zero, Nat.zero_add, hcu] at hcw
     rw [hcw] at hc4
-    have hc4' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .num 0, .param 2]))
-        (valWords (flatCVs 4 fun j => (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (1 * j) 1).cv)) := by
+    have hc4' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs 4 fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (1 * j) 1).cv)) := by
       simpa using hc4
     simpa [E0] using reduce4Root_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hRp hRed4R
-      key (allChunks key flags.toUInt32 src) flags (Has.param (E := E0) (k := 0) rfl) hc4' (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) flags (Has.param (E := E0) (k := 0) rfl) hc4' (Has.param (E := E0) (k := 3) rfl)
 
-theorem sub8Root_has {defs : List Definition} {E : Env}
+theorem sub8RootCtr_has {defs : List Definition} {E : Env}
     {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kRp kRed4R kBcast kStep kChain kOut kSub : Nat}
     (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
     (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
@@ -746,41 +1505,42 @@ theorem sub8Root_has {defs : List Definition} {E : Env}
     (hStep : defs[kStep]? = some (stepTDef 8 kCv))
     (hChain : defs[kChain]? = some (chainMidDef 8 kStep kChain false))
     (hOut : defs[kOut]? = some (chunksOutDef 8 false kBcast kStep kChain true))
-    (hSub : defs[kSub]? = some (sub8RootDef kRed4R kP4 kOut))
-    (key : Vector UInt32 8) (src : List UInt8) (hfit : 8192 ≤ src.length) (flags : UInt8)
-    {eKey eSrc eFlg : Expr}
+    (hSub : defs[kSub]? = some (sub8RootCtrDef kRed4R kP4 kOut))
+    (key : Vector UInt32 8) (baseCtr : UInt64) (src : List UInt8) (hfit : 8192 ≤ src.length) (flags : UInt8)
+    {eKey eSrc eCtr eFlg : Expr}
     (hKey : Has defs E eKey (valVec key)) (hSrc : Has defs E eSrc (valBytes (src.take 8192)))
-    (hFlg : Has defs E eFlg (valU8 flags)) :
-    Has defs E (.use kSub (exprCons [eKey, eSrc, eFlg]))
-      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 8))) := by
+    (hCtr : Has defs E eCtr (.int baseCtr.toNat)) (hFlg : Has defs E eFlg (valU8 flags)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg]))
+      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 8))) := by
   have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-  have hargs := hKey.cons (hSrc.cons (hFlg.cons Has.nil))
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons Has.nil)))
   refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
-    simp only [sub8RootDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl
+    simp only [sub8RootCtrDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl
     · exact has_vec key
     · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 baseCtr
     · exact has_u8 flags
-  · let E0 : Env := { params := [valVec key, valBytes (src.take 8192), valU8 flags], names := [] }
-    dsimp only [sub8RootDef]
+  · let E0 : Env := { params := [valVec key, valBytes (src.take 8192), .int baseCtr.toNat, valU8 flags], names := [] }
+    dsimp only [sub8RootCtrDef]
     have hc8 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
-      (src.take 8192) (by simp; omega) 0 flags
+      (src.take 8192) (by simp; omega) baseCtr flags
       (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-      (Has.num 0) (Has.param (E := E0) (k := 2) rfl)
-    have hcw := chunksW_eq_treeGo_one key flags src 0 8 (by omega)
-    have h0u : Nat.toUInt64 0 = 0 := rfl
-    simp only [Nat.mul_zero, List.drop_zero, Nat.zero_add, h0u] at hcw
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    have hcw := chunksW_eq_treeGo_at key flags baseCtr.toNat src 0 8 (by omega)
+    have hcu : baseCtr.toNat.toUInt64 = baseCtr := by apply UInt64.toNat_inj.mp; simp [Nat.toUInt64]
+    simp only [Nat.mul_zero, List.drop_zero, Nat.add_zero, Nat.zero_add, hcu] at hcw
     rw [hcw] at hc8
-    have hc8' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .num 0, .param 2]))
-        (valWords (flatCVs (2 * 4) fun j => (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (0 + 1 * j) 1).cv)) := by
+    have hc8' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 4) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (0 + 1 * j) 1).cv)) := by
       simpa using hc8
     have hp4 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc8' (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc8' (Has.param (E := E0) (k := 3) rfl)
     simpa [E0] using reduce4Root_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hRp hRed4R
-      key (allChunks key flags.toUInt32 src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 3) rfl)
 
-theorem sub16Root_has {defs : List Definition} {E : Env}
+theorem sub16RootCtr_has {defs : List Definition} {E : Env}
     {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kP8 kRp kRed4R kBcast kStep kChain kOut kSub : Nat}
     (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
     (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
@@ -795,43 +1555,44 @@ theorem sub16Root_has {defs : List Definition} {E : Env}
     (hStep : defs[kStep]? = some (stepTDef 16 kCv))
     (hChain : defs[kChain]? = some (chainMidDef 16 kStep kChain false))
     (hOut : defs[kOut]? = some (chunksOutDef 16 false kBcast kStep kChain false))
-    (hSub : defs[kSub]? = some (sub16RootDef kRed4R kP4 kP8 kOut))
-    (key : Vector UInt32 8) (src : List UInt8) (hfit : 16384 ≤ src.length) (flags : UInt8)
-    {eKey eSrc eFlg : Expr}
+    (hSub : defs[kSub]? = some (sub16RootCtrDef kRed4R kP4 kP8 kOut))
+    (key : Vector UInt32 8) (baseCtr : UInt64) (src : List UInt8) (hfit : 16384 ≤ src.length) (flags : UInt8)
+    {eKey eSrc eCtr eFlg : Expr}
     (hKey : Has defs E eKey (valVec key)) (hSrc : Has defs E eSrc (valBytes (src.take 16384)))
-    (hFlg : Has defs E eFlg (valU8 flags)) :
-    Has defs E (.use kSub (exprCons [eKey, eSrc, eFlg]))
-      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 16))) := by
+    (hCtr : Has defs E eCtr (.int baseCtr.toNat)) (hFlg : Has defs E eFlg (valU8 flags)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg]))
+      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 16))) := by
   have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-  have hargs := hKey.cons (hSrc.cons (hFlg.cons Has.nil))
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons Has.nil)))
   refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
-    simp only [sub16RootDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl
+    simp only [sub16RootCtrDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl
     · exact has_vec key
     · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 baseCtr
     · exact has_u8 flags
-  · let E0 : Env := { params := [valVec key, valBytes (src.take 16384), valU8 flags], names := [] }
-    dsimp only [sub16RootDef]
+  · let E0 : Env := { params := [valVec key, valBytes (src.take 16384), .int baseCtr.toNat, valU8 flags], names := [] }
+    dsimp only [sub16RootCtrDef]
     have hc16 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
-      (src.take 16384) (by simp; omega) 0 flags
+      (src.take 16384) (by simp; omega) baseCtr flags
       (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-      (Has.num 0) (Has.param (E := E0) (k := 2) rfl)
-    have hcw := chunksW_eq_treeGo_one key flags src 0 16 (by omega)
-    have h0u : Nat.toUInt64 0 = 0 := rfl
-    simp only [Nat.mul_zero, List.drop_zero, Nat.zero_add, h0u] at hcw
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    have hcw := chunksW_eq_treeGo_at key flags baseCtr.toNat src 0 16 (by omega)
+    have hcu : baseCtr.toNat.toUInt64 = baseCtr := by apply UInt64.toNat_inj.mp; simp [Nat.toUInt64]
+    simp only [Nat.mul_zero, List.drop_zero, Nat.add_zero, Nat.zero_add, hcu] at hcw
     rw [hcw] at hc16
-    have hc16' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .num 0, .param 2]))
-        (valWords (flatCVs (2 * 8) fun j => (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (0 + 1 * j) 1).cv)) := by
+    have hc16' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 8) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (0 + 1 * j) 1).cv)) := by
       simpa using hc16
     have hp8 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP8
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc16' (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc16' (Has.param (E := E0) (k := 3) rfl)
     have hp4 := parents_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 3) rfl)
     simpa [E0] using reduce4Root_treeGo (m := 4) ⟨2, rfl⟩ hRotr hG hRound hPerm hCw hParent hRp hRed4R
-      key (allChunks key flags.toUInt32 src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 3) rfl)
 
-theorem sub32Root_has {defs : List Definition} {E : Env}
+theorem sub32RootCtr_has {defs : List Definition} {E : Env}
     {kRotr kLe32 kG kRound kPerm kCw kCv kParent kP4 kP8 kP16 kRp kRed4R kBcast kStep kChain kOut kSub : Nat}
     (hRotr : defs[kRotr]? = some rotr32Def) (hLe32 : defs[kLe32]? = some le32Def)
     (hG : defs[kG]? = some (gDef kRotr)) (hRound : defs[kRound]? = some (roundDef kG))
@@ -847,43 +1608,44 @@ theorem sub32Root_has {defs : List Definition} {E : Env}
     (hStep : defs[kStep]? = some (stepTDef 32 kCv))
     (hChain : defs[kChain]? = some (chainMidDef 32 kStep kChain false))
     (hOut : defs[kOut]? = some (chunksOutDef 32 false kBcast kStep kChain false))
-    (hSub : defs[kSub]? = some (sub32RootDef kRed4R kP4 kP8 kP16 kOut))
-    (key : Vector UInt32 8) (src : List UInt8) (hfit : 32768 ≤ src.length) (flags : UInt8)
-    {eKey eSrc eFlg : Expr}
+    (hSub : defs[kSub]? = some (sub32RootCtrDef kRed4R kP4 kP8 kP16 kOut))
+    (key : Vector UInt32 8) (baseCtr : UInt64) (src : List UInt8) (hfit : 32768 ≤ src.length) (flags : UInt8)
+    {eKey eSrc eCtr eFlg : Expr}
     (hKey : Has defs E eKey (valVec key)) (hSrc : Has defs E eSrc (valBytes (src.take 32768)))
-    (hFlg : Has defs E eFlg (valU8 flags)) :
-    Has defs E (.use kSub (exprCons [eKey, eSrc, eFlg]))
-      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 32))) := by
+    (hCtr : Has defs E eCtr (.int baseCtr.toNat)) (hFlg : Has defs E eFlg (valU8 flags)) :
+    Has defs E (.use kSub (exprCons [eKey, eSrc, eCtr, eFlg]))
+      (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 32))) := by
   have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-  have hargs := hKey.cons (hSrc.cons (hFlg.cons Has.nil))
+  have hargs := hKey.cons (hSrc.cons (hCtr.cons (hFlg.cons Has.nil)))
   refine Has.use hSub hargs rfl ?_ (fun _ h => nomatch h) ?_
   · intro p hp
-    simp only [sub32RootDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl
+    simp only [sub32RootCtrDef, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl
     · exact has_vec key
     · exact has_bytes_fixed (by simp; omega)
+    · exact has_u64 baseCtr
     · exact has_u8 flags
-  · let E0 : Env := { params := [valVec key, valBytes (src.take 32768), valU8 flags], names := [] }
-    dsimp only [sub32RootDef]
+  · let E0 : Env := { params := [valVec key, valBytes (src.take 32768), .int baseCtr.toNat, valU8 flags], names := [] }
+    dsimp only [sub32RootCtrDef]
     have hc32 := chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hBcast) hStep hChain hOut key
-      (src.take 32768) (by simp; omega) 0 flags
+      (src.take 32768) (by simp; omega) baseCtr flags
       (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-      (Has.num 0) (Has.param (E := E0) (k := 2) rfl)
-    have hcw := chunksW_eq_treeGo_one key flags src 0 32 (by omega)
-    have h0u : Nat.toUInt64 0 = 0 := rfl
-    simp only [Nat.mul_zero, List.drop_zero, Nat.zero_add, h0u] at hcw
+      (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 3) rfl)
+    have hcw := chunksW_eq_treeGo_at key flags baseCtr.toNat src 0 32 (by omega)
+    have hcu : baseCtr.toNat.toUInt64 = baseCtr := by apply UInt64.toNat_inj.mp; simp [Nat.toUInt64]
+    simp only [Nat.mul_zero, List.drop_zero, Nat.add_zero, Nat.zero_add, hcu] at hcw
     rw [hcw] at hc32
-    have hc32' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .num 0, .param 2]))
-        (valWords (flatCVs (2 * 16) fun j => (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (0 + 1 * j) 1).cv)) := by
+    have hc32' : Has defs E0 (.use kOut (exprCons [.param 0, .param 1, .param 2, .param 3]))
+        (valWords (flatCVs (2 * 16) fun j => (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (0 + 1 * j) 1).cv)) := by
       simpa using hc32
     have hp16 := parents_treeGo (m := 1) ⟨0, rfl⟩ hRotr hG hRound hPerm hCw hParent hP16
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc32' (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hc32' (Has.param (E := E0) (k := 3) rfl)
     have hp8 := parents_treeGo (m := 2) ⟨1, rfl⟩ hRotr hG hRound hPerm hCw hParent hP8
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp16 (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp16 (Has.param (E := E0) (k := 3) rfl)
     have hp4 := parents_treeGo (m := 4) ⟨2, rfl⟩ hRotr hG hRound hPerm hCw hParent hP4
-      key (allChunks key flags.toUInt32 src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 flags (Has.param (E := E0) (k := 0) rfl) hp8 (Has.param (E := E0) (k := 3) rfl)
     simpa [E0] using reduce4Root_treeGo (m := 8) ⟨3, rfl⟩ hRotr hG hRound hPerm hCw hParent hRp hRed4R
-      key (allChunks key flags.toUInt32 src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 2) rfl)
+      key (allChunksAt key flags.toUInt32 baseCtr.toNat src) flags (Has.param (E := E0) (k := 0) rfl) (by simpa using hp4) (Has.param (E := E0) (k := 3) rfl)
 
 private theorem has_slice0_fixed {defs : List Definition} {E0 : Env} {src : List UInt8} {w : Nat}
     (hfit : w ≤ src.length) (hP1 : Has defs E0 (.param 1) (valBytes src)) :
@@ -895,7 +1657,7 @@ private theorem has_slice0_fixed {defs : List Definition} {E0 : Env} {src : List
     congr 1
   simpa [List.drop_zero] using hP1.index hrng (slice_bytes (by omega) (by omega))
 
-theorem rootAtAvx512_has {defs : List Definition}
+theorem rootAtCtrAvx512_has {defs : List Definition}
     {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
      kP4 kP8 kP16 kRed4 kB4 kS4 kC4 kO4 kSub4 kB16 kS16 kC16 kO16 kSub16
      kB32 kS32 kC32 kO32 kSub32 kTree
@@ -925,43 +1687,44 @@ theorem rootAtAvx512_has {defs : List Definition}
     (hC32 : defs[kC32]? = some (chainMidDef 32 kS32 kC32 false))
     (hO32 : defs[kO32]? = some (chunksOutDef 32 false kB32 kS32 kC32 false))
     (hSub32 : defs[kSub32]? = some (sub32Def kRed4 kP4 kP8 kP16 kO32))
-    (hTree : defs[kTree]? = some (treeAtAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
+    (hTree : defs[kTree]? = some (treeAtCtrAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
     (hRp : defs[kRp]? = some rootParentDef)
     (hRcw : defs[kRcw]? = some rootChunkWordsDef)
     (hRcb : defs[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (hRChunk : defs[kRChunk]? = some (rootChunkDef kRcw kRcb kPadWs kChain))
+    (hRChunk : defs[kRChunk]? = some (rootChunkCtrDef kRcw kRcb kPadWs kChain))
     (hRed4R : defs[kRed4R]? = some (reduce4RootDef kRp kParent))
-    (hSub4R : defs[kSub4R]? = some (sub4RootDef kRed4R kO4))
-    (hSub16R : defs[kSub16R]? = some (sub16RootDef kRed4R kP4 kP8 kO16))
-    (hSub32R : defs[kSub32R]? = some (sub32RootDef kRed4R kP4 kP8 kP16 kO32))
-    (hRoot : defs[kRoot]? = some (rootAtAvx512Def kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot))
-    (key : Vector UInt32 8) (src : List UInt8) (flags : UInt8) :
+    (hSub4R : defs[kSub4R]? = some (sub4RootCtrDef kRed4R kO4))
+    (hSub16R : defs[kSub16R]? = some (sub16RootCtrDef kRed4R kP4 kP8 kO16))
+    (hSub32R : defs[kSub32R]? = some (sub32RootCtrDef kRed4R kP4 kP8 kP16 kO32))
+    (hRoot : defs[kRoot]? = some (rootAtCtrAvx512Def kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot))
+    (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8) :
     ∀ lim, (lim = 0 ∨ ∃ k, lim = 1024 * 2 ^ k - 1) →
-    ∀ {E : Env} {eKey eSrc en eLim eFlg : Expr},
+    ∀ {E : Env} {eKey eSrc en eLim eCtr eFlg : Expr},
       (lim = 0 → src.length ≤ 1024) → (lim ≠ 0 → src.length ≤ lim + 1) →
       Has defs E eKey (valVec key) → Has defs E eSrc (valBytes src) →
       Has defs E en (.int src.length) → Has defs E eLim (.int lim) →
-      Has defs E eFlg (valU8 flags) →
-      Has defs E (.use kRoot (exprCons [eKey, eSrc, en, eLim, eFlg]))
-        (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+      Has defs E eCtr (.int baseCtr.toNat) → Has defs E eFlg (valU8 flags) →
+      Has defs E (.use kRoot (exprCons [eKey, eSrc, en, eLim, eCtr, eFlg]))
+        (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
           (max 1 ((src.length + 1023) / 1024))))) := by
   intro lim
   induction lim using Nat.strongRecOn with
   | ind lim ih =>
-    intro hPow E eKey eSrc en eLim eFlg h0 hnz hKey hSrc hN hLim hFlg
+    intro hPow E eKey eSrc en eLim eCtr eFlg h0 hnz hKey hSrc hN hLim hCtr hFlg
     have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-    have hargs := hKey.cons (hSrc.cons (hN.cons (hLim.cons (hFlg.cons Has.nil))))
+    have hargs := hKey.cons (hSrc.cons (hN.cons (hLim.cons (hCtr.cons (hFlg.cons Has.nil)))))
     refine Has.use hRoot hargs rfl ?_ (fun _ h => nomatch h) ?_
     · intro p hp
-      simp only [rootAtAvx512Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl | rfl | rfl
+      simp only [rootAtCtrAvx512Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl
       · exact has_vec key
       · exact has_bytes_dyn src
       · simp [Kind.has]
       · simp [Kind.has]
+      · exact has_u64 baseCtr
       · exact has_u8 flags
-    · let E0 : Env := { params := [valVec key, valBytes src, .int src.length, .int lim, valU8 flags], names := [] }
-      dsimp only [rootAtAvx512Def]
+    · let E0 : Env := { params := [valVec key, valBytes src, .int src.length, .int lim, .int baseCtr.toNat, valU8 flags], names := [] }
+      dsimp only [rootAtCtrAvx512Def]
       by_cases hbase : src.length ≤ 1024 ∨ lim = 0
       · have hle1024 : src.length ≤ 1024 := by rcases hbase with h | h; exact h; exact h0 h
         have hcond : Has defs E0 (.op .or (.op .le (.param 2) (.num 1024)) (.op .eq (.param 3) (.num 0))) (.bool true) := by
@@ -975,14 +1738,15 @@ theorem rootAtAvx512_has {defs : List Definition}
             · simp [h]
           rw [← htr]; exact has_or ha hb
         refine Has.ite hcond ?_
-        have hrc := rootChunk_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hRcw hRcb hRChunk
-          key src src.length hle1024 (Nat.le_refl _) flags
+        have hrc := rootChunkCtr_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hRcw hRcb hRChunk
+          key src src.length baseCtr hle1024 (Nat.le_refl _) flags
           (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
           (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 4) rfl)
-        have hleaf : Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+          (Has.param (E := E0) (k := 5) rfl)
+        have hleaf : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
             (max 1 ((src.length + 1023) / 1024)) =
-            Blake3.chunkNode key flags.toUInt32 ⟨(src.take src.length).toArray⟩ 0 := by
-          have h1 := leaf_treeGo_eq key flags.toUInt32 src 0 src.length hle1024 (by omega) (Or.inr (by omega)) (Or.inr rfl)
+            Blake3.chunkNode key flags.toUInt32 ⟨(src.take src.length).toArray⟩ baseCtr.toNat := by
+          have h1 := leaf_treeGo_at key flags.toUInt32 baseCtr.toNat src 0 src.length hle1024 (by omega) (Or.inr (by omega)) (Or.inr rfl)
           simpa using h1.symm
         rw [hleaf]; simpa [E0] using hrc
       · have hgt1024 : 1024 < src.length := by omega
@@ -1001,9 +1765,9 @@ theorem rootAtAvx512_has {defs : List Definition}
             (Has.param (E := E0) (k := 2) rfl).op (Has.num 32768) (by simp only [Op.apply, h32]; rfl)
           refine Has.ite hc32 ?_
           have hsl := has_slice0_fixed (defs := defs) (w := 32768) (by omega) (Has.param (E := E0) (k := 1) rfl)
-          have hs := sub32Root_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hP16 hRp hRed4R
-            hB32 hS32 hC32 hO32 hSub32R key src (by omega) flags
-            (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl)
+          have hs := sub32RootCtr_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hP16 hRp hRed4R
+            hB32 hS32 hC32 hO32 hSub32R key baseCtr src (by omega) flags
+            (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
           have hcnt : max 1 ((src.length + 1023) / 1024) = 32 := by omega
           rw [hcnt]; simpa [E0] using hs
         · have hc32 : Has defs E0 (.op .eq (.param 2) (.num 32768)) (.bool false) :=
@@ -1015,9 +1779,9 @@ theorem rootAtAvx512_has {defs : List Definition}
               (Has.param (E := E0) (k := 2) rfl).op (Has.num 16384) (by simp only [Op.apply, h16]; rfl)
             refine Has.ite hc16 ?_
             have hsl := has_slice0_fixed (defs := defs) (w := 16384) (by omega) (Has.param (E := E0) (k := 1) rfl)
-            have hs := sub16Root_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hRp hRed4R
-              hB16 hS16 hC16 hO16 hSub16R key src (by omega) flags
-              (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl)
+            have hs := sub16RootCtr_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hP8 hRp hRed4R
+              hB16 hS16 hC16 hO16 hSub16R key baseCtr src (by omega) flags
+              (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
             have hcnt : max 1 ((src.length + 1023) / 1024) = 16 := by omega
             rw [hcnt]; simpa [E0] using hs
           · have hc16 : Has defs E0 (.op .eq (.param 2) (.num 16384)) (.bool false) :=
@@ -1029,11 +1793,11 @@ theorem rootAtAvx512_has {defs : List Definition}
                 (Has.param (E := E0) (k := 2) rfl).op (Has.num 4096) (by simp only [Op.apply, h4]; rfl)
               refine Has.ite hc4 ?_
               have hsl := has_slice0_fixed (defs := defs) (w := 4096) (by omega) (Has.param (E := E0) (k := 1) rfl)
-              have hs := sub4Root_has hRotr hG hRound hPerm hCw hParent hRp hRed4R hSub4R
+              have hs := sub4RootCtr_has hRotr hG hRound hPerm hCw hParent hRp hRed4R hSub4R
                 (fun k s4 hs4 ctr fl eK eS eC eF hK hS hC hF =>
                   chunks4hOut_has_ok hCvOk hB4 hS4 hC4 hO4 k s4 hs4 ctr fl hK hS hC hF)
-                key src (by omega) flags
-                (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl)
+                key baseCtr src (by omega) flags
+                (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
               have hcnt : max 1 ((src.length + 1023) / 1024) = 4 := by omega
               rw [hcnt]; simpa [E0] using hs
             · have hc4 : Has defs E0 (.op .eq (.param 2) (.num 4096)) (.bool false) :=
@@ -1062,7 +1826,8 @@ theorem rootAtAvx512_has {defs : List Definition}
                 refine Has.ite hc5 ?_
                 exact ih (lim / 2) hhalfLt hhalfPow (by have := Nat.two_pow_pos k'; omega) (fun _ => hleCut)
                   (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                  (Has.param (E := E0) (k := 2) rfl) hhalfE (Has.param (E := E0) (k := 4) rfl)
+                  (Has.param (E := E0) (k := 2) rfl) hhalfE
+                  (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
               · have hc5 : Has defs E0 (.op .le (.param 2) (.op .add (.op .div (.param 3) (.num 2)) (.num 1))) (.bool false) :=
                   (Has.param (E := E0) (k := 2) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
                 refine Has.ite hc5 ?_
@@ -1073,41 +1838,40 @@ theorem rootAtAvx512_has {defs : List Definition}
                 have hsubE : Has defs E0 (.op .sub (.param 2) (.op .add (.op .div (.param 3) (.num 2)) (.num 1)))
                     (.int (src.length - (lim / 2 + 1) : Nat)) :=
                   (Has.param (E := E0) (k := 2) rfl).op hcutE (by simp only [Op.apply]; congr 2; omega)
-                have hL := treeAtAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
+                have hL := treeAtCtrAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
                   hChain hChunk hParent hP4 hP8 hP16 hRed4 hB4 hS4 hC4 hO4 hSub4
                   hB16 hS16 hC16 hO16 hSub16 hB32 hS32 hC32 hO32 hSub32 hTree
-                  key src flags (lim / 2) hhalfPow 0 (lim / 2 + 1) 0 (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                  key src baseCtr flags (lim / 2) hhalfPow 0 (lim / 2 + 1) (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
                   (Or.inl ⟨by omega, by omega⟩) (Or.inl (by omega))
                   (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                  (Has.num 0) hcutE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.num 0)
+                  (Has.num 0) hcutE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
                 have hcutE' : Has defs E0 (.op .add (.op .div (.param 3) (.num 2)) (.num 1)) (.int (1024 * 2 ^ k' : Nat)) := by
                   rwa [hcut] at hcutE
-                have hR := treeAtAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
+                have hR := treeAtCtrAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
                   hChain hChunk hParent hP4 hP8 hP16 hRed4 hB4 hS4 hC4 hO4 hSub4
                   hB16 hS16 hC16 hO16 hSub16 hB32 hS32 hC32 hO32 hSub32 hTree
-                  key src flags (lim / 2) hhalfPow (2 ^ k') (src.length - (lim / 2 + 1)) 0 (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                  key src baseCtr flags (lim / 2) hhalfPow (2 ^ k') (src.length - (lim / 2 + 1)) (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
                   (Or.inr (by omega)) (Or.inl (by omega))
                   (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                  hcutE' hsubE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.num 0)
+                  hcutE' hsubE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
                 have hLcnt : max 1 ((lim / 2 + 1 + 1023) / 1024) = 2 ^ k' := by
                   have := Nat.two_pow_pos k'; omega
                 have hRcnt : max 1 ((src.length - (lim / 2 + 1) + 1023) / 1024) =
                     max 1 ((src.length + 1023) / 1024) - 2 ^ k' := by
                   have := Nat.two_pow_pos k'; omega
-                rw [hLcnt, nodeCv_zero] at hL
-                rw [hRcnt, nodeCv_zero] at hR
+                rw [hLcnt] at hL; rw [hRcnt] at hR
                 have hp := rootParent_has hRp key _ _ flags
-                  (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 4) rfl)
-                have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+                  (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 5) rfl)
+                have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
                     (max 1 ((src.length + 1023) / 1024)) =
                     Blake3.parentNode key flags.toUInt32
-                      (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 (2 ^ k')).cv
-                      (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (0 + 2 ^ k')
+                      (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 (2 ^ k')).cv
+                      (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (0 + 2 ^ k')
                         (max 1 ((src.length + 1023) / 1024) - 2 ^ k')).cv := by
                   rw [Blake3.tree.go, dite_eq_right hgt1]; simp only [hlc]
                 rw [hgoEq]; simpa [E0] using hp
 
-theorem rootAtArm64_has {defs : List Definition}
+theorem rootAtCtrArm64_has {defs : List Definition}
     {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
      kP4 kRed4 kB4 kS4 kC4 kO4 kSub4 kB8 kS8 kC8 kO8 kSub8 kTree
      kRp kRcw kRcb kRChunk kRed4R kSub4R kSub8R kRoot : Nat}
@@ -1130,42 +1894,43 @@ theorem rootAtArm64_has {defs : List Definition}
     (hC8 : defs[kC8]? = some (chainMidDef 8 kS8 kC8 false))
     (hO8 : defs[kO8]? = some (chunksOutDef 8 false kB8 kS8 kC8 true))
     (hSub8 : defs[kSub8]? = some (sub8Def kRed4 kP4 kO8))
-    (hTree : defs[kTree]? = some (treeAtArm64Def kChunk kParent kSub4 kSub8 kTree))
+    (hTree : defs[kTree]? = some (treeAtCtrArm64Def kChunk kParent kSub4 kSub8 kTree))
     (hRp : defs[kRp]? = some rootParentDef)
     (hRcw : defs[kRcw]? = some rootChunkWordsDef)
     (hRcb : defs[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (hRChunk : defs[kRChunk]? = some (rootChunkDef kRcw kRcb kPadWs kChain))
+    (hRChunk : defs[kRChunk]? = some (rootChunkCtrDef kRcw kRcb kPadWs kChain))
     (hRed4R : defs[kRed4R]? = some (reduce4RootDef kRp kParent))
-    (hSub4R : defs[kSub4R]? = some (sub4RootDef kRed4R kO4))
-    (hSub8R : defs[kSub8R]? = some (sub8RootDef kRed4R kP4 kO8))
-    (hRoot : defs[kRoot]? = some (rootAtArm64Def kRChunk kRp kSub4R kSub8R kTree kRoot))
-    (key : Vector UInt32 8) (src : List UInt8) (flags : UInt8) :
+    (hSub4R : defs[kSub4R]? = some (sub4RootCtrDef kRed4R kO4))
+    (hSub8R : defs[kSub8R]? = some (sub8RootCtrDef kRed4R kP4 kO8))
+    (hRoot : defs[kRoot]? = some (rootAtCtrArm64Def kRChunk kRp kSub4R kSub8R kTree kRoot))
+    (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8) :
     ∀ lim, (lim = 0 ∨ ∃ k, lim = 1024 * 2 ^ k - 1) →
-    ∀ {E : Env} {eKey eSrc en eLim eFlg : Expr},
+    ∀ {E : Env} {eKey eSrc en eLim eCtr eFlg : Expr},
       (lim = 0 → src.length ≤ 1024) → (lim ≠ 0 → src.length ≤ lim + 1) →
       Has defs E eKey (valVec key) → Has defs E eSrc (valBytes src) →
       Has defs E en (.int src.length) → Has defs E eLim (.int lim) →
-      Has defs E eFlg (valU8 flags) →
-      Has defs E (.use kRoot (exprCons [eKey, eSrc, en, eLim, eFlg]))
-        (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+      Has defs E eCtr (.int baseCtr.toNat) → Has defs E eFlg (valU8 flags) →
+      Has defs E (.use kRoot (exprCons [eKey, eSrc, en, eLim, eCtr, eFlg]))
+        (valWords (nodeWords (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
           (max 1 ((src.length + 1023) / 1024))))) := by
   intro lim
   induction lim using Nat.strongRecOn with
   | ind lim ih =>
-    intro hPow E eKey eSrc en eLim eFlg h0 hnz hKey hSrc hN hLim hFlg
+    intro hPow E eKey eSrc en eLim eCtr eFlg h0 hnz hKey hSrc hN hLim hCtr hFlg
     have hCvOk : CompressCvOk defs kCv := compress_cv_wrap_ok hRotr hLe32 hG hRound hPerm hCw hCv
-    have hargs := hKey.cons (hSrc.cons (hN.cons (hLim.cons (hFlg.cons Has.nil))))
+    have hargs := hKey.cons (hSrc.cons (hN.cons (hLim.cons (hCtr.cons (hFlg.cons Has.nil)))))
     refine Has.use hRoot hargs rfl ?_ (fun _ h => nomatch h) ?_
     · intro p hp
-      simp only [rootAtArm64Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl | rfl | rfl
+      simp only [rootAtCtrArm64Def, List.zip, List.zipWith, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl
       · exact has_vec key
       · exact has_bytes_dyn src
       · simp [Kind.has]
       · simp [Kind.has]
+      · exact has_u64 baseCtr
       · exact has_u8 flags
-    · let E0 : Env := { params := [valVec key, valBytes src, .int src.length, .int lim, valU8 flags], names := [] }
-      dsimp only [rootAtArm64Def]
+    · let E0 : Env := { params := [valVec key, valBytes src, .int src.length, .int lim, .int baseCtr.toNat, valU8 flags], names := [] }
+      dsimp only [rootAtCtrArm64Def]
       by_cases hbase : src.length ≤ 1024 ∨ lim = 0
       · have hle1024 : src.length ≤ 1024 := by rcases hbase with h | h; exact h; exact h0 h
         have hcond : Has defs E0 (.op .or (.op .le (.param 2) (.num 1024)) (.op .eq (.param 3) (.num 0))) (.bool true) := by
@@ -1179,14 +1944,15 @@ theorem rootAtArm64_has {defs : List Definition}
             · simp [h]
           rw [← htr]; exact has_or ha hb
         refine Has.ite hcond ?_
-        have hrc := rootChunk_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hRcw hRcb hRChunk
-          key src src.length hle1024 (Nat.le_refl _) flags
+        have hrc := rootChunkCtr_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hRcw hRcb hRChunk
+          key src src.length baseCtr hle1024 (Nat.le_refl _) flags
           (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
           (Has.param (E := E0) (k := 2) rfl) (Has.param (E := E0) (k := 4) rfl)
-        have hleaf : Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+          (Has.param (E := E0) (k := 5) rfl)
+        have hleaf : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
             (max 1 ((src.length + 1023) / 1024)) =
-            Blake3.chunkNode key flags.toUInt32 ⟨(src.take src.length).toArray⟩ 0 := by
-          have h1 := leaf_treeGo_eq key flags.toUInt32 src 0 src.length hle1024 (by omega) (Or.inr (by omega)) (Or.inr rfl)
+            Blake3.chunkNode key flags.toUInt32 ⟨(src.take src.length).toArray⟩ baseCtr.toNat := by
+          have h1 := leaf_treeGo_at key flags.toUInt32 baseCtr.toNat src 0 src.length hle1024 (by omega) (Or.inr (by omega)) (Or.inr rfl)
           simpa using h1.symm
         rw [hleaf]; simpa [E0] using hrc
       · have hgt1024 : 1024 < src.length := by omega
@@ -1205,9 +1971,9 @@ theorem rootAtArm64_has {defs : List Definition}
             (Has.param (E := E0) (k := 2) rfl).op (Has.num 8192) (by simp only [Op.apply, h8]; rfl)
           refine Has.ite hc8 ?_
           have hsl := has_slice0_fixed (defs := defs) (w := 8192) (by omega) (Has.param (E := E0) (k := 1) rfl)
-          have hs := sub8Root_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hRp hRed4R
-            hB8 hS8 hC8 hO8 hSub8R key src (by omega) flags
-            (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl)
+          have hs := sub8RootCtr_has hRotr hLe32 hG hRound hPerm hCw hCv hParent hP4 hRp hRed4R
+            hB8 hS8 hC8 hO8 hSub8R key baseCtr src (by omega) flags
+            (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
           have hcnt : max 1 ((src.length + 1023) / 1024) = 8 := by omega
           rw [hcnt]; simpa [E0] using hs
         · have hc8 : Has defs E0 (.op .eq (.param 2) (.num 8192)) (.bool false) :=
@@ -1219,11 +1985,11 @@ theorem rootAtArm64_has {defs : List Definition}
               (Has.param (E := E0) (k := 2) rfl).op (Has.num 4096) (by simp only [Op.apply, h4]; rfl)
             refine Has.ite hc4 ?_
             have hsl := has_slice0_fixed (defs := defs) (w := 4096) (by omega) (Has.param (E := E0) (k := 1) rfl)
-            have hs := sub4Root_has hRotr hG hRound hPerm hCw hParent hRp hRed4R hSub4R
+            have hs := sub4RootCtr_has hRotr hG hRound hPerm hCw hParent hRp hRed4R hSub4R
               (fun k s4 hs4 ctr fl eK eS eC eF hK hS hC hF =>
                 chunksOut_has_ok (by decide) hCvOk (bcastList_ok (by decide) hB4) hS4 hC4 hO4 k s4 hs4 ctr fl hK hS hC hF)
-              key src (by omega) flags
-              (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl)
+              key baseCtr src (by omega) flags
+              (Has.param (E := E0) (k := 0) rfl) hsl (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
             have hcnt : max 1 ((src.length + 1023) / 1024) = 4 := by omega
             rw [hcnt]; simpa [E0] using hs
           · have hc4 : Has defs E0 (.op .eq (.param 2) (.num 4096)) (.bool false) :=
@@ -1252,7 +2018,8 @@ theorem rootAtArm64_has {defs : List Definition}
               refine Has.ite hc5 ?_
               exact ih (lim / 2) hhalfLt hhalfPow (by have := Nat.two_pow_pos k'; omega) (fun _ => hleCut)
                 (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                (Has.param (E := E0) (k := 2) rfl) hhalfE (Has.param (E := E0) (k := 4) rfl)
+                (Has.param (E := E0) (k := 2) rfl) hhalfE
+                (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
             · have hc5 : Has defs E0 (.op .le (.param 2) (.op .add (.op .div (.param 3) (.num 2)) (.num 1))) (.bool false) :=
                 (Has.param (E := E0) (k := 2) rfl).op hcutE (by simp only [Op.apply]; rw [decide_eq_false (by omega)])
               refine Has.ite hc5 ?_
@@ -1263,51 +2030,51 @@ theorem rootAtArm64_has {defs : List Definition}
               have hsubE : Has defs E0 (.op .sub (.param 2) (.op .add (.op .div (.param 3) (.num 2)) (.num 1)))
                   (.int (src.length - (lim / 2 + 1) : Nat)) :=
                 (Has.param (E := E0) (k := 2) rfl).op hcutE (by simp only [Op.apply]; congr 2; omega)
-              have hL := treeAtArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
+              have hL := treeAtCtrArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
                 hChain hChunk hParent hP4 hRed4 hB4 hS4 hC4 hO4 hSub4 hB8 hS8 hC8 hO8 hSub8 hTree
-                key src flags (lim / 2) hhalfPow 0 (lim / 2 + 1) 0 (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                key src baseCtr flags (lim / 2) hhalfPow 0 (lim / 2 + 1) (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
                 (Or.inl ⟨by omega, by omega⟩) (Or.inl (by omega))
                 (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                (Has.num 0) hcutE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.num 0)
+                (Has.num 0) hcutE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
               have hcutE' : Has defs E0 (.op .add (.op .div (.param 3) (.num 2)) (.num 1)) (.int (1024 * 2 ^ k' : Nat)) := by
                 rwa [hcut] at hcutE
-              have hR := treeAtArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
+              have hR := treeAtCtrArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs
                 hChain hChunk hParent hP4 hRed4 hB4 hS4 hC4 hO4 hSub4 hB8 hS8 hC8 hO8 hSub8 hTree
-                key src flags (lim / 2) hhalfPow (2 ^ k') (src.length - (lim / 2 + 1)) 0 (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
+                key src baseCtr flags (lim / 2) hhalfPow (2 ^ k') (src.length - (lim / 2 + 1)) (by have := Nat.two_pow_pos k'; omega) (by omega) (by omega)
                 (Or.inr (by omega)) (Or.inl (by omega))
                 (Has.param (E := E0) (k := 0) rfl) (Has.param (E := E0) (k := 1) rfl)
-                hcutE' hsubE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.num 0)
+                hcutE' hsubE hhalfE (Has.param (E := E0) (k := 4) rfl) (Has.param (E := E0) (k := 5) rfl)
               have hLcnt : max 1 ((lim / 2 + 1 + 1023) / 1024) = 2 ^ k' := by
                 have := Nat.two_pow_pos k'; omega
               have hRcnt : max 1 ((src.length - (lim / 2 + 1) + 1023) / 1024) =
                   max 1 ((src.length + 1023) / 1024) - 2 ^ k' := by
                 have := Nat.two_pow_pos k'; omega
-              rw [hLcnt, nodeCv_zero] at hL
-              rw [hRcnt, nodeCv_zero] at hR
+              rw [hLcnt] at hL; rw [hRcnt] at hR
               have hp := rootParent_has hRp key _ _ flags
-                (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 4) rfl)
-              have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0
+                (Has.param (E := E0) (k := 0) rfl) hL hR (Has.param (E := E0) (k := 5) rfl)
+              have hgoEq : Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0
                   (max 1 ((src.length + 1023) / 1024)) =
                   Blake3.parentNode key flags.toUInt32
-                    (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) 0 (2 ^ k')).cv
-                    (Blake3.tree.go key flags.toUInt32 (allChunks key flags.toUInt32 src) (0 + 2 ^ k')
+                    (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) 0 (2 ^ k')).cv
+                    (Blake3.tree.go key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src) (0 + 2 ^ k')
                       (max 1 ((src.length + 1023) / 1024) - 2 ^ k')).cv := by
                 rw [Blake3.tree.go, dite_eq_right hgt1]; simp only [hlc]
               rw [hgoEq]; simpa [E0] using hp
 
-private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
-    {needs : List String} {kRoot kTop : Nat}
+private theorem blake3_subtree_verified_of {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {needs : List String} {kTree kTop : Nat}
     (accepted : Accord.verify table id file = .ok a)
-    (hproc : a.contract = blake3RootProc needs kRoot kTop)
-    (hEval : ∀ {E : Env} (key : Vector UInt32 8) (src : List UInt8) (flags : UInt8),
+    (hproc : a.contract = blake3SubtreeProc needs kTree kTop)
+    (hEval : ∀ {E : Env} (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8),
       src.length < 4611686018427387904 →
       Has a.definitions E (.param 0) (valBytes src) →
       Has a.definitions E (.param 1) (valVec key) →
-      Has a.definitions E (.param 2) (valU8 flags) →
-      Has a.definitions E (.use kRoot (exprCons [
-        .param 1, .param 0, .len (.param 0),
-        .use kTop (exprCons [.len (.param 0)]), .param 2]))
-        (valWords (nodeWords (Blake3.tree key flags.toUInt32 (allChunks key flags.toUInt32 src))))) :
+      Has a.definitions E (.param 2) (.int baseCtr.toNat) →
+      Has a.definitions E (.param 3) (valU8 flags) →
+      Has a.definitions E (.use kTree (exprCons [
+        .param 1, .param 0, .num 0, .len (.param 0),
+        .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3]))
+        (valVec (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src)).cv)) :
     let arm := table.rows.any fun r => r.name == "svc0"
     ∀ world : List Ode.Program, Ode.Linked world a.fns →
       ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
@@ -1320,9 +2087,10 @@ private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String}
               let r := argRegs arm
               let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
               let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
-              let flags := UInt8.ofNat (s.reg (r[3]!))
-              memWords s'.mem (s.reg (r[4]!)) 26 =
-                nodeWords (Blake3.tree key flags.toUInt32 (allChunks key flags.toUInt32 src))) s := by
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 8 =
+                (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src)).cv.toList) s := by
   intro arm world hlink
   obtain ⟨o, codes, _, harm, _, _, _, _, hkept⟩ := Accord.verify_sound accepted
   obtain ⟨q, hfind, hfits, _, hrun, _⟩ := hkept world hlink
@@ -1333,60 +2101,60 @@ private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String}
   obtain ⟨Ea, hafter, heall⟩ := hens
   rw [hproc] at hafter heall hret hcalled
   have htrue : Has a.definitions Ea
-      (.op .eq (.param 3) (.use kRoot (exprCons [
-        .param 1, .param 0, .len (.param 0),
-        .use kTop (exprCons [.len (.param 0)]), .param 2])))
+      (.op .eq (.param 4) (.use kTree (exprCons [
+        .param 1, .param 0, .num 0, .len (.param 0),
+        .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3])))
       (.bool true) :=
-    heall _ (by simp [blake3RootProc])
+    heall _ (by simp [blake3SubtreeProc])
   have hsrcSame : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
       memBytes s'.mem (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) =
       memBytes s.mem (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) := by
     intro armB harmB
-    have hcalledB : (blake3RootProc needs kRoot kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+    have hcalledB : (blake3SubtreeProc needs kTree kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
       simpa [arm, harmB] using hcalled
     simp only [memBytes]
     apply List.map_congr_left
     intro i hi
     have hlt : i < s.reg ((argRegs armB)[1]!) := List.mem_range.mp hi
-    have hnotW : ¬ (blake3RootProc needs kRoot kTop).mayWrite armB n s (s.reg ((argRegs armB)[0]!) + i) := by
+    have hnotW : ¬ (blake3SubtreeProc needs kTree kTop).mayWrite armB n s (s.reg ((argRegs armB)[0]!) + i) := by
       rintro (hstk | ⟨k, hk, hhold⟩)
       · have harr := hcalledB.arrays 0 none (.unsigned 1) (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) rfl (by
-          cases armB <;> simp [Procedure.array, blake3RootProc, places, argRegs, span, Kind.bytes])
+          cases armB <;> simp [Procedure.array, blake3SubtreeProc, places, argRegs, span, Kind.bytes])
         rcases harr.2.2.2 with h0 | hlo | hhi
         · omega
         · simp only [inStack] at hstk; omega
         · simp only [inStack] at hstk; omega
-      · simp only [blake3RootProc, List.mem_singleton] at hk; subst hk
-        have h0 : (blake3RootProc needs kRoot kTop).holds armB s 0 (s.reg ((argRegs armB)[0]!) + i) :=
+      · simp only [blake3SubtreeProc, List.mem_singleton] at hk; subst hk
+        have h0 : (blake3SubtreeProc needs kTree kTop).holds armB s 0 (s.reg ((argRegs armB)[0]!) + i) :=
           ⟨s.reg ((argRegs armB)[0]!), s.reg ((argRegs armB)[1]!), by
-            cases armB <;> simp [Procedure.array, blake3RootProc, places, argRegs, span, Kind.bytes],
+            cases armB <;> simp [Procedure.array, blake3SubtreeProc, places, argRegs, span, Kind.bytes],
             by omega, by omega⟩
-        have hap := hcalledB.apart 3 (by simp [blake3RootProc]) 0 (by decide) _ hhold h0
-        simp [Procedure.mayShare, blake3RootProc] at hap
+        have hap := hcalledB.apart 4 (by simp [blake3SubtreeProc]) 0 (by decide) _ hhold h0
+        simp [Procedure.mayShare, blake3SubtreeProc] at hap
     rw [hret.2.2.2.2 (s.reg ((argRegs armB)[0]!) + i) (harmB ▸ hnotW)]
   have hkeySame : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
       memWords s'.mem (s.reg ((argRegs armB)[2]!)) 8 =
       memWords s.mem (s.reg ((argRegs armB)[2]!)) 8 := by
     intro armB harmB
-    have hcalledB : (blake3RootProc needs kRoot kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+    have hcalledB : (blake3SubtreeProc needs kTree kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
       simpa [arm, harmB] using hcalled
     have hbyte : ∀ j < 32, s'.mem (s.reg ((argRegs armB)[2]!) + j) = s.mem (s.reg ((argRegs armB)[2]!) + j) := by
       intro j hj
-      have hnotW : ¬ (blake3RootProc needs kRoot kTop).mayWrite armB n s (s.reg ((argRegs armB)[2]!) + j) := by
+      have hnotW : ¬ (blake3SubtreeProc needs kTree kTop).mayWrite armB n s (s.reg ((argRegs armB)[2]!) + j) := by
         rintro (hstk | ⟨k, hk, hhold⟩)
         · have harr := hcalledB.arrays 1 (some 8) (.unsigned 4) (s.reg ((argRegs armB)[2]!)) 32 rfl (by
-            cases armB <;> simp [Procedure.array, blake3RootProc, places, argRegs, span, Kind.bytes])
+            cases armB <;> simp [Procedure.array, blake3SubtreeProc, places, argRegs, span, Kind.bytes])
           rcases harr.2.2.2 with h0 | hlo | hhi
           · omega
           · simp only [inStack] at hstk; omega
           · simp only [inStack] at hstk; omega
-        · simp only [blake3RootProc, List.mem_singleton] at hk; subst hk
-          have h1 : (blake3RootProc needs kRoot kTop).holds armB s 1 (s.reg ((argRegs armB)[2]!) + j) :=
+        · simp only [blake3SubtreeProc, List.mem_singleton] at hk; subst hk
+          have h1 : (blake3SubtreeProc needs kTree kTop).holds armB s 1 (s.reg ((argRegs armB)[2]!) + j) :=
             ⟨s.reg ((argRegs armB)[2]!), 32, by
-              cases armB <;> simp [Procedure.array, blake3RootProc, places, argRegs, span, Kind.bytes],
+              cases armB <;> simp [Procedure.array, blake3SubtreeProc, places, argRegs, span, Kind.bytes],
               by omega, by omega⟩
-          have hap := hcalledB.apart 3 (by simp [blake3RootProc]) 1 (by decide) _ hhold h1
-          simp [Procedure.mayShare, blake3RootProc] at hap
+          have hap := hcalledB.apart 4 (by simp [blake3SubtreeProc]) 1 (by decide) _ hhold h1
+          simp [Procedure.mayShare, blake3SubtreeProc] at hap
       exact hret.2.2.2.2 (s.reg ((argRegs armB)[2]!) + j) (harmB ▸ hnotW)
     simp only [memWords]
     apply List.map_congr_left
@@ -1396,38 +2164,45 @@ private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String}
     simp only [Ode.load, Nat.add_assoc]
     rw [hbyte (i * 4) (by omega), hbyte (i * 4 + 1) (by omega),
         hbyte (i * 4 + 2) (by omega), hbyte (i * 4 + 3) (by omega)]
-  have hstep : ∀ (r0 r1 r2 r3 r4 : Nat) (armB : Bool),
+  have hstep : ∀ (r0 r1 r2 r3 r4 r5 : Nat) (armB : Bool),
       (table.rows.any fun r => r.name == "svc0") = armB →
       (argRegs armB)[0]! = r0 → (argRegs armB)[1]! = r1 → (argRegs armB)[2]! = r2 →
-      (argRegs armB)[3]! = r3 → (argRegs armB)[4]! = r4 →
+      (argRegs armB)[3]! = r3 → (argRegs armB)[4]! = r4 → (argRegs armB)[5]! = r5 →
       E = { params := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
                        (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
-                       Val.int (s.reg r3 % 256 : Nat),
-                       (Kind.unsigned 4).inMemory s.mem (s.reg r4) 26],
+                       Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                       Val.int (s.reg r4 % 256 : Nat),
+                       (Kind.unsigned 4).inMemory s.mem (s.reg r5) 8],
             old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
                     (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
-                    Val.int (s.reg r3 % 256 : Nat),
-                    (Kind.unsigned 4).inMemory s.mem (s.reg r4) 26] } →
+                    Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                    Val.int (s.reg r4 % 256 : Nat),
+                    (Kind.unsigned 4).inMemory s.mem (s.reg r5) 8] } →
       Ea = { params := [(Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1),
                         (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8,
-                        Val.int (s.reg r3 % 256 : Nat),
-                        (Kind.unsigned 4).inMemory s'.mem (s.reg r4) 26],
+                        Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                        Val.int (s.reg r4 % 256 : Nat),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r5) 8],
              old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
                      (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
-                     Val.int (s.reg r3 % 256 : Nat),
-                     (Kind.unsigned 4).inMemory s.mem (s.reg r4) 26] } →
-      memWords s'.mem (s.reg r4) 26 =
-        nodeWords (Blake3.tree ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
-          (UInt8.ofNat (s.reg r3)).toUInt32 (allChunks ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
-            (UInt8.ofNat (s.reg r3)).toUInt32 (memBytes s.mem (s.reg r0) (s.reg r1)))) := by
-    intro r0 r1 r2 r3 r4 armB harmB hr0 hr1 hr2 hr3 hr4 hE hEa
+                     Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                     Val.int (s.reg r4 % 256 : Nat),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r5) 8] } →
+      memWords s'.mem (s.reg r5) 8 =
+        (Blake3.tree ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+          (UInt8.ofNat (s.reg r4)).toUInt32
+          (allChunksAt ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+            (UInt8.ofNat (s.reg r4)).toUInt32 (UInt64.ofNat (s.reg r3)).toNat
+            (memBytes s.mem (s.reg r0) (s.reg r1)))).cv.toList := by
+    intro r0 r1 r2 r3 r4 r5 armB harmB hr0 hr1 hr2 hr3 hr4 hr5 hE hEa
     have hsrcS : memBytes s'.mem (s.reg r0) (s.reg r1) = memBytes s.mem (s.reg r0) (s.reg r1) := by
       rw [← hr0, ← hr1]; exact hsrcSame armB harmB
     have hkeyS : memWords s'.mem (s.reg r2) 8 = memWords s.mem (s.reg r2) 8 := by
       rw [← hr2]; exact hkeySame armB harmB
     let srcL : List UInt8 := memBytes s.mem (s.reg r0) (s.reg r1)
     let keyVec : Vector UInt32 8 := ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
-    let flg : UInt8 := UInt8.ofNat (s.reg r3)
+    let bCtr : UInt64 := UInt64.ofNat (s.reg r3)
+    let flg : UInt8 := UInt8.ofNat (s.reg r4)
     have hsrcLen : srcL.length < 4611686018427387904 := by
       have hreq := hcalled.requires (.op .lt (.len (.param 0)) (.num 4611686018427387904)) List.mem_cons_self
       have hsrcE : Has a.definitions E (.param 0) (valBytes srcL) :=
@@ -1446,47 +2221,47 @@ private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String}
       Has.param (E := Ea) (k := 0) (by rw [hEa]; simp only [List.getElem?_cons_zero, inMemory_u8, hsrcS]; rfl)
     have hkeyP : Has a.definitions Ea (.param 1) (valVec keyVec) :=
       Has.param (E := Ea) (k := 1) (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, inMemory_u32, hkeyS]; rfl)
-    have hflgP : Has a.definitions Ea (.param 2) (valU8 flg) :=
-      Has.param (E := Ea) (k := 2) (by rw [hEa]; simp [valU8, flg])
-    have hdstP : Has a.definitions Ea (.param 3) (valWords (memWords s'.mem (s.reg r4) 26)) :=
-      Has.param (E := Ea) (k := 3) (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, inMemory_u32])
-    have hrhs := hEval keyVec srcL flg hsrcLen hsrcP hkeyP hflgP
+    have hctrP : Has a.definitions Ea (.param 2) (.int bCtr.toNat) :=
+      Has.param (E := Ea) (k := 2) (by rw [hEa]; simp [bCtr])
+    have hflgP : Has a.definitions Ea (.param 3) (valU8 flg) :=
+      Has.param (E := Ea) (k := 3) (by rw [hEa]; simp [valU8, flg])
+    have hdstP : Has a.definitions Ea (.param 4) (valWords (memWords s'.mem (s.reg r5) 8)) :=
+      Has.param (E := Ea) (k := 4) (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, inMemory_u32])
+    have hrhs := hEval keyVec srcL bCtr flg hsrcLen hsrcP hkeyP hctrP hflgP
     have hcmp : Has a.definitions Ea
-        (.op .eq (.param 3) (.use kRoot (exprCons [
-          .param 1, .param 0, .len (.param 0),
-          .use kTop (exprCons [.len (.param 0)]), .param 2])))
-        (.bool (decide (valWords (memWords s'.mem (s.reg r4) 26) =
-          valWords (nodeWords (Blake3.tree keyVec flg.toUInt32 (allChunks keyVec flg.toUInt32 srcL)))))) :=
+        (.op .eq (.param 4) (.use kTree (exprCons [
+          .param 1, .param 0, .num 0, .len (.param 0),
+          .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3])))
+        (.bool (decide (valWords (memWords s'.mem (s.reg r5) 8) =
+          valVec (Blake3.tree keyVec flg.toUInt32 (allChunksAt keyVec flg.toUInt32 bCtr.toNat srcL)).cv))) :=
       hdstP.op hrhs (by simp [Op.apply])
     have hbool := Has.unique htrue hcmp
     injection hbool with hb
-    have hvalEq : valWords (memWords s'.mem (s.reg r4) 26) =
-        valWords (nodeWords (Blake3.tree keyVec flg.toUInt32 (allChunks keyVec flg.toUInt32 srcL))) :=
+    have hvalEq : valWords (memWords s'.mem (s.reg r5) 8) =
+        valVec (Blake3.tree keyVec flg.toUInt32 (allChunksAt keyVec flg.toUInt32 bCtr.toNat srcL)).cv :=
       of_decide_eq_true hb.symm
-    unfold valWords at hvalEq; injection hvalEq with hl; exact valWords_inj hl
+    unfold valVec valWords at hvalEq; injection hvalEq with hl; exact valWords_inj hl
   have hvalBefore := hcalled.values
   dsimp only [arm] at hvalBefore ⊢
   cases harmB : (table.rows.any fun r => r.name == "svc0")
   · rw [harmB] at hafter hvalBefore
-    simp [Procedure.after, Procedure.before, blake3RootProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
-    exact hstep 7 6 2 1 8 false harmB rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
+    simp [Procedure.after, Procedure.before, blake3SubtreeProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
+    exact hstep 7 6 2 1 8 9 false harmB rfl rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
   · rw [harmB] at hafter hvalBefore
-    simp [Procedure.after, Procedure.before, blake3RootProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
-    exact hstep 0 1 2 3 31 true harmB rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
+    simp [Procedure.after, Procedure.before, blake3SubtreeProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
+    exact hstep 0 1 2 3 31 5 true harmB rfl rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
 
-/-- **End-to-end machine-code soundness for whole-message XOF root `blake3_root_avx512`**:
-    any x86-64 AVX-512 object file accepted by `Accord.verify` for `blake3_root_avx512`
-    writes the exact 26-word `Blake3.Node` root of `Blake3.tree` from `Blake3Spec.lean`
-    for every message of length `< 2^62`, every key, and every mode flag (`hash`, `keyed_hash`,
-    `derive_key`), yielding exact `Blake3.blake3` extended output for any output length `outLen`. -/
-theorem blake3_root_avx512_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+/-- **End-to-end machine-code soundness for arbitrary-counter `blake3_subtree_avx512`**:
+    any x86-64 AVX-512 object file accepted by `Accord.verify` for `blake3_subtree_avx512`
+    computes the exact 8-word subtree chaining value `(Blake3.tree ...).cv` starting at any
+    `start_ctr < 2^64 - 2^62` for any message slice `< 2^62` bytes. -/
+theorem blake3_subtree_avx512_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
     {needs : List String}
     {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
      kP4 kP8 kP16 kRed4 kB4 kS4 kC4 kO4 kSub4 kB16 kS16 kC16 kO16 kSub16
-     kB32 kS32 kC32 kO32 kSub32 kTree kTop
-     kRp kRcw kRcb kRChunk kRed4R kSub4R kSub16R kSub32R kRoot : Nat}
+     kB32 kS32 kC32 kO32 kSub32 kTree kTop : Nat}
     (accepted : Accord.verify table id file = .ok a)
-    (hproc : a.contract = blake3RootProc needs kRoot kTop)
+    (hproc : a.contract = blake3SubtreeProc needs kTree kTop)
     (hRotr : a.definitions[kRotr]? = some rotr32Def) (hLe32 : a.definitions[kLe32]? = some le32Def)
     (hG : a.definitions[kG]? = some (gDef kRotr)) (hRound : a.definitions[kRound]? = some (roundDef kG))
     (hPerm : a.definitions[kPerm]? = some permuteDef) (hCw : a.definitions[kCw]? = some (compressWordsDef kRound kPerm))
@@ -1512,17 +2287,8 @@ theorem blake3_root_avx512_verified {table : Ode.MachineTable} {id : String} {fi
     (hC32 : a.definitions[kC32]? = some (chainMidDef 32 kS32 kC32 false))
     (hO32 : a.definitions[kO32]? = some (chunksOutDef 32 false kB32 kS32 kC32 false))
     (hSub32 : a.definitions[kSub32]? = some (sub32Def kRed4 kP4 kP8 kP16 kO32))
-    (hTree : a.definitions[kTree]? = some (treeAtAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
-    (hTop : a.definitions[kTop]? = some topLimitAvx512Def)
-    (hRp : a.definitions[kRp]? = some rootParentDef)
-    (hRcw : a.definitions[kRcw]? = some rootChunkWordsDef)
-    (hRcb : a.definitions[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (hRChunk : a.definitions[kRChunk]? = some (rootChunkDef kRcw kRcb kPadWs kChain))
-    (hRed4R : a.definitions[kRed4R]? = some (reduce4RootDef kRp kParent))
-    (hSub4R : a.definitions[kSub4R]? = some (sub4RootDef kRed4R kO4))
-    (hSub16R : a.definitions[kSub16R]? = some (sub16RootDef kRed4R kP4 kP8 kO16))
-    (hSub32R : a.definitions[kSub32R]? = some (sub32RootDef kRed4R kP4 kP8 kP16 kO32))
-    (hRoot : a.definitions[kRoot]? = some (rootAtAvx512Def kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot)) :
+    (hTree : a.definitions[kTree]? = some (treeAtCtrAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
+    (hTop : a.definitions[kTop]? = some topLimitAvx512Def) :
     let arm := table.rows.any fun r => r.name == "svc0"
     ∀ world : List Ode.Program, Ode.Linked world a.fns →
       ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
@@ -1535,31 +2301,28 @@ theorem blake3_root_avx512_verified {table : Ode.MachineTable} {id : String} {fi
               let r := argRegs arm
               let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
               let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
-              let flags := UInt8.ofNat (s.reg (r[3]!))
-              memWords s'.mem (s.reg (r[4]!)) 26 =
-                nodeWords (Blake3.tree key flags.toUInt32 (allChunks key flags.toUInt32 src))) s := by
-  refine blake3_root_verified_of accepted hproc fun {E} key src flags hlen hSrc hKey hFlg => ?_
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 8 =
+                (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src)).cv.toList) s := by
+  refine blake3_subtree_verified_of accepted hproc fun {E} key src baseCtr flags hlen hSrc hKey hCtr hFlg => ?_
   have hlenP : Has a.definitions E (.len (.param 0)) (.int src.length) := by simpa [valBytes] using hSrc.len
   obtain ⟨lim, hLim, hPow, h0, hnz⟩ := topLimitAvx512_has hTop src.length hlen hlenP
-  have ht := rootAtAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
+  have ht := treeAtCtrAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
     hP4 hP8 hP16 hRed4 hB4 hS4 hC4 hO4 hSub4 hB16 hS16 hC16 hO16 hSub16 hB32 hS32 hC32 hO32 hSub32 hTree
-    hRp hRcw hRcb hRChunk hRed4R hSub4R hSub16R hSub32R hRoot
-    key src flags lim hPow h0 hnz hKey hSrc hlenP hLim hFlg
-  have hsz : (allChunks key flags.toUInt32 src).size = max 1 ((src.length + 1023) / 1024) := by
-    simp [allChunks]
+    key src baseCtr flags lim hPow 0 src.length h0 hnz (by omega) (Or.inr (by omega)) (Or.inr rfl)
+    hKey hSrc (Has.num 0) hlenP hLim hCtr hFlg
+  have hsz : (allChunksAt key flags.toUInt32 baseCtr.toNat src).size = max 1 ((src.length + 1023) / 1024) := by
+    simp [allChunksAt]
   simpa [Blake3.tree, hsz] using ht
 
-/-- **End-to-end machine-code soundness for whole-message AArch64 XOF root `blake3_root_sha3` and `blake3_root_neon`**:
-    any AArch64 object file accepted by `Accord.verify` for `blake3_root_sha3` or `blake3_root_neon`
-    writes the exact 26-word `Blake3.Node` root of `Blake3.tree` from `Blake3Spec.lean`
-    for every message of length `< 2^62`, every key, and every mode flag. -/
-theorem blake3_root_arm64_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+/-- **End-to-end machine-code soundness for arbitrary-counter AArch64 `blake3_subtree_sha3` and `blake3_subtree_neon`**. -/
+theorem blake3_subtree_arm64_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
     {needs : List String}
     {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
-     kP4 kRed4 kB4 kS4 kC4 kO4 kSub4 kB8 kS8 kC8 kO8 kSub8 kTree kTop
-     kRp kRcw kRcb kRChunk kRed4R kSub4R kSub8R kRoot : Nat}
+     kP4 kRed4 kB4 kS4 kC4 kO4 kSub4 kB8 kS8 kC8 kO8 kSub8 kTree kTop : Nat}
     (accepted : Accord.verify table id file = .ok a)
-    (hproc : a.contract = blake3RootProc needs kRoot kTop)
+    (hproc : a.contract = blake3SubtreeProc needs kTree kTop)
     (hRotr : a.definitions[kRotr]? = some rotr32Def) (hLe32 : a.definitions[kLe32]? = some le32Def)
     (hG : a.definitions[kG]? = some (gDef kRotr)) (hRound : a.definitions[kRound]? = some (roundDef kG))
     (hPerm : a.definitions[kPerm]? = some permuteDef) (hCw : a.definitions[kCw]? = some (compressWordsDef kRound kPerm))
@@ -1579,16 +2342,8 @@ theorem blake3_root_arm64_verified {table : Ode.MachineTable} {id : String} {fil
     (hC8 : a.definitions[kC8]? = some (chainMidDef 8 kS8 kC8 false))
     (hO8 : a.definitions[kO8]? = some (chunksOutDef 8 false kB8 kS8 kC8 true))
     (hSub8 : a.definitions[kSub8]? = some (sub8Def kRed4 kP4 kO8))
-    (hTree : a.definitions[kTree]? = some (treeAtArm64Def kChunk kParent kSub4 kSub8 kTree))
-    (hTop : a.definitions[kTop]? = some topLimitArm64Def)
-    (hRp : a.definitions[kRp]? = some rootParentDef)
-    (hRcw : a.definitions[kRcw]? = some rootChunkWordsDef)
-    (hRcb : a.definitions[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
-    (hRChunk : a.definitions[kRChunk]? = some (rootChunkDef kRcw kRcb kPadWs kChain))
-    (hRed4R : a.definitions[kRed4R]? = some (reduce4RootDef kRp kParent))
-    (hSub4R : a.definitions[kSub4R]? = some (sub4RootDef kRed4R kO4))
-    (hSub8R : a.definitions[kSub8R]? = some (sub8RootDef kRed4R kP4 kO8))
-    (hRoot : a.definitions[kRoot]? = some (rootAtArm64Def kRChunk kRp kSub4R kSub8R kTree kRoot)) :
+    (hTree : a.definitions[kTree]? = some (treeAtCtrArm64Def kChunk kParent kSub4 kSub8 kTree))
+    (hTop : a.definitions[kTop]? = some topLimitArm64Def) :
     let arm := table.rows.any fun r => r.name == "svc0"
     ∀ world : List Ode.Program, Ode.Linked world a.fns →
       ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
@@ -1601,18 +2356,350 @@ theorem blake3_root_arm64_verified {table : Ode.MachineTable} {id : String} {fil
               let r := argRegs arm
               let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
               let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
-              let flags := UInt8.ofNat (s.reg (r[3]!))
-              memWords s'.mem (s.reg (r[4]!)) 26 =
-                nodeWords (Blake3.tree key flags.toUInt32 (allChunks key flags.toUInt32 src))) s := by
-  refine blake3_root_verified_of accepted hproc fun {E} key src flags hlen hSrc hKey hFlg => ?_
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 8 =
+                (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src)).cv.toList) s := by
+  refine blake3_subtree_verified_of accepted hproc fun {E} key src baseCtr flags hlen hSrc hKey hCtr hFlg => ?_
   have hlenP : Has a.definitions E (.len (.param 0)) (.int src.length) := by simpa [valBytes] using hSrc.len
   obtain ⟨lim, hLim, hPow, h0, hnz⟩ := topLimitArm64_has hTop src.length hlen hlenP
-  have ht := rootAtArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
+  have ht := treeAtCtrArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
+    hP4 hRed4 hB4 hS4 hC4 hO4 hSub4 hB8 hS8 hC8 hO8 hSub8 hTree
+    key src baseCtr flags lim hPow 0 src.length h0 hnz (by omega) (Or.inr (by omega)) (Or.inr rfl)
+    hKey hSrc (Has.num 0) hlenP hLim hCtr hFlg
+  have hsz : (allChunksAt key flags.toUInt32 baseCtr.toNat src).size = max 1 ((src.length + 1023) / 1024) := by
+    simp [allChunksAt]
+  simpa [Blake3.tree, hsz] using ht
+
+private theorem blake3_root_verified_of {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {needs : List String} {kRoot kTop : Nat}
+    (accepted : Accord.verify table id file = .ok a)
+    (hproc : a.contract = blake3RootCtrProc needs kRoot kTop)
+    (hEval : ∀ {E : Env} (key : Vector UInt32 8) (src : List UInt8) (baseCtr : UInt64) (flags : UInt8),
+      src.length < 4611686018427387904 →
+      Has a.definitions E (.param 0) (valBytes src) →
+      Has a.definitions E (.param 1) (valVec key) →
+      Has a.definitions E (.param 2) (.int baseCtr.toNat) →
+      Has a.definitions E (.param 3) (valU8 flags) →
+      Has a.definitions E (.use kRoot (exprCons [
+        .param 1, .param 0, .len (.param 0),
+        .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3]))
+        (valWords (nodeWords (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src))))) :
+    let arm := table.rows.any fun r => r.name == "svc0"
+    ∀ world : List Ode.Program, Ode.Linked world a.fns →
+      ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
+        ∀ s E n, a.contract.Called a.definitions arm q.base (Ode.InCode world) s E n →
+          ∃ may : Ode.Perm,
+            (∀ addr, may.read addr = true → a.contract.mayRead arm n s addr) ∧
+            (∀ addr, may.write addr = true → a.contract.mayWrite arm n s addr) ∧
+            Ode.RunsPlain world may q (fun s' =>
+              a.contract.Returned arm n s s' ∧
+              let r := argRegs arm
+              let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
+              let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 26 =
+                nodeWords (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src))) s := by
+  intro arm world hlink
+  obtain ⟨o, codes, _, harm, _, _, _, _, hkept⟩ := Accord.verify_sound accepted
+  obtain ⟨q, hfind, hfits, _, hrun, _⟩ := hkept world hlink
+  rw [← harm] at hrun
+  refine ⟨q, hfind, hfits, fun s E n hcalled => ?_⟩
+  obtain ⟨may, hread, hwrite, hplain⟩ := hrun s E n hcalled
+  refine ⟨may, hread, hwrite, Ode.SoundFn.RunsPlain.weaken hplain fun s' ⟨hret, hens⟩ => ⟨hret, ?_⟩⟩
+  obtain ⟨Ea, hafter, heall⟩ := hens
+  rw [hproc] at hafter heall hret hcalled
+  have htrue : Has a.definitions Ea
+      (.op .eq (.param 4) (.use kRoot (exprCons [
+        .param 1, .param 0, .len (.param 0),
+        .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3])))
+      (.bool true) :=
+    heall _ (by simp [blake3RootCtrProc])
+  have hsrcSame : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
+      memBytes s'.mem (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) =
+      memBytes s.mem (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) := by
+    intro armB harmB
+    have hcalledB : (blake3RootCtrProc needs kRoot kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    simp only [memBytes]
+    apply List.map_congr_left
+    intro i hi
+    have hlt : i < s.reg ((argRegs armB)[1]!) := List.mem_range.mp hi
+    have hnotW : ¬ (blake3RootCtrProc needs kRoot kTop).mayWrite armB n s (s.reg ((argRegs armB)[0]!) + i) := by
+      rintro (hstk | ⟨k, hk, hhold⟩)
+      · have harr := hcalledB.arrays 0 none (.unsigned 1) (s.reg ((argRegs armB)[0]!)) (s.reg ((argRegs armB)[1]!)) rfl (by
+          cases armB <;> simp [Procedure.array, blake3RootCtrProc, places, argRegs, span, Kind.bytes])
+        rcases harr.2.2.2 with h0 | hlo | hhi
+        · omega
+        · simp only [inStack] at hstk; omega
+        · simp only [inStack] at hstk; omega
+      · simp only [blake3RootCtrProc, List.mem_singleton] at hk; subst hk
+        have h0 : (blake3RootCtrProc needs kRoot kTop).holds armB s 0 (s.reg ((argRegs armB)[0]!) + i) :=
+          ⟨s.reg ((argRegs armB)[0]!), s.reg ((argRegs armB)[1]!), by
+            cases armB <;> simp [Procedure.array, blake3RootCtrProc, places, argRegs, span, Kind.bytes],
+            by omega, by omega⟩
+        have hap := hcalledB.apart 4 (by simp [blake3RootCtrProc]) 0 (by decide) _ hhold h0
+        simp [Procedure.mayShare, blake3RootCtrProc] at hap
+    rw [hret.2.2.2.2 (s.reg ((argRegs armB)[0]!) + i) (harmB ▸ hnotW)]
+  have hkeySame : ∀ (armB : Bool), (table.rows.any fun r => r.name == "svc0") = armB →
+      memWords s'.mem (s.reg ((argRegs armB)[2]!)) 8 =
+      memWords s.mem (s.reg ((argRegs armB)[2]!)) 8 := by
+    intro armB harmB
+    have hcalledB : (blake3RootCtrProc needs kRoot kTop).Called a.definitions armB q.base (Ode.InCode world) s E n := by
+      simpa [arm, harmB] using hcalled
+    have hbyte : ∀ j < 32, s'.mem (s.reg ((argRegs armB)[2]!) + j) = s.mem (s.reg ((argRegs armB)[2]!) + j) := by
+      intro j hj
+      have hnotW : ¬ (blake3RootCtrProc needs kRoot kTop).mayWrite armB n s (s.reg ((argRegs armB)[2]!) + j) := by
+        rintro (hstk | ⟨k, hk, hhold⟩)
+        · have harr := hcalledB.arrays 1 (some 8) (.unsigned 4) (s.reg ((argRegs armB)[2]!)) 32 rfl (by
+            cases armB <;> simp [Procedure.array, blake3RootCtrProc, places, argRegs, span, Kind.bytes])
+          rcases harr.2.2.2 with h0 | hlo | hhi
+          · omega
+          · simp only [inStack] at hstk; omega
+          · simp only [inStack] at hstk; omega
+        · simp only [blake3RootCtrProc, List.mem_singleton] at hk; subst hk
+          have h1 : (blake3RootCtrProc needs kRoot kTop).holds armB s 1 (s.reg ((argRegs armB)[2]!) + j) :=
+            ⟨s.reg ((argRegs armB)[2]!), 32, by
+              cases armB <;> simp [Procedure.array, blake3RootCtrProc, places, argRegs, span, Kind.bytes],
+              by omega, by omega⟩
+          have hap := hcalledB.apart 4 (by simp [blake3RootCtrProc]) 1 (by decide) _ hhold h1
+          simp [Procedure.mayShare, blake3RootCtrProc] at hap
+      exact hret.2.2.2.2 (s.reg ((argRegs armB)[2]!) + j) (harmB ▸ hnotW)
+    simp only [memWords]
+    apply List.map_congr_left
+    intro i hi
+    have hi8 : i < 8 := List.mem_range.mp hi
+    congr 1
+    simp only [Ode.load, Nat.add_assoc]
+    rw [hbyte (i * 4) (by omega), hbyte (i * 4 + 1) (by omega),
+        hbyte (i * 4 + 2) (by omega), hbyte (i * 4 + 3) (by omega)]
+  have hstep : ∀ (r0 r1 r2 r3 r4 r5 : Nat) (armB : Bool),
+      (table.rows.any fun r => r.name == "svc0") = armB →
+      (argRegs armB)[0]! = r0 → (argRegs armB)[1]! = r1 → (argRegs armB)[2]! = r2 →
+      (argRegs armB)[3]! = r3 → (argRegs armB)[4]! = r4 → (argRegs armB)[5]! = r5 →
+      E = { params := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                       (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                       Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                       Val.int (s.reg r4 % 256 : Nat),
+                       (Kind.unsigned 4).inMemory s.mem (s.reg r5) 26],
+            old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                    (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                    Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                    Val.int (s.reg r4 % 256 : Nat),
+                    (Kind.unsigned 4).inMemory s.mem (s.reg r5) 26] } →
+      Ea = { params := [(Kind.unsigned 1).inMemory s'.mem (s.reg r0) (s.reg r1),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r2) 8,
+                        Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                        Val.int (s.reg r4 % 256 : Nat),
+                        (Kind.unsigned 4).inMemory s'.mem (s.reg r5) 26],
+             old := [(Kind.unsigned 1).inMemory s.mem (s.reg r0) (s.reg r1),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r2) 8,
+                     Val.int (s.reg r3 % 18446744073709551616 : Nat),
+                     Val.int (s.reg r4 % 256 : Nat),
+                     (Kind.unsigned 4).inMemory s.mem (s.reg r5) 26] } →
+      memWords s'.mem (s.reg r5) 26 =
+        nodeWords (Blake3.tree ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+          (UInt8.ofNat (s.reg r4)).toUInt32
+          (allChunksAt ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+            (UInt8.ofNat (s.reg r4)).toUInt32 (UInt64.ofNat (s.reg r3)).toNat
+            (memBytes s.mem (s.reg r0) (s.reg r1)))) := by
+    intro r0 r1 r2 r3 r4 r5 armB harmB hr0 hr1 hr2 hr3 hr4 hr5 hE hEa
+    have hsrcS : memBytes s'.mem (s.reg r0) (s.reg r1) = memBytes s.mem (s.reg r0) (s.reg r1) := by
+      rw [← hr0, ← hr1]; exact hsrcSame armB harmB
+    have hkeyS : memWords s'.mem (s.reg r2) 8 = memWords s.mem (s.reg r2) 8 := by
+      rw [← hr2]; exact hkeySame armB harmB
+    let srcL : List UInt8 := memBytes s.mem (s.reg r0) (s.reg r1)
+    let keyVec : Vector UInt32 8 := ⟨(memWords s.mem (s.reg r2) 8).toArray, by simp [memWords]⟩
+    let bCtr : UInt64 := UInt64.ofNat (s.reg r3)
+    let flg : UInt8 := UInt8.ofNat (s.reg r4)
+    have hsrcLen : srcL.length < 4611686018427387904 := by
+      have hreq := hcalled.requires (.op .lt (.len (.param 0)) (.num 4611686018427387904)) List.mem_cons_self
+      have hsrcE : Has a.definitions E (.param 0) (valBytes srcL) :=
+        Has.param (E := E) (k := 0) (by rw [hE]; simp only [List.getElem?_cons_zero, inMemory_u8]; rfl)
+      have hlenE : Has a.definitions E (.len (.param 0)) (.int srcL.length) := by
+        simpa [valBytes] using hsrcE.len
+      have hltE : Has a.definitions E (.op .lt (.len (.param 0)) (.num 4611686018427387904))
+          (.bool (decide ((srcL.length : Int) < 4611686018427387904))) :=
+        hlenE.op (Has.num 4611686018427387904) (by simp [Op.apply])
+      have heq := Has.unique hreq hltE
+      injection heq with hb
+      have hd : decide ((srcL.length : Int) < 4611686018427387904) = true := hb.symm
+      rw [decide_eq_true_eq] at hd
+      omega
+    have hsrcP : Has a.definitions Ea (.param 0) (valBytes srcL) :=
+      Has.param (E := Ea) (k := 0) (by rw [hEa]; simp only [List.getElem?_cons_zero, inMemory_u8, hsrcS]; rfl)
+    have hkeyP : Has a.definitions Ea (.param 1) (valVec keyVec) :=
+      Has.param (E := Ea) (k := 1) (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, inMemory_u32, hkeyS]; rfl)
+    have hctrP : Has a.definitions Ea (.param 2) (.int bCtr.toNat) :=
+      Has.param (E := Ea) (k := 2) (by rw [hEa]; simp [bCtr])
+    have hflgP : Has a.definitions Ea (.param 3) (valU8 flg) :=
+      Has.param (E := Ea) (k := 3) (by rw [hEa]; simp [valU8, flg])
+    have hdstP : Has a.definitions Ea (.param 4) (valWords (memWords s'.mem (s.reg r5) 26)) :=
+      Has.param (E := Ea) (k := 4) (by rw [hEa]; simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, inMemory_u32])
+    have hrhs := hEval keyVec srcL bCtr flg hsrcLen hsrcP hkeyP hctrP hflgP
+    have hcmp : Has a.definitions Ea
+        (.op .eq (.param 4) (.use kRoot (exprCons [
+          .param 1, .param 0, .len (.param 0),
+          .use kTop (exprCons [.len (.param 0)]), .param 2, .param 3])))
+        (.bool (decide (valWords (memWords s'.mem (s.reg r5) 26) =
+          valWords (nodeWords (Blake3.tree keyVec flg.toUInt32 (allChunksAt keyVec flg.toUInt32 bCtr.toNat srcL)))))) :=
+      hdstP.op hrhs (by simp [Op.apply])
+    have hbool := Has.unique htrue hcmp
+    injection hbool with hb
+    have hvalEq : valWords (memWords s'.mem (s.reg r5) 26) =
+        valWords (nodeWords (Blake3.tree keyVec flg.toUInt32 (allChunksAt keyVec flg.toUInt32 bCtr.toNat srcL))) :=
+      of_decide_eq_true hb.symm
+    unfold valWords at hvalEq; injection hvalEq with hl; exact valWords_inj hl
+  have hvalBefore := hcalled.values
+  dsimp only [arm] at hvalBefore ⊢
+  cases harmB : (table.rows.any fun r => r.name == "svc0")
+  · rw [harmB] at hafter hvalBefore
+    simp [Procedure.after, Procedure.before, blake3RootCtrProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
+    exact hstep 7 6 2 1 8 9 false harmB rfl rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
+  · rw [harmB] at hafter hvalBefore
+    simp [Procedure.after, Procedure.before, blake3RootCtrProc, places, argRegs, valueAt, Kind.ofRegister, Procedure.returned] at hafter hvalBefore
+    exact hstep 0 1 2 3 31 5 true harmB rfl rfl rfl rfl rfl rfl hvalBefore.symm hafter.symm
+
+/-- **End-to-end machine-code soundness for arbitrary-counter `blake3_root_avx512`**:
+    any x86-64 AVX-512 object file accepted by `Accord.verify` for `blake3_root_avx512`
+    writes the exact 26-word `Blake3.Node` root of `Blake3.tree` starting at any
+    `start_ctr < 2^64 - 2^62` for every message `< 2^62` bytes (at `start_ctr = 0`, yielding
+    exact `Blake3.blake3` extended output for any output length via `blake3_output_of_nodeWords`;
+    for `len > 1024`, words `[8..16]` and `[16..24]` are the left and right child subtree CVs). -/
+theorem blake3_root_avx512_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {needs : List String}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
+     kP4 kP8 kP16 kRed4 kB4 kS4 kC4 kO4 kSub4 kB16 kS16 kC16 kO16 kSub16
+     kB32 kS32 kC32 kO32 kSub32 kTree kTop
+     kRp kRcw kRcb kRChunk kRed4R kSub4R kSub16R kSub32R kRoot : Nat}
+    (accepted : Accord.verify table id file = .ok a)
+    (hproc : a.contract = blake3RootCtrProc needs kRoot kTop)
+    (hRotr : a.definitions[kRotr]? = some rotr32Def) (hLe32 : a.definitions[kLe32]? = some le32Def)
+    (hG : a.definitions[kG]? = some (gDef kRotr)) (hRound : a.definitions[kRound]? = some (roundDef kG))
+    (hPerm : a.definitions[kPerm]? = some permuteDef) (hCw : a.definitions[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : a.definitions[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hPadB : a.definitions[kPadB]? = some pad64ByteDef) (hPadW : a.definitions[kPadW]? = some (pad64WordDef kPadB))
+    (hPadWs : a.definitions[kPadWs]? = some (pad64WordsDef kPadW))
+    (hChain : a.definitions[kChain]? = some (chainBlocksDef kCv kChain))
+    (hChunk : a.definitions[kChunk]? = some (chunkCvDef kCw kCv kPadWs kChain))
+    (hParent : a.definitions[kParent]? = some (parentCvDef kCw))
+    (hP4 : a.definitions[kP4]? = some (parentsDef 4 kParent))
+    (hP8 : a.definitions[kP8]? = some (parentsDef 8 kParent))
+    (hP16 : a.definitions[kP16]? = some (parentsDef 16 kParent))
+    (hRed4 : a.definitions[kRed4]? = some (reduce4Def kParent))
+    (hB4 : a.definitions[kB4]? = some bcast4hDef) (hS4 : a.definitions[kS4]? = some (step4hDef kCv))
+    (hC4 : a.definitions[kC4]? = some (chainMidDef 4 kS4 kC4 false))
+    (hO4 : a.definitions[kO4]? = some (chunks4hOutDef kB4 kS4 kC4 true))
+    (hSub4 : a.definitions[kSub4]? = some (sub4Def kRed4 kO4))
+    (hB16 : a.definitions[kB16]? = some (bcastListDef 16)) (hS16 : a.definitions[kS16]? = some (stepTDef 16 kCv))
+    (hC16 : a.definitions[kC16]? = some (chainMidDef 16 kS16 kC16 false))
+    (hO16 : a.definitions[kO16]? = some (chunksOutDef 16 false kB16 kS16 kC16 false))
+    (hSub16 : a.definitions[kSub16]? = some (sub16Def kRed4 kP4 kP8 kO16))
+    (hB32 : a.definitions[kB32]? = some (bcastListDef 32)) (hS32 : a.definitions[kS32]? = some (stepTDef 32 kCv))
+    (hC32 : a.definitions[kC32]? = some (chainMidDef 32 kS32 kC32 false))
+    (hO32 : a.definitions[kO32]? = some (chunksOutDef 32 false kB32 kS32 kC32 false))
+    (hSub32 : a.definitions[kSub32]? = some (sub32Def kRed4 kP4 kP8 kP16 kO32))
+    (hTree : a.definitions[kTree]? = some (treeAtCtrAvx512Def kChunk kParent kSub4 kSub16 kSub32 kTree))
+    (hTop : a.definitions[kTop]? = some topLimitAvx512Def)
+    (hRp : a.definitions[kRp]? = some rootParentDef)
+    (hRcw : a.definitions[kRcw]? = some rootChunkWordsDef)
+    (hRcb : a.definitions[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
+    (hRChunk : a.definitions[kRChunk]? = some (rootChunkCtrDef kRcw kRcb kPadWs kChain))
+    (hRed4R : a.definitions[kRed4R]? = some (reduce4RootDef kRp kParent))
+    (hSub4R : a.definitions[kSub4R]? = some (sub4RootCtrDef kRed4R kO4))
+    (hSub16R : a.definitions[kSub16R]? = some (sub16RootCtrDef kRed4R kP4 kP8 kO16))
+    (hSub32R : a.definitions[kSub32R]? = some (sub32RootCtrDef kRed4R kP4 kP8 kP16 kO32))
+    (hRoot : a.definitions[kRoot]? = some (rootAtCtrAvx512Def kRChunk kRp kSub4R kSub16R kSub32R kTree kRoot)) :
+    let arm := table.rows.any fun r => r.name == "svc0"
+    ∀ world : List Ode.Program, Ode.Linked world a.fns →
+      ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
+        ∀ s E n, a.contract.Called a.definitions arm q.base (Ode.InCode world) s E n →
+          ∃ may : Ode.Perm,
+            (∀ addr, may.read addr = true → a.contract.mayRead arm n s addr) ∧
+            (∀ addr, may.write addr = true → a.contract.mayWrite arm n s addr) ∧
+            Ode.RunsPlain world may q (fun s' =>
+              a.contract.Returned arm n s s' ∧
+              let r := argRegs arm
+              let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
+              let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 26 =
+                nodeWords (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src))) s := by
+  refine blake3_root_verified_of accepted hproc fun {E} key src baseCtr flags hlen hSrc hKey hCtr hFlg => ?_
+  have hlenP : Has a.definitions E (.len (.param 0)) (.int src.length) := by simpa [valBytes] using hSrc.len
+  obtain ⟨lim, hLim, hPow, h0, hnz⟩ := topLimitAvx512_has hTop src.length hlen hlenP
+  have ht := rootAtCtrAvx512_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
+    hP4 hP8 hP16 hRed4 hB4 hS4 hC4 hO4 hSub4 hB16 hS16 hC16 hO16 hSub16 hB32 hS32 hC32 hO32 hSub32 hTree
+    hRp hRcw hRcb hRChunk hRed4R hSub4R hSub16R hSub32R hRoot
+    key src baseCtr flags lim hPow h0 hnz hKey hSrc hlenP hLim hCtr hFlg
+  have hsz : (allChunksAt key flags.toUInt32 baseCtr.toNat src).size = max 1 ((src.length + 1023) / 1024) := by
+    simp [allChunksAt]
+  simpa [Blake3.tree, hsz] using ht
+
+/-- **End-to-end machine-code soundness for arbitrary-counter AArch64 `blake3_root_sha3` and `blake3_root_neon`**. -/
+theorem blake3_root_arm64_verified {table : Ode.MachineTable} {id : String} {file : ByteArray} {a : Accepted}
+    {needs : List String}
+    {kRotr kLe32 kG kRound kPerm kCw kCv kPadB kPadW kPadWs kChain kChunk kParent
+     kP4 kRed4 kB4 kS4 kC4 kO4 kSub4 kB8 kS8 kC8 kO8 kSub8 kTree kTop
+     kRp kRcw kRcb kRChunk kRed4R kSub4R kSub8R kRoot : Nat}
+    (accepted : Accord.verify table id file = .ok a)
+    (hproc : a.contract = blake3RootCtrProc needs kRoot kTop)
+    (hRotr : a.definitions[kRotr]? = some rotr32Def) (hLe32 : a.definitions[kLe32]? = some le32Def)
+    (hG : a.definitions[kG]? = some (gDef kRotr)) (hRound : a.definitions[kRound]? = some (roundDef kG))
+    (hPerm : a.definitions[kPerm]? = some permuteDef) (hCw : a.definitions[kCw]? = some (compressWordsDef kRound kPerm))
+    (hCv : a.definitions[kCv]? = some (compressCvWrapDef kCw kLe32))
+    (hPadB : a.definitions[kPadB]? = some pad64ByteDef) (hPadW : a.definitions[kPadW]? = some (pad64WordDef kPadB))
+    (hPadWs : a.definitions[kPadWs]? = some (pad64WordsDef kPadW))
+    (hChain : a.definitions[kChain]? = some (chainBlocksDef kCv kChain))
+    (hChunk : a.definitions[kChunk]? = some (chunkCvDef kCw kCv kPadWs kChain))
+    (hParent : a.definitions[kParent]? = some (parentCvDef kCw))
+    (hP4 : a.definitions[kP4]? = some (parentsDef 4 kParent))
+    (hRed4 : a.definitions[kRed4]? = some (reduce4Def kParent))
+    (hB4 : a.definitions[kB4]? = some (bcastListDef 4)) (hS4 : a.definitions[kS4]? = some (stepTDef 4 kCv))
+    (hC4 : a.definitions[kC4]? = some (chainMidDef 4 kS4 kC4 false))
+    (hO4 : a.definitions[kO4]? = some (chunksOutDef 4 false kB4 kS4 kC4 true))
+    (hSub4 : a.definitions[kSub4]? = some (sub4Def kRed4 kO4))
+    (hB8 : a.definitions[kB8]? = some (bcastListDef 8)) (hS8 : a.definitions[kS8]? = some (stepTDef 8 kCv))
+    (hC8 : a.definitions[kC8]? = some (chainMidDef 8 kS8 kC8 false))
+    (hO8 : a.definitions[kO8]? = some (chunksOutDef 8 false kB8 kS8 kC8 true))
+    (hSub8 : a.definitions[kSub8]? = some (sub8Def kRed4 kP4 kO8))
+    (hTree : a.definitions[kTree]? = some (treeAtCtrArm64Def kChunk kParent kSub4 kSub8 kTree))
+    (hTop : a.definitions[kTop]? = some topLimitArm64Def)
+    (hRp : a.definitions[kRp]? = some rootParentDef)
+    (hRcw : a.definitions[kRcw]? = some rootChunkWordsDef)
+    (hRcb : a.definitions[kRcb]? = some (rootChunkBlkDef kRcw kLe32))
+    (hRChunk : a.definitions[kRChunk]? = some (rootChunkCtrDef kRcw kRcb kPadWs kChain))
+    (hRed4R : a.definitions[kRed4R]? = some (reduce4RootDef kRp kParent))
+    (hSub4R : a.definitions[kSub4R]? = some (sub4RootCtrDef kRed4R kO4))
+    (hSub8R : a.definitions[kSub8R]? = some (sub8RootCtrDef kRed4R kP4 kO8))
+    (hRoot : a.definitions[kRoot]? = some (rootAtCtrArm64Def kRChunk kRp kSub4R kSub8R kTree kRoot)) :
+    let arm := table.rows.any fun r => r.name == "svc0"
+    ∀ world : List Ode.Program, Ode.Linked world a.fns →
+      ∃ q, Ode.findProgram world (symbol id) = some q ∧ q.fits ∧
+        ∀ s E n, a.contract.Called a.definitions arm q.base (Ode.InCode world) s E n →
+          ∃ may : Ode.Perm,
+            (∀ addr, may.read addr = true → a.contract.mayRead arm n s addr) ∧
+            (∀ addr, may.write addr = true → a.contract.mayWrite arm n s addr) ∧
+            Ode.RunsPlain world may q (fun s' =>
+              a.contract.Returned arm n s s' ∧
+              let r := argRegs arm
+              let src := memBytes s.mem (s.reg (r[0]!)) (s.reg (r[1]!))
+              let key : Vector UInt32 8 := ⟨(memWords s.mem (s.reg (r[2]!)) 8).toArray, by simp [memWords]⟩
+              let baseCtr := UInt64.ofNat (s.reg (r[3]!))
+              let flags := UInt8.ofNat (s.reg (r[4]!))
+              memWords s'.mem (s.reg (r[5]!)) 26 =
+                nodeWords (Blake3.tree key flags.toUInt32 (allChunksAt key flags.toUInt32 baseCtr.toNat src))) s := by
+  refine blake3_root_verified_of accepted hproc fun {E} key src baseCtr flags hlen hSrc hKey hCtr hFlg => ?_
+  have hlenP : Has a.definitions E (.len (.param 0)) (.int src.length) := by simpa [valBytes] using hSrc.len
+  obtain ⟨lim, hLim, hPow, h0, hnz⟩ := topLimitArm64_has hTop src.length hlen hlenP
+  have ht := rootAtCtrArm64_has hRotr hLe32 hG hRound hPerm hCw hCv hPadB hPadW hPadWs hChain hChunk hParent
     hP4 hRed4 hB4 hS4 hC4 hO4 hSub4 hB8 hS8 hC8 hO8 hSub8 hTree
     hRp hRcw hRcb hRChunk hRed4R hSub4R hSub8R hRoot
-    key src flags lim hPow h0 hnz hKey hSrc hlenP hLim hFlg
-  have hsz : (allChunks key flags.toUInt32 src).size = max 1 ((src.length + 1023) / 1024) := by
-    simp [allChunks]
+    key src baseCtr flags lim hPow h0 hnz hKey hSrc hlenP hLim hCtr hFlg
+  have hsz : (allChunksAt key flags.toUInt32 baseCtr.toNat src).size = max 1 ((src.length + 1023) / 1024) := by
+    simp [allChunksAt]
   simpa [Blake3.tree, hsz] using ht
 
 end AccordBlake3

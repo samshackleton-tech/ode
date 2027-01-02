@@ -1,0 +1,1015 @@
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+use b3b = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"
+use b3w = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"
+use il = "nhpw5nhl33tnlvow5p3kjkd525gtftoy5btnmo7pkabywmymnzfa"
+
+fn do_pad64_words(src: []u8, pos: vartime u64, n: vartime u64, out blk: [16]u32)
+    requires n <= 64
+    requires pos + n <= src.len
+    ensures blk == pad64_words_xcot4d7l(src, pos, n)
+    needs(avx, avx512)
+    stack(32)
+{
+    var i: u64 := 0
+    while i < 16
+        invariant i <= 16
+        invariant blk[0..i] == [pad64_word_es73jeno(src, pos, n, j) for j in 0..i]
+        decreases 16 - i
+    {
+        let base: u64 = i << 2
+        var b0: u64 := 0; var b1: u64 := 0; var b2: u64 := 0; var b3: u64 := 0
+        if base < n { b0 := src[pos + base] }
+        if base + 1 < n { b1 := src[pos + base + 1] }
+        if base + 2 < n { b2 := src[pos + base + 2] }
+        if base + 3 < n { b3 := src[pos + base + 3] }
+        blk[i] := u32(b0 + (b1 << 8) + (b2 << 16) + (b3 << 24))
+        i := i + 1
+    }
+}
+
+fn do_compress_words(cv: [8]u32, block: [16]u32, blen: vartime u64, ctr: vartime u64, flg: u64, out dst: [8]u32)
+    requires blen <= 64
+    ensures dst == compress_words_2dpindes(cv, block, u8(blen), ctr, u8(flg))
+    needs(avx, avx512)
+    stack(0)
+{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(ctr, (blen & 255) + ((flg & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+}
+
+fn do_compress_blk(cv: [8]u32, block: [64]u8, blen: vartime u64, ctr: vartime u64, flg: u64, out dst: [8]u32)
+    requires blen <= 64
+    ensures dst == compress_cv_ygysjjoo(cv, block, u8(blen), ctr, u8(flg))
+    needs(avx, avx512)
+    stack(0)
+{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(ctr, (blen & 255) + ((flg & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+}
+
+fn do_compress_ip(mut cv: [8]u32, block: [64]u8, ctr: vartime u64, flg: u64)
+    ensures cv == compress_cv_ygysjjoo(old(cv), block, 64, ctr, u8(flg))
+    needs(avx, avx512)
+    stack(0)
+{
+    var v0: u32x4 := cv.u32x4(0)
+    var v1: u32x4 := cv.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(ctr, 64 + ((flg & 255) << 32))
+    let b0: u32x4 = block.u32x4(0)
+    let b1: u32x4 = block.u32x4(16)
+    let b2: u32x4 = block.u32x4(32)
+    let b3: u32x4 = block.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    cv.u32x4(0) := v0 ^ v2
+    cv.u32x4(16) := v1 ^ v3
+}
+
+fn do_parent(key: [8]u32, left: [8]u32, right: [8]u32, flags: u64, root: vartime u64, out dst: [8]u32)
+    requires flags <= 255 && root <= 8
+    ensures dst == parent_cv_hjun42te(key, left, right, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(0)
+{
+    var v0: u32x4 := key.u32x4(0)
+    var v1: u32x4 := key.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    let fl: u64 = (flags | 4 | root) & 255
+    var v3: u32x4 := vec.pack_u64x2(0, 64 + (fl << 32))
+    let b0: u32x4 = left.u32x4(0)
+    let b1: u32x4 = left.u32x4(16)
+    let b2: u32x4 = right.u32x4(0)
+    let b3: u32x4 = right.u32x4(16)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+}
+
+fn do_chunk(frame(x86_64) key: [8]u32, src: []u8, frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u64, frame(x86_64) ctr: vartime u64, frame(x86_64) flags: u64, frame(x86_64) root: vartime u64, out dst: [8]u32)
+    requires n <= 1024 && pos + n <= src.len
+    requires flags <= 255 && root <= 8
+    ensures dst == chunk_cv_xtz2mpw3(key, src, pos, n, ctr, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(384)
+{
+    if n == 64 {
+        do_compress_blk(key, src + pos, 64, ctr, (flags | 3) | root, out dst)
+        return
+    }
+    if n < 64 {
+        var blk: [16]u32 align(16)
+        do_pad64_words(src, pos, n, out blk)
+        do_compress_words(key, blk, n, ctr, (flags | 3) | root, out dst)
+        return
+    }
+    let k: u64 = (n - 1) >> 6
+    var cv: [8]u32 align(16)
+    do_compress_blk(key, src + pos, 64, ctr, flags | 1, out cv)
+    var i: u64 := 1
+    while i < k
+        invariant 1 <= i && i <= k
+        invariant cv == chain_blocks_wr4hxkw6(key, src, pos, i, ctr, u8(flags) | 1, u8(flags))
+        decreases k - i
+    {
+        do_compress_ip(mut cv, src + pos + (i << 6), ctr, flags)
+        i := i + 1
+    }
+    let rem: u64 = n - (k << 6)
+    if (n & 63) == 0 {
+        do_compress_blk(cv, src + pos + (k << 6), 64, ctr, (flags | 2) | root, out dst)
+        return
+    }
+    var tail: [16]u32 align(16)
+    do_pad64_words(src, pos + (k << 6), rem, out tail)
+    do_compress_words(cv, tail, rem, ctr, (flags | 2) | root, out dst)
+}
+
+inline fn g_half16(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16, mx: u32x16, my: u32x16) {
+    a := a +% mx
+    a := a +% b
+    d := d ^ a; d := vprord(d, 16)
+    c := c +% d
+    b := b ^ c; b := vprord(b, 12)
+    a := a +% my
+    a := a +% b
+    d := d ^ a; d := vprord(d, 8)
+    c := c +% d
+    b := b ^ c; b := vprord(b, 7)
+}
+
+inline fn permute_msg16(mut m0: u32x16, mut m1: u32x16, mut m2: u32x16, mut m3: u32x16) {
+    let ab: u32x16 = shufps(m0, m1, 0xd9)
+    let ac: u32x16 = unpackhi32(m0, m2)
+    let s_da: u32x16 = shufps(m3, m0, 0x03)
+    let da: u32x16 = shufps(m3, s_da, 0x89)
+    m0 := shuf32(ab, 0x78)
+    let db: u32x16 = unpacklo32(m3, m1)
+    let bc: u32x16 = shufps(m1, m2, 0x02)
+    m1 := shufps(ac, da, 0xb6)
+    let cd: u32x16 = shufps(m2, m3, 0x9d)
+    m2 := shufps(db, cd, 0x94)
+    m3 := shufps(cd, bc, 0x8c)
+}
+
+inline fn rounds16_h(mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+                     b0: u32x16, b1: u32x16, b2: u32x16, b3: u32x16) {
+    var m0: u32x16 := shufps(b0, b1, 0x88)
+    var m1: u32x16 := shufps(b0, b1, 0xdd)
+    var m2: u32x16 := shuf32(shufps(b2, b3, 0x88), 0x93)
+    var m3: u32x16 := shuf32(shufps(b2, b3, 0xdd), 0x93)
+    unroll r in 0..7 {
+        g_half16(v0, v1, v2, v3, m0, m1)
+        v0 := shuf32(v0, 0x93)
+        v3 := shuf32(v3, 0x4e)
+        v2 := shuf32(v2, 0x39)
+        g_half16(v0, v1, v2, v3, m2, m3)
+        v0 := shuf32(v0, 0x39)
+        v3 := shuf32(v3, 0x4e)
+        v2 := shuf32(v2, 0x93)
+        if r < 6 {
+            permute_msg16(m0, m1, m2, m3)
+        }
+    }
+}
+
+inline fn make_iv16() -> u32x16 {
+    let i0: u32x16 = broadcast_u32x16(0x6A09E667)
+    let i1: u32x16 = broadcast_u32x16(0xBB67AE85)
+    let i2: u32x16 = broadcast_u32x16(0x3C6EF372)
+    let i3: u32x16 = broadcast_u32x16(0xA54FF53A)
+    return unpacklo64(unpacklo32(i0, i1), unpacklo32(i2, i3))
+}
+
+inline fn one_blk_reg(mut v0: u32x16, mut v1: u32x16, iv: u32x16, v3_init: u32x16,
+                      src: [4096]u8, comptime off: u64) {
+    let r0: u32x16 = src.u32x16(off + 0)
+    let r1: u32x16 = src.u32x16(off + 1024)
+    let r2: u32x16 = src.u32x16(off + 2048)
+    let r3: u32x16 = src.u32x16(off + 3072)
+    let t0: u32x16 = shufi32x4(r0, r1, 0x44); let t1: u32x16 = shufi32x4(r0, r1, 0xee)
+    let t2: u32x16 = shufi32x4(r2, r3, 0x44); let t3: u32x16 = shufi32x4(r2, r3, 0xee)
+    let b0: u32x16 = shufi32x4(t0, t2, 0x88); let b1: u32x16 = shufi32x4(t0, t2, 0xdd)
+    let b2: u32x16 = shufi32x4(t1, t3, 0x88); let b3: u32x16 = shufi32x4(t1, t3, 0xdd)
+    var v2: u32x16 := iv
+    var v3: u32x16 := v3_init
+    rounds16_h(v0, v1, v2, v3, b0, b1, b2, b3)
+    v0 := v0 ^ v2
+    v1 := v1 ^ v3
+}
+
+
+
+fn do_chunks4(src: [4096]u8, key: [8]u32, start_ctr: vartime u64, flags: u64, out dst: [32]u32)
+    requires start_ctr + 4 < 18446744073709551616
+    requires flags <= 255
+    ensures dst == chunks4h_out_jzog7xec(key, src, start_ctr, u8(flags))
+    needs(avx, avx512)
+    stack(256)
+{
+    var v3buf: [16]u32 align(8)
+    unroll j in 0..4 {
+        let cj: u64 = start_ctr + j
+        v3buf[4 * j + 0] := u32(cj)
+        v3buf[4 * j + 1] := u32(cj >> 32)
+        v3buf[4 * j + 2] := 64
+        v3buf[4 * j + 3] := u32((flags & 255) | 1)
+    }
+    let k0: u32x16 = broadcast_u32x16(key[0]); let k1: u32x16 = broadcast_u32x16(key[1])
+    let k2: u32x16 = broadcast_u32x16(key[2]); let k3: u32x16 = broadcast_u32x16(key[3])
+    var v0: u32x16 := unpacklo64(unpacklo32(k0, k1), unpacklo32(k2, k3))
+    let k4: u32x16 = broadcast_u32x16(key[4]); let k5: u32x16 = broadcast_u32x16(key[5])
+    let k6: u32x16 = broadcast_u32x16(key[6]); let k7: u32x16 = broadcast_u32x16(key[7])
+    var v1: u32x16 := unpacklo64(unpacklo32(k4, k5), unpacklo32(k6, k7))
+    let iv: u32x16 = make_iv16()
+    let v3_first: u32x16 = v3buf.u32x16(0)
+    unroll j in 0..4 { v3buf[4 * j + 3] := u32(flags & 255) }
+    one_blk_reg(v0, v1, iv, v3_first, src, 0)
+    let v3_mid: u32x16 = v3buf.u32x16(0)
+    unroll j in 0..4 { v3buf[4 * j + 3] := u32((flags & 255) | 2) }
+    one_blk_reg(v0, v1, iv, v3_mid, src, 64)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 128)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 192)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 256)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 320)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 384)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 448)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 512)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 576)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 640)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 704)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 768)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 832)
+    one_blk_reg(v0, v1, iv, v3_mid, src, 896)
+    let v3_last: u32x16 = v3buf.u32x16(0)
+    one_blk_reg(v0, v1, iv, v3_last, src, 960)
+    let d01: u32x16 = shufi32x4(v0, v1, 0x44)
+    let d23: u32x16 = shufi32x4(v0, v1, 0xee)
+    dst.u32x16(0)  := shufi32x4(d01, d01, 0xd8)
+    dst.u32x16(64) := shufi32x4(d23, d23, 0xd8)
+}
+
+fn do_parents4(src: [64]u32, key: [8]u32, flags: u64, out dst: [32]u32)
+    requires flags <= 255
+    ensures dst == parents4_zpgjoabl(key, src, u8(flags))
+    needs(avx, avx512)
+    stack(64)
+{
+    let r0: u32x16 = src.u32x16(0)
+    let r1: u32x16 = src.u32x16(64)
+    let r2: u32x16 = src.u32x16(128)
+    let r3: u32x16 = src.u32x16(192)
+    let t0: u32x16 = shufi32x4(r0, r1, 0x44)
+    let t1: u32x16 = shufi32x4(r0, r1, 0xee)
+    let t2: u32x16 = shufi32x4(r2, r3, 0x44)
+    let t3: u32x16 = shufi32x4(r2, r3, 0xee)
+    let b0: u32x16 = shufi32x4(t0, t2, 0x88)
+    let b1: u32x16 = shufi32x4(t0, t2, 0xdd)
+    let b2: u32x16 = shufi32x4(t1, t3, 0x88)
+    let b3: u32x16 = shufi32x4(t1, t3, 0xdd)
+    let k0: u32x16 = broadcast_u32x16(key[0]); let k1: u32x16 = broadcast_u32x16(key[1])
+    let k2: u32x16 = broadcast_u32x16(key[2]); let k3: u32x16 = broadcast_u32x16(key[3])
+    var v0: u32x16 := unpacklo64(unpacklo32(k0, k1), unpacklo32(k2, k3))
+    let k4: u32x16 = broadcast_u32x16(key[4]); let k5: u32x16 = broadcast_u32x16(key[5])
+    let k6: u32x16 = broadcast_u32x16(key[6]); let k7: u32x16 = broadcast_u32x16(key[7])
+    var v1: u32x16 := unpacklo64(unpacklo32(k4, k5), unpacklo32(k6, k7))
+    var v2: u32x16 := make_iv16()
+    let z0: u32x16 = zeros_u32x16()
+    let v_bl: u32x16 = broadcast_u32x16(64)
+    let v_fl: u32x16 = broadcast_u32x16((flags & 255) | 4)
+    var v3: u32x16 := unpacklo64(z0, unpacklo32(v_bl, v_fl))
+    rounds16_h(v0, v1, v2, v3, b0, b1, b2, b3)
+    v0 := v0 ^ v2
+    v1 := v1 ^ v3
+    let d01: u32x16 = shufi32x4(v0, v1, 0x44)
+    let d23: u32x16 = shufi32x4(v0, v1, 0xee)
+    dst.u32x16(0)  := shufi32x4(d01, d01, 0xd8)
+    dst.u32x16(64) := shufi32x4(d23, d23, 0xd8)
+}
+
+inline fn g_half16_2(
+    mut a0: u32x16, mut b0: u32x16, mut c0: u32x16, mut d0: u32x16, mx0: u32x16, my0: u32x16,
+    mut a1: u32x16, mut b1: u32x16, mut c1: u32x16, mut d1: u32x16, mx1: u32x16, my1: u32x16,
+) {
+    a0 := a0 +% mx0; a1 := a1 +% mx1
+    a0 := a0 +% b0;  a1 := a1 +% b1
+    d0 := d0 ^ a0;   d1 := d1 ^ a1
+    d0 := vprord(d0, 16); d1 := vprord(d1, 16)
+    c0 := c0 +% d0;  c1 := c1 +% d1
+    b0 := b0 ^ c0;   b1 := b1 ^ c1
+    b0 := vprord(b0, 12); b1 := vprord(b1, 12)
+    a0 := a0 +% my0; a1 := a1 +% my1
+    a0 := a0 +% b0;  a1 := a1 +% b1
+    d0 := d0 ^ a0;   d1 := d1 ^ a1
+    d0 := vprord(d0, 8); d1 := vprord(d1, 8)
+    c0 := c0 +% d0;  c1 := c1 +% d1
+    b0 := b0 ^ c0;   b1 := b1 ^ c1
+    b0 := vprord(b0, 7); b1 := vprord(b1, 7)
+}
+
+inline fn rounds16_h2(
+    mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+    b0: u32x16, b1: u32x16, b2: u32x16, b3: u32x16,
+    mut w0: u32x16, mut w1: u32x16, mut w2: u32x16, mut w3: u32x16,
+    q0: u32x16, q1: u32x16, q2: u32x16, q3: u32x16,
+) {
+    var m0: u32x16 := shufps(b0, b1, 0x88)
+    var m1: u32x16 := shufps(b0, b1, 0xdd)
+    var m2: u32x16 := shuf32(shufps(b2, b3, 0x88), 0x93)
+    var m3: u32x16 := shuf32(shufps(b2, b3, 0xdd), 0x93)
+    var n0: u32x16 := shufps(q0, q1, 0x88)
+    var n1: u32x16 := shufps(q0, q1, 0xdd)
+    var n2: u32x16 := shuf32(shufps(q2, q3, 0x88), 0x93)
+    var n3: u32x16 := shuf32(shufps(q2, q3, 0xdd), 0x93)
+    unroll r in 0..7 {
+        g_half16_2(v0, v1, v2, v3, m0, m1, w0, w1, w2, w3, n0, n1)
+        v0 := shuf32(v0, 0x93); w0 := shuf32(w0, 0x93)
+        v3 := shuf32(v3, 0x4e); w3 := shuf32(w3, 0x4e)
+        v2 := shuf32(v2, 0x39); w2 := shuf32(w2, 0x39)
+        g_half16_2(v0, v1, v2, v3, m2, m3, w0, w1, w2, w3, n2, n3)
+        v0 := shuf32(v0, 0x39); w0 := shuf32(w0, 0x39)
+        v3 := shuf32(v3, 0x4e); w3 := shuf32(w3, 0x4e)
+        v2 := shuf32(v2, 0x93); w2 := shuf32(w2, 0x93)
+        if r < 6 {
+            permute_msg16(m0, m1, m2, m3)
+            permute_msg16(n0, n1, n2, n3)
+        }
+    }
+}
+
+
+fn do_parents8(src: [128]u32, key: [8]u32, flags: u64, out dst: [64]u32)
+    requires flags <= 255
+    ensures dst == parents8_g7i2o7nl(key, src, u8(flags))
+    needs(avx, avx512)
+    stack(128)
+{
+    let r0: u32x16 = src.u32x16(0);   let r1: u32x16 = src.u32x16(64)
+    let r2: u32x16 = src.u32x16(128); let r3: u32x16 = src.u32x16(192)
+    let t0: u32x16 = shufi32x4(r0, r1, 0x44); let t1: u32x16 = shufi32x4(r0, r1, 0xee)
+    let t2: u32x16 = shufi32x4(r2, r3, 0x44); let t3: u32x16 = shufi32x4(r2, r3, 0xee)
+    let b0: u32x16 = shufi32x4(t0, t2, 0x88); let b1: u32x16 = shufi32x4(t0, t2, 0xdd)
+    let b2: u32x16 = shufi32x4(t1, t3, 0x88); let b3: u32x16 = shufi32x4(t1, t3, 0xdd)
+
+    let s0: u32x16 = src.u32x16(256); let s1: u32x16 = src.u32x16(320)
+    let s2: u32x16 = src.u32x16(384); let s3: u32x16 = src.u32x16(448)
+    let u0: u32x16 = shufi32x4(s0, s1, 0x44); let u1: u32x16 = shufi32x4(s0, s1, 0xee)
+    let u2: u32x16 = shufi32x4(s2, s3, 0x44); let u3: u32x16 = shufi32x4(s2, s3, 0xee)
+    let q0: u32x16 = shufi32x4(u0, u2, 0x88); let q1: u32x16 = shufi32x4(u0, u2, 0xdd)
+    let q2: u32x16 = shufi32x4(u1, u3, 0x88); let q3: u32x16 = shufi32x4(u1, u3, 0xdd)
+
+    let k0: u32x16 = broadcast_u32x16(key[0]); let k1: u32x16 = broadcast_u32x16(key[1])
+    let k2: u32x16 = broadcast_u32x16(key[2]); let k3: u32x16 = broadcast_u32x16(key[3])
+    var v0: u32x16 := unpacklo64(unpacklo32(k0, k1), unpacklo32(k2, k3))
+    let k4: u32x16 = broadcast_u32x16(key[4]); let k5: u32x16 = broadcast_u32x16(key[5])
+    let k6: u32x16 = broadcast_u32x16(key[6]); let k7: u32x16 = broadcast_u32x16(key[7])
+    var v1: u32x16 := unpacklo64(unpacklo32(k4, k5), unpacklo32(k6, k7))
+    var v2: u32x16 := make_iv16()
+    let z0: u32x16 = zeros_u32x16()
+    let v_bl: u32x16 = broadcast_u32x16(64)
+    let v_fl: u32x16 = broadcast_u32x16((flags & 255) | 4)
+    var v3: u32x16 := unpacklo64(z0, unpacklo32(v_bl, v_fl))
+    var w0: u32x16 := v0; var w1: u32x16 := v1; var w2: u32x16 := v2; var w3: u32x16 := v3
+    rounds16_h2(v0, v1, v2, v3, b0, b1, b2, b3, w0, w1, w2, w3, q0, q1, q2, q3)
+    v0 := v0 ^ v2; v1 := v1 ^ v3
+    w0 := w0 ^ w2; w1 := w1 ^ w3
+    let d01: u32x16 = shufi32x4(v0, v1, 0x44); let d23: u32x16 = shufi32x4(v0, v1, 0xee)
+    dst.u32x16(0)   := shufi32x4(d01, d01, 0xd8); dst.u32x16(64)  := shufi32x4(d23, d23, 0xd8)
+    let e01: u32x16 = shufi32x4(w0, w1, 0x44); let e23: u32x16 = shufi32x4(w0, w1, 0xee)
+    dst.u32x16(128) := shufi32x4(e01, e01, 0xd8); dst.u32x16(192) := shufi32x4(e23, e23, 0xd8)
+}
+
+fn do_parents16(src: [256]u32, key: [8]u32, flags: u64, out dst: [128]u32)
+    requires flags <= 255
+    ensures dst == parents16_4rcjkcyp(key, src, u8(flags))
+    needs(avx, avx512)
+    stack(64)
+{
+    var m0: u32x16 := src.u32x16(0)
+    var m1: u32x16 := src.u32x16(64)
+    var m2: u32x16 := src.u32x16(128)
+    var m3: u32x16 := src.u32x16(192)
+    var m4: u32x16 := src.u32x16(256)
+    var m5: u32x16 := src.u32x16(320)
+    var m6: u32x16 := src.u32x16(384)
+    var m7: u32x16 := src.u32x16(448)
+    var m8: u32x16 := src.u32x16(512)
+    var m9: u32x16 := src.u32x16(576)
+    var m10: u32x16 := src.u32x16(640)
+    var m11: u32x16 := src.u32x16(704)
+    var m12: u32x16 := src.u32x16(768)
+    var m13: u32x16 := src.u32x16(832)
+    var m14: u32x16 := src.u32x16(896)
+    var m15: u32x16 := src.u32x16(960)
+    b3w.square(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    var v0: u32x16 := broadcast_u32x16(key[0])
+    var v1: u32x16 := broadcast_u32x16(key[1])
+    var v2: u32x16 := broadcast_u32x16(key[2])
+    var v3: u32x16 := broadcast_u32x16(key[3])
+    var v4: u32x16 := broadcast_u32x16(key[4])
+    var v5: u32x16 := broadcast_u32x16(key[5])
+    var v6: u32x16 := broadcast_u32x16(key[6])
+    var v7: u32x16 := broadcast_u32x16(key[7])
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := zeros_u32x16()
+    var v13: u32x16 := zeros_u32x16()
+    var v14: u32x16 := broadcast_u32x16(64)
+    var v15: u32x16 := broadcast_u32x16((flags & 255) | 4)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; v1 := v1 ^ v9; v2 := v2 ^ v10; v3 := v3 ^ v11
+    v4 := v4 ^ v12; v5 := v5 ^ v13; v6 := v6 ^ v14; v7 := v7 ^ v15
+    b3w.words4(v0, v1, v2, v3)
+    b3w.words4(v4, v5, v6, v7)
+    let a0: u32x16 = shufi32x4(v0, v4, 0x44)
+    let a1: u32x16 = shufi32x4(v0, v4, 0xee)
+    let b0: u32x16 = shufi32x4(v1, v5, 0x44)
+    let b1: u32x16 = shufi32x4(v1, v5, 0xee)
+    let c0: u32x16 = shufi32x4(v2, v6, 0x44)
+    let c1: u32x16 = shufi32x4(v2, v6, 0xee)
+    let d0: u32x16 = shufi32x4(v3, v7, 0x44)
+    let d1: u32x16 = shufi32x4(v3, v7, 0xee)
+    dst.u32x16(0)   := shufi32x4(a0, b0, 0x88)
+    dst.u32x16(64)  := shufi32x4(c0, d0, 0x88)
+    dst.u32x16(128) := shufi32x4(a0, b0, 0xdd)
+    dst.u32x16(192) := shufi32x4(c0, d0, 0xdd)
+    dst.u32x16(256) := shufi32x4(a1, b1, 0x88)
+    dst.u32x16(320) := shufi32x4(c1, d1, 0x88)
+    dst.u32x16(384) := shufi32x4(a1, b1, 0xdd)
+    dst.u32x16(448) := shufi32x4(c1, d1, 0xdd)
+}
+
+fn do_reduce4(key: [8]u32, c: [32]u32, flags: u64, root: vartime u64, out dst: [8]u32)
+    requires flags <= 255 && root <= 8
+    ensures dst == reduce4_36eak2y7(key, c, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(96)
+{
+    var p: [16]u32 align(16)
+    let f_par: u64 = (flags | 4) & 255
+    var v0: u32x4 := key.u32x4(0); var v1: u32x4 := key.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(0, 64 + (f_par << 32))
+    let a0: u32x4 = c.u32x4(0);  let a1: u32x4 = c.u32x4(16)
+    let a2: u32x4 = c.u32x4(32); let a3: u32x4 = c.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, a0, a1, a2, a3)
+    p.u32x4(0) := v0 ^ v2; p.u32x4(16) := v1 ^ v3
+    v0 := key.u32x4(0); v1 := key.u32x4(16)
+    v2 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    v3 := vec.pack_u64x2(0, 64 + (f_par << 32))
+    let b0: u32x4 = c.u32x4(64);  let b1: u32x4 = c.u32x4(80)
+    let b2: u32x4 = c.u32x4(96);  let b3: u32x4 = c.u32x4(112)
+    b3b.rounds(v0, v1, v2, v3, b0, b1, b2, b3)
+    p.u32x4(32) := v0 ^ v2; p.u32x4(48) := v1 ^ v3
+    let f_root: u64 = ((flags | 4) | root) & 255
+    v0 := key.u32x4(0); v1 := key.u32x4(16)
+    v2 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    v3 := vec.pack_u64x2(0, 64 + (f_root << 32))
+    let c0: u32x4 = p.u32x4(0);  let c1: u32x4 = p.u32x4(16)
+    let c2: u32x4 = p.u32x4(32); let c3: u32x4 = p.u32x4(48)
+    b3b.rounds(v0, v1, v2, v3, c0, c1, c2, c3)
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+}
+
+fn do_sub4(key: [8]u32, src: [4096]u8, ctr: vartime u64, flags: u64, root: vartime u64, out dst: [8]u32)
+    requires ctr + 4 < 18446744073709551616
+    requires flags <= 255 && root <= 8
+    ensures dst == sub4_kvt5pqc2(key, src, ctr, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(512)
+{
+    var c: [32]u32 align(16)
+    do_chunks4(src, key, ctr, flags, out c)
+    do_reduce4(key, c, flags, root, out dst)
+}
+
+fn first_step16_fast(key: [8]u32, src: [15424]u8, lo: u64, hi: u64, flags: u64, out cv: [128]u32)
+    requires lo + 16 < 4294967296
+    requires hi < 4294967296
+    ensures cv == step16_t_l5c2obhs(bcast16_pdy2amnd(key), src, hi * 4294967296 + lo, u8(flags) | 1)
+    needs(avx, avx512)
+    stack(0)
+{
+    var iota: u32x16 := zeros_u32x16()
+    il.make_iota16(out iota)
+    var v12: u32x16 := broadcast_u32x16(lo) +% iota
+    var v13: u32x16 := broadcast_u32x16(hi)
+    var m0: u32x16 := src.u32x16(0);      var m1: u32x16 := src.u32x16(1024)
+    var m2: u32x16 := src.u32x16(2048);   var m3: u32x16 := src.u32x16(3072)
+    var m4: u32x16 := src.u32x16(4096);   var m5: u32x16 := src.u32x16(5120)
+    var m6: u32x16 := src.u32x16(6144);   var m7: u32x16 := src.u32x16(7168)
+    var m8: u32x16 := src.u32x16(8192);   var m9: u32x16 := src.u32x16(9216)
+    var m10: u32x16 := src.u32x16(10240); var m11: u32x16 := src.u32x16(11264)
+    var m12: u32x16 := src.u32x16(12288); var m13: u32x16 := src.u32x16(13312)
+    var m14: u32x16 := src.u32x16(14336); var m15: u32x16 := src.u32x16(15360)
+    b3w.square(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    var v0: u32x16 := broadcast_u32x16(key[0]); var v1: u32x16 := broadcast_u32x16(key[1])
+    var v2: u32x16 := broadcast_u32x16(key[2]); var v3: u32x16 := broadcast_u32x16(key[3])
+    var v4: u32x16 := broadcast_u32x16(key[4]); var v5: u32x16 := broadcast_u32x16(key[5])
+    var v6: u32x16 := broadcast_u32x16(key[6]); var v7: u32x16 := broadcast_u32x16(key[7])
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667); var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372); var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v14: u32x16 := broadcast_u32x16(64)
+    var v15: u32x16 := broadcast_u32x16((flags & 255) | 1)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; cv.u32x16(0) := v0;   v1 := v1 ^ v9; cv.u32x16(64) := v1
+    v2 := v2 ^ v10; cv.u32x16(128) := v2; v3 := v3 ^ v11; cv.u32x16(192) := v3
+    v4 := v4 ^ v12; cv.u32x16(256) := v4; v5 := v5 ^ v13; cv.u32x16(320) := v5
+    v6 := v6 ^ v14; cv.u32x16(384) := v6; v7 := v7 ^ v15; cv.u32x16(448) := v7
+}
+
+fn step16_fast(mut cv: [128]u32, src: [15424]u8, lo: u64, hi: u64, flags: u64)
+    requires lo + 16 < 4294967296
+    requires hi < 4294967296
+    ensures cv == step16_t_l5c2obhs(old(cv), src, hi * 4294967296 + lo, u8(flags))
+    needs(avx, avx512)
+    stack(0)
+{
+    var iota: u32x16 := zeros_u32x16()
+    il.make_iota16(out iota)
+    var v12: u32x16 := broadcast_u32x16(lo) +% iota
+    var v13: u32x16 := broadcast_u32x16(hi)
+    var m0: u32x16 := src.u32x16(0);      var m1: u32x16 := src.u32x16(1024)
+    var m2: u32x16 := src.u32x16(2048);   var m3: u32x16 := src.u32x16(3072)
+    var m4: u32x16 := src.u32x16(4096);   var m5: u32x16 := src.u32x16(5120)
+    var m6: u32x16 := src.u32x16(6144);   var m7: u32x16 := src.u32x16(7168)
+    var m8: u32x16 := src.u32x16(8192);   var m9: u32x16 := src.u32x16(9216)
+    var m10: u32x16 := src.u32x16(10240); var m11: u32x16 := src.u32x16(11264)
+    var m12: u32x16 := src.u32x16(12288); var m13: u32x16 := src.u32x16(13312)
+    var m14: u32x16 := src.u32x16(14336); var m15: u32x16 := src.u32x16(15360)
+    b3w.square(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    var v0: u32x16 := cv.u32x16(0);   var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128); var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256); var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384); var v7: u32x16 := cv.u32x16(448)
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667); var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372); var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v14: u32x16 := broadcast_u32x16(64)
+    var v15: u32x16 := broadcast_u32x16(flags & 255)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; cv.u32x16(0) := v0;   v1 := v1 ^ v9; cv.u32x16(64) := v1
+    v2 := v2 ^ v10; cv.u32x16(128) := v2; v3 := v3 ^ v11; cv.u32x16(192) := v3
+    v4 := v4 ^ v12; cv.u32x16(256) := v4; v5 := v5 ^ v13; cv.u32x16(320) := v5
+    v6 := v6 ^ v14; cv.u32x16(384) := v6; v7 := v7 ^ v15; cv.u32x16(448) := v7
+}
+
+fn first_step16_slow(key: [8]u32, src: [15424]u8, ctr: u64, flags: u64, out cv: [128]u32)
+    requires ctr + 16 < 18446744073709551616
+    ensures cv == step16_t_l5c2obhs(bcast16_pdy2amnd(key), src, ctr, u8(flags) | 1)
+    needs(avx, avx512)
+    stack(128)
+{
+    var c_lo: [16]u32; var c_hi: [16]u32
+    unroll j in 0..16 { let cj: u64 = ctr + j; c_lo[j] := u32(cj); c_hi[j] := u32(cj >> 32) }
+    var m0: u32x16 := src.u32x16(0);      var m1: u32x16 := src.u32x16(1024)
+    var m2: u32x16 := src.u32x16(2048);   var m3: u32x16 := src.u32x16(3072)
+    var m4: u32x16 := src.u32x16(4096);   var m5: u32x16 := src.u32x16(5120)
+    var m6: u32x16 := src.u32x16(6144);   var m7: u32x16 := src.u32x16(7168)
+    var m8: u32x16 := src.u32x16(8192);   var m9: u32x16 := src.u32x16(9216)
+    var m10: u32x16 := src.u32x16(10240); var m11: u32x16 := src.u32x16(11264)
+    var m12: u32x16 := src.u32x16(12288); var m13: u32x16 := src.u32x16(13312)
+    var m14: u32x16 := src.u32x16(14336); var m15: u32x16 := src.u32x16(15360)
+    b3w.square(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    var v0: u32x16 := broadcast_u32x16(key[0]); var v1: u32x16 := broadcast_u32x16(key[1])
+    var v2: u32x16 := broadcast_u32x16(key[2]); var v3: u32x16 := broadcast_u32x16(key[3])
+    var v4: u32x16 := broadcast_u32x16(key[4]); var v5: u32x16 := broadcast_u32x16(key[5])
+    var v6: u32x16 := broadcast_u32x16(key[6]); var v7: u32x16 := broadcast_u32x16(key[7])
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667); var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372); var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := c_lo.u32x16(0); var v13: u32x16 := c_hi.u32x16(0)
+    var v14: u32x16 := broadcast_u32x16(64); var v15: u32x16 := broadcast_u32x16((flags & 255) | 1)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; cv.u32x16(0) := v0;   v1 := v1 ^ v9; cv.u32x16(64) := v1
+    v2 := v2 ^ v10; cv.u32x16(128) := v2; v3 := v3 ^ v11; cv.u32x16(192) := v3
+    v4 := v4 ^ v12; cv.u32x16(256) := v4; v5 := v5 ^ v13; cv.u32x16(320) := v5
+    v6 := v6 ^ v14; cv.u32x16(384) := v6; v7 := v7 ^ v15; cv.u32x16(448) := v7
+}
+
+fn step16_slow(mut cv: [128]u32, src: [15424]u8, ctr: u64, flags: u64)
+    requires ctr + 16 < 18446744073709551616
+    ensures cv == step16_t_l5c2obhs(old(cv), src, ctr, u8(flags))
+    needs(avx, avx512)
+    stack(128)
+{
+    var c_lo: [16]u32; var c_hi: [16]u32
+    unroll j in 0..16 { let cj: u64 = ctr + j; c_lo[j] := u32(cj); c_hi[j] := u32(cj >> 32) }
+    var m0: u32x16 := src.u32x16(0);      var m1: u32x16 := src.u32x16(1024)
+    var m2: u32x16 := src.u32x16(2048);   var m3: u32x16 := src.u32x16(3072)
+    var m4: u32x16 := src.u32x16(4096);   var m5: u32x16 := src.u32x16(5120)
+    var m6: u32x16 := src.u32x16(6144);   var m7: u32x16 := src.u32x16(7168)
+    var m8: u32x16 := src.u32x16(8192);   var m9: u32x16 := src.u32x16(9216)
+    var m10: u32x16 := src.u32x16(10240); var m11: u32x16 := src.u32x16(11264)
+    var m12: u32x16 := src.u32x16(12288); var m13: u32x16 := src.u32x16(13312)
+    var m14: u32x16 := src.u32x16(14336); var m15: u32x16 := src.u32x16(15360)
+    b3w.square(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    var v0: u32x16 := cv.u32x16(0);   var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128); var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256); var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384); var v7: u32x16 := cv.u32x16(448)
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667); var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372); var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := c_lo.u32x16(0); var v13: u32x16 := c_hi.u32x16(0)
+    var v14: u32x16 := broadcast_u32x16(64); var v15: u32x16 := broadcast_u32x16(flags & 255)
+    il.rounds16(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+                m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15)
+    v0 := v0 ^ v8; cv.u32x16(0) := v0;   v1 := v1 ^ v9; cv.u32x16(64) := v1
+    v2 := v2 ^ v10; cv.u32x16(128) := v2; v3 := v3 ^ v11; cv.u32x16(192) := v3
+    v4 := v4 ^ v12; cv.u32x16(256) := v4; v5 := v5 ^ v13; cv.u32x16(320) := v5
+    v6 := v6 ^ v14; cv.u32x16(384) := v6; v7 := v7 ^ v15; cv.u32x16(448) := v7
+}
+
+
+
+fn do_chunks16(src: [16384]u8, key: [8]u32, start_ctr: vartime u64, flags: u64, out dst: [128]u32)
+    requires start_ctr + 16 < 18446744073709551616
+    requires flags <= 255
+    ensures dst == chunks16_out_3t4hndvz(key, src, start_ctr, u8(flags))
+    needs(avx, avx512)
+    stack(1024)
+{
+    var cv: [128]u32 align(8)
+    let lo: u64 = start_ctr & 4294967295
+    let hi: u64 = start_ctr >> 32
+    if lo + 16 < 4294967296 {
+        first_step16_fast(key, src + 0, lo, hi, flags, out cv)
+        var b: u64 := 0
+        while b < 14
+            invariant b <= 14
+            invariant cv == chain16_mid_a42rgkbq(step16_t_l5c2obhs(bcast16_pdy2amnd(key), src[0..15424], start_ctr, u8(flags) | 1), src, b, start_ctr, u8(flags))
+            decreases 14 - b
+        {
+            step16_fast(mut cv, src + ((b + 1) << 6), lo, hi, flags)
+            b := b + 1
+        }
+        step16_fast(mut cv, src + 960, lo, hi, (flags & 255) | 2)
+    } else {
+        first_step16_slow(key, src + 0, start_ctr, flags, out cv)
+        var b: u64 := 0
+        while b < 14
+            invariant b <= 14
+            invariant cv == chain16_mid_a42rgkbq(step16_t_l5c2obhs(bcast16_pdy2amnd(key), src[0..15424], start_ctr, u8(flags) | 1), src, b, start_ctr, u8(flags))
+            decreases 14 - b
+        {
+            step16_slow(mut cv, src + ((b + 1) << 6), start_ctr, flags)
+            b := b + 1
+        }
+        step16_slow(mut cv, src + 960, start_ctr, (flags & 255) | 2)
+    }
+    var v0: u32x16 := cv.u32x16(0);   var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128); var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256); var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384); var v7: u32x16 := cv.u32x16(448)
+    b3w.words4(v0, v1, v2, v3)
+    b3w.words4(v4, v5, v6, v7)
+    let a0: u32x16 = shufi32x4(v0, v4, 0x44); let a1: u32x16 = shufi32x4(v0, v4, 0xee)
+    let b0: u32x16 = shufi32x4(v1, v5, 0x44); let b1: u32x16 = shufi32x4(v1, v5, 0xee)
+    let c0: u32x16 = shufi32x4(v2, v6, 0x44); let c1: u32x16 = shufi32x4(v2, v6, 0xee)
+    let d0: u32x16 = shufi32x4(v3, v7, 0x44); let d1: u32x16 = shufi32x4(v3, v7, 0xee)
+    dst.u32x16(0)   := shufi32x4(a0, b0, 0x88); dst.u32x16(64)  := shufi32x4(c0, d0, 0x88)
+    dst.u32x16(128) := shufi32x4(a0, b0, 0xdd); dst.u32x16(192) := shufi32x4(c0, d0, 0xdd)
+    dst.u32x16(256) := shufi32x4(a1, b1, 0x88); dst.u32x16(320) := shufi32x4(c1, d1, 0x88)
+    dst.u32x16(384) := shufi32x4(a1, b1, 0xdd); dst.u32x16(448) := shufi32x4(c1, d1, 0xdd)
+}
+
+fn do_sub16(key: [8]u32, src: [16384]u8, ctr: vartime u64, flags: u64, root: vartime u64, out dst: [8]u32)
+    requires ctr + 16 < 18446744073709551616
+    requires flags <= 255 && root <= 8
+    ensures dst == sub16_4wvubf5g(key, src, ctr, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(2048)
+{
+    var c16: [128]u32 align(16)
+    var p8: [64]u32 align(16)
+    var p4: [32]u32 align(16)
+    do_chunks16(src, key, ctr, flags, out c16)
+    do_parents8(c16, key, flags, out p8)
+    do_parents4(p8, key, flags, out p4)
+    do_reduce4(key, p4, flags, root, out dst)
+}
+
+inline fn load_blk(out m: [2048]u8, src: [31808]u8, comptime half: u64) {
+    let sb: u64 = half * 16384
+    let mb: u64 = half * 1024
+    var r0: u32x16 := src.u32x16(sb + 0);     var r1: u32x16 := src.u32x16(sb + 1024)
+    var r2: u32x16 := src.u32x16(sb + 2048);  var r3: u32x16 := src.u32x16(sb + 3072)
+    var r4: u32x16 := src.u32x16(sb + 4096);  var r5: u32x16 := src.u32x16(sb + 5120)
+    var r6: u32x16 := src.u32x16(sb + 6144);  var r7: u32x16 := src.u32x16(sb + 7168)
+    var r8: u32x16 := src.u32x16(sb + 8192);  var r9: u32x16 := src.u32x16(sb + 9216)
+    var r10: u32x16 := src.u32x16(sb + 10240); var r11: u32x16 := src.u32x16(sb + 11264)
+    var r12: u32x16 := src.u32x16(sb + 12288); var r13: u32x16 := src.u32x16(sb + 13312)
+    var r14: u32x16 := src.u32x16(sb + 14336); var r15: u32x16 := src.u32x16(sb + 15360)
+    b3w.square(r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15)
+    m.u32x16(mb + 0) := r0; m.u32x16(mb + 64) := r1; m.u32x16(mb + 128) := r2; m.u32x16(mb + 192) := r3
+    m.u32x16(mb + 256) := r4; m.u32x16(mb + 320) := r5; m.u32x16(mb + 384) := r6; m.u32x16(mb + 448) := r7
+    m.u32x16(mb + 512) := r8; m.u32x16(mb + 576) := r9; m.u32x16(mb + 640) := r10; m.u32x16(mb + 704) := r11
+    m.u32x16(mb + 768) := r12; m.u32x16(mb + 832) := r13; m.u32x16(mb + 896) := r14; m.u32x16(mb + 960) := r15
+}
+
+inline fn fill_ct_fast(out ct: [64]u32, lo: u64, hi: u64) {
+    var iota: u32x16 := zeros_u32x16()
+    il.make_iota16(out iota)
+    let c0: u32x16 = broadcast_u32x16(lo) +% iota
+    let chi: u32x16 = broadcast_u32x16(hi)
+    ct.u32x16(0) := c0
+    ct.u32x16(64) := chi
+    ct.u32x16(128) := c0 +% broadcast_u32x16(16)
+    ct.u32x16(192) := chi
+}
+
+inline fn fill_ct_slow(out ct: [64]u32, ctr: u64) {
+    unroll j in 0..16 {
+        let c0: u64 = ctr + j
+        ct[j] := u32(c0); ct[16 + j] := u32(c0 >> 32)
+        let c1: u64 = ctr + 16 + j
+        ct[32 + j] := u32(c1); ct[48 + j] := u32(c1 >> 32)
+    }
+}
+
+fn first_step32_fast(key: [8]u32, src: [31808]u8, lo: u64, hi: u64, flags: u64, out cv: [256]u32)
+    requires lo + 32 < 4294967296
+    requires hi < 4294967296
+    ensures cv == step32_t_5jpvq6bx(bcast32_uxpjlsfr(key), src, hi * 4294967296 + lo, u8(flags) | 1)
+    needs(avx, avx512)
+    stack(2432)
+{
+    var m: [2048]u8 align(8)
+    var ct: [64]u32 align(8)
+    fill_ct_fast(out ct, lo, hi)
+    load_blk(out m, src, 0)
+    load_blk(out m, src, 1)
+    var a0: u32x16 := broadcast_u32x16(key[0]); var a1: u32x16 := broadcast_u32x16(key[1])
+    var a2: u32x16 := broadcast_u32x16(key[2]); var a3: u32x16 := broadcast_u32x16(key[3])
+    var b0: u32x16 := broadcast_u32x16(key[4]); var b1: u32x16 := broadcast_u32x16(key[5])
+    var b2: u32x16 := broadcast_u32x16(key[6]); var b3: u32x16 := broadcast_u32x16(key[7])
+    var a4: u32x16 := a0; var a5: u32x16 := a1; var a6: u32x16 := a2; var a7: u32x16 := a3
+    var b4: u32x16 := b0; var b5: u32x16 := b1; var b6: u32x16 := b2; var b7: u32x16 := b3
+    b3w.compress32(m, ct, u32((flags & 255) | 1), 16, 64,
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7)
+    cv.u32x16(0) := a0; cv.u32x16(128) := a1; cv.u32x16(256) := a2; cv.u32x16(384) := a3
+    cv.u32x16(512) := b0; cv.u32x16(640) := b1; cv.u32x16(768) := b2; cv.u32x16(896) := b3
+    cv.u32x16(64) := a4; cv.u32x16(192) := a5; cv.u32x16(320) := a6; cv.u32x16(448) := a7
+    cv.u32x16(576) := b4; cv.u32x16(704) := b5; cv.u32x16(832) := b6; cv.u32x16(960) := b7
+}
+
+fn do_step32_fast(mut cv: [256]u32, src: [31808]u8, lo: u64, hi: u64, flags: u64)
+    requires lo + 32 < 4294967296
+    requires hi < 4294967296
+    ensures cv == step32_t_5jpvq6bx(old(cv), src, hi * 4294967296 + lo, u8(flags))
+    needs(avx, avx512)
+    stack(2432)
+{
+    var m: [2048]u8 align(8)
+    var ct: [64]u32 align(8)
+    fill_ct_fast(out ct, lo, hi)
+    load_blk(out m, src, 0)
+    load_blk(out m, src, 1)
+    var a0: u32x16 := cv.u32x16(0);   var a1: u32x16 := cv.u32x16(128)
+    var a2: u32x16 := cv.u32x16(256); var a3: u32x16 := cv.u32x16(384)
+    var b0: u32x16 := cv.u32x16(512); var b1: u32x16 := cv.u32x16(640)
+    var b2: u32x16 := cv.u32x16(768); var b3: u32x16 := cv.u32x16(896)
+    var a4: u32x16 := cv.u32x16(64);  var a5: u32x16 := cv.u32x16(192)
+    var a6: u32x16 := cv.u32x16(320); var a7: u32x16 := cv.u32x16(448)
+    var b4: u32x16 := cv.u32x16(576); var b5: u32x16 := cv.u32x16(704)
+    var b6: u32x16 := cv.u32x16(832); var b7: u32x16 := cv.u32x16(960)
+    b3w.compress32(m, ct, u32(flags & 255), 16, 64,
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7)
+    cv.u32x16(0) := a0; cv.u32x16(128) := a1; cv.u32x16(256) := a2; cv.u32x16(384) := a3
+    cv.u32x16(512) := b0; cv.u32x16(640) := b1; cv.u32x16(768) := b2; cv.u32x16(896) := b3
+    cv.u32x16(64) := a4; cv.u32x16(192) := a5; cv.u32x16(320) := a6; cv.u32x16(448) := a7
+    cv.u32x16(576) := b4; cv.u32x16(704) := b5; cv.u32x16(832) := b6; cv.u32x16(960) := b7
+}
+
+fn first_step32_slow(key: [8]u32, src: [31808]u8, ctr: u64, flags: u64, out cv: [256]u32)
+    requires ctr + 32 < 18446744073709551616
+    ensures cv == step32_t_5jpvq6bx(bcast32_uxpjlsfr(key), src, ctr, u8(flags) | 1)
+    needs(avx, avx512)
+    stack(2432)
+{
+    var m: [2048]u8 align(8)
+    var ct: [64]u32 align(8)
+    fill_ct_slow(out ct, ctr)
+    load_blk(out m, src, 0)
+    load_blk(out m, src, 1)
+    var a0: u32x16 := broadcast_u32x16(key[0]); var a1: u32x16 := broadcast_u32x16(key[1])
+    var a2: u32x16 := broadcast_u32x16(key[2]); var a3: u32x16 := broadcast_u32x16(key[3])
+    var b0: u32x16 := broadcast_u32x16(key[4]); var b1: u32x16 := broadcast_u32x16(key[5])
+    var b2: u32x16 := broadcast_u32x16(key[6]); var b3: u32x16 := broadcast_u32x16(key[7])
+    var a4: u32x16 := a0; var a5: u32x16 := a1; var a6: u32x16 := a2; var a7: u32x16 := a3
+    var b4: u32x16 := b0; var b5: u32x16 := b1; var b6: u32x16 := b2; var b7: u32x16 := b3
+    b3w.compress32(m, ct, u32((flags & 255) | 1), 16, 64,
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7)
+    cv.u32x16(0) := a0; cv.u32x16(128) := a1; cv.u32x16(256) := a2; cv.u32x16(384) := a3
+    cv.u32x16(512) := b0; cv.u32x16(640) := b1; cv.u32x16(768) := b2; cv.u32x16(896) := b3
+    cv.u32x16(64) := a4; cv.u32x16(192) := a5; cv.u32x16(320) := a6; cv.u32x16(448) := a7
+    cv.u32x16(576) := b4; cv.u32x16(704) := b5; cv.u32x16(832) := b6; cv.u32x16(960) := b7
+}
+
+fn do_step32_slow(mut cv: [256]u32, src: [31808]u8, ctr: u64, flags: u64)
+    requires ctr + 32 < 18446744073709551616
+    ensures cv == step32_t_5jpvq6bx(old(cv), src, ctr, u8(flags))
+    needs(avx, avx512)
+    stack(2432)
+{
+    var m: [2048]u8 align(8)
+    var ct: [64]u32 align(8)
+    fill_ct_slow(out ct, ctr)
+    load_blk(out m, src, 0)
+    load_blk(out m, src, 1)
+    var a0: u32x16 := cv.u32x16(0);   var a1: u32x16 := cv.u32x16(128)
+    var a2: u32x16 := cv.u32x16(256); var a3: u32x16 := cv.u32x16(384)
+    var b0: u32x16 := cv.u32x16(512); var b1: u32x16 := cv.u32x16(640)
+    var b2: u32x16 := cv.u32x16(768); var b3: u32x16 := cv.u32x16(896)
+    var a4: u32x16 := cv.u32x16(64);  var a5: u32x16 := cv.u32x16(192)
+    var a6: u32x16 := cv.u32x16(320); var a7: u32x16 := cv.u32x16(448)
+    var b4: u32x16 := cv.u32x16(576); var b5: u32x16 := cv.u32x16(704)
+    var b6: u32x16 := cv.u32x16(832); var b7: u32x16 := cv.u32x16(960)
+    b3w.compress32(m, ct, u32(flags & 255), 16, 64,
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7)
+    cv.u32x16(0) := a0; cv.u32x16(128) := a1; cv.u32x16(256) := a2; cv.u32x16(384) := a3
+    cv.u32x16(512) := b0; cv.u32x16(640) := b1; cv.u32x16(768) := b2; cv.u32x16(896) := b3
+    cv.u32x16(64) := a4; cv.u32x16(192) := a5; cv.u32x16(320) := a6; cv.u32x16(448) := a7
+    cv.u32x16(576) := b4; cv.u32x16(704) := b5; cv.u32x16(832) := b6; cv.u32x16(960) := b7
+}
+
+inline fn store_half(out dst: [256]u32, cv: [256]u32, comptime half: u64) {
+    let co: u64 = half * 64
+    let doff: u64 = half * 512
+    var x0: u32x16 := cv.u32x16(co + 0);   var x1: u32x16 := cv.u32x16(co + 128)
+    var x2: u32x16 := cv.u32x16(co + 256); var x3: u32x16 := cv.u32x16(co + 384)
+    var x4: u32x16 := cv.u32x16(co + 512); var x5: u32x16 := cv.u32x16(co + 640)
+    var x6: u32x16 := cv.u32x16(co + 768); var x7: u32x16 := cv.u32x16(co + 896)
+    b3w.words4(x0, x1, x2, x3)
+    b3w.words4(x4, x5, x6, x7)
+    let u0: u32x16 = shufi32x4(x0, x4, 0x44); let u1: u32x16 = shufi32x4(x0, x4, 0xee)
+    let w0: u32x16 = shufi32x4(x1, x5, 0x44); let w1: u32x16 = shufi32x4(x1, x5, 0xee)
+    let y0: u32x16 = shufi32x4(x2, x6, 0x44); let y1: u32x16 = shufi32x4(x2, x6, 0xee)
+    let z0: u32x16 = shufi32x4(x3, x7, 0x44); let z1: u32x16 = shufi32x4(x3, x7, 0xee)
+    dst.u32x16(doff + 0)   := shufi32x4(u0, w0, 0x88); dst.u32x16(doff + 64)  := shufi32x4(y0, z0, 0x88)
+    dst.u32x16(doff + 128) := shufi32x4(u0, w0, 0xdd); dst.u32x16(doff + 192) := shufi32x4(y0, z0, 0xdd)
+    dst.u32x16(doff + 256) := shufi32x4(u1, w1, 0x88); dst.u32x16(doff + 320) := shufi32x4(y1, z1, 0x88)
+    dst.u32x16(doff + 384) := shufi32x4(u1, w1, 0xdd); dst.u32x16(doff + 448) := shufi32x4(y1, z1, 0xdd)
+}
+
+
+
+fn do_chunks32(src: [32768]u8, key: [8]u32, start_ctr: vartime u64, flags: u64, out dst: [256]u32)
+    requires start_ctr + 32 < 18446744073709551616
+    requires flags <= 255
+    ensures dst == chunks32_out_u4imxnqo(key, src, start_ctr, u8(flags))
+    needs(avx, avx512)
+    stack(4096)
+{
+    var cv: [256]u32 align(8)
+    let lo: u64 = start_ctr & 4294967295
+    let hi: u64 = start_ctr >> 32
+    if lo + 32 < 4294967296 {
+        first_step32_fast(key, src + 0, lo, hi, flags, out cv)
+        var b: u64 := 0
+        while b < 14
+            invariant b <= 14
+            invariant cv == chain32_mid_2suxmphj(step32_t_5jpvq6bx(bcast32_uxpjlsfr(key), src[0..31808], start_ctr, u8(flags) | 1), src, b, start_ctr, u8(flags))
+            decreases 14 - b
+        {
+            do_step32_fast(mut cv, src + ((b + 1) << 6), lo, hi, flags)
+            b := b + 1
+        }
+        do_step32_fast(mut cv, src + 960, lo, hi, (flags & 255) | 2)
+    } else {
+        first_step32_slow(key, src + 0, start_ctr, flags, out cv)
+        var b: u64 := 0
+        while b < 14
+            invariant b <= 14
+            invariant cv == chain32_mid_2suxmphj(step32_t_5jpvq6bx(bcast32_uxpjlsfr(key), src[0..31808], start_ctr, u8(flags) | 1), src, b, start_ctr, u8(flags))
+            decreases 14 - b
+        {
+            do_step32_slow(mut cv, src + ((b + 1) << 6), start_ctr, flags)
+            b := b + 1
+        }
+        do_step32_slow(mut cv, src + 960, start_ctr, (flags & 255) | 2)
+    }
+    store_half(out dst, cv, 0)
+    store_half(out dst, cv, 1)
+}
+
+fn do_sub32(key: [8]u32, src: [32768]u8, ctr: vartime u64, flags: u64, root: vartime u64, out dst: [8]u32)
+    requires ctr + 32 < 18446744073709551616
+    requires flags <= 255 && root <= 8
+    ensures dst == sub32_3bda2zxp(key, src, ctr, u8(flags), u8(root))
+    needs(avx, avx512)
+    stack(6144)
+{
+    var c32: [256]u32 align(16)
+    var p16: [128]u32 align(16)
+    var p8: [64]u32 align(16)
+    var p4: [32]u32 align(16)
+    do_chunks32(src, key, ctr, flags, out c32)
+    do_parents16(c32, key, flags, out p16)
+    do_parents8(p16, key, flags, out p8)
+    do_parents4(p8, key, flags, out p4)
+    do_reduce4(key, p4, flags, root, out dst)
+}
+
+fn walk_ctr(
+    frame(x86_64) key: [8]u32,
+    src: []u8,
+    frame(x86_64) pos: vartime u64,
+    frame(x86_64) n: vartime u64,
+    limit: vartime u64,
+    frame(x86_64) base_ctr: vartime u64,
+    frame(x86_64) flags: u64,
+    out dst: [8]u32,
+)
+    requires pos + n <= src.len && src.len < 4611686018427387904
+    requires n <= limit + 1 && limit <= 4611686018427387903
+    requires base_ctr < 13835058055282163712 && flags <= 255
+    ensures dst == tree_at_ctr_jd2oyiyt(key, src, pos, n, limit, base_ctr, u8(flags))
+    decreases limit
+    needs(avx, avx512)
+    stack(6656 + 256 * bits(limit / 1024))
+{
+    if n <= 1024 || limit == 0 {
+        do_chunk(key, src, pos, n, base_ctr + (pos >> 10), flags, 0, out dst)
+        return
+    }
+    if n == 32768 {
+        do_sub32(key, src + pos, base_ctr + (pos >> 10), flags, 0, out dst)
+        return
+    }
+    if n == 16384 {
+        do_sub16(key, src + pos, base_ctr + (pos >> 10), flags, 0, out dst)
+        return
+    }
+    if n == 4096 {
+        do_sub4(key, src + pos, base_ctr + (pos >> 10), flags, 0, out dst)
+        return
+    }
+    let half: u64 = limit >> 1
+    frame(x86_64) let cut: u64 = half + 1
+    if n <= cut {
+        walk_ctr(key, src, pos, n, half, base_ctr, flags, out dst)
+        return
+    }
+    var lcv: [8]u32 align(16)
+    var rcv: [8]u32 align(16)
+    walk_ctr(key, src, pos, cut, half, base_ctr, flags, out lcv)
+    walk_ctr(key, src, pos + cut, n - cut, half, base_ctr, flags, out rcv)
+    do_parent(key, lcv, rcv, flags, 0, out dst)
+}
+
+extern "C" fn blake3_subtree_avx512(src, key, start_ctr, flags, dst) = "4tdnoxbhletbp4wye7ebshrjbqmcwuzrqyrujra5ebd5mfgug3rq" {
+    let n: u64 = src.len
+    let fl: u64 = flags & 255
+    if n <= 1024 {
+        do_chunk(key, src, 0, n, start_ctr, fl, 0, out dst)
+        return
+    }
+    if n == 4096 {
+        do_sub4(key, src + 0, start_ctr, fl, 0, out dst)
+        return
+    }
+    if n <= 4096 {
+        walk_ctr(key, src, 0, n, 4095, start_ctr, fl, out dst)
+        return
+    }
+    if n == 16384 {
+        do_sub16(key, src + 0, start_ctr, fl, 0, out dst)
+        return
+    }
+    if n <= 16384 {
+        walk_ctr(key, src, 0, n, 16383, start_ctr, fl, out dst)
+        return
+    }
+    if n <= 65536 {
+        walk_ctr(key, src, 0, n, 65535, start_ctr, fl, out dst)
+        return
+    }
+    if n <= 1048576 {
+        walk_ctr(key, src, 0, n, 1048575, start_ctr, fl, out dst)
+        return
+    }
+    walk_ctr(key, src, 0, n, 4611686018427387903, start_ctr, fl, out dst)
+}

@@ -687,49 +687,48 @@ fn do_sub8(key: [8]u32, src: [8192]u8, ctr: vartime u64, flags: u64, root: varti
     do_reduce4(key, p4, flags, root, out dst)
 }
 
-fn walk(
+fn walk_ctr(
     key: [8]u32,
     src: []u8,
     pos: vartime u64,
     n: vartime u64,
     limit: vartime u64,
+    base_ctr: vartime u64,
     flags: u64,
-    root: vartime u64,
     out dst: [8]u32,
 )
     requires pos + n <= src.len && src.len < 4611686018427387904
     requires n <= limit + 1 && limit <= 4611686018427387903
-    requires flags <= 255 && root <= 8
-    ensures dst == tree_at_ppodzyr2(key, src, pos, n, limit, u8(flags), u8(root))
+    requires base_ctr < 13835058055282163712 && flags <= 255
+    ensures dst == tree_at_ctr_jilz64fs(key, src, pos, n, limit, base_ctr, u8(flags))
     decreases limit
     needs(sha3)
     stack(3584 + 256 * bits(limit / 1024))
 {
     if n <= 1024 || limit == 0 {
-        do_chunk(key, src, pos, n, pos >> 10, flags, root, out dst)
+        do_chunk(key, src, pos, n, base_ctr + (pos >> 10), flags, 0, out dst)
         return
     }
     if n == 8192 {
-        do_sub8(key, src + pos, pos >> 10, flags, root, out dst)
+        do_sub8(key, src + pos, base_ctr + (pos >> 10), flags, 0, out dst)
         return
     }
     if n == 4096 {
-        do_sub4(key, src + pos, pos >> 10, flags, root, out dst)
+        do_sub4(key, src + pos, base_ctr + (pos >> 10), flags, 0, out dst)
         return
     }
     let half: u64 = limit >> 1
     let cut: u64 = half + 1
     if n <= cut {
-        walk(key, src, pos, n, half, flags, root, out dst)
+        walk_ctr(key, src, pos, n, half, base_ctr, flags, out dst)
         return
     }
     var lcv: [8]u32 align(16)
     var rcv: [8]u32 align(16)
-    walk(key, src, pos, cut, half, flags, 0, out lcv)
-    walk(key, src, pos + cut, n - cut, half, flags, 0, out rcv)
-    do_parent(key, lcv, rcv, flags, root, out dst)
+    walk_ctr(key, src, pos, cut, half, base_ctr, flags, out lcv)
+    walk_ctr(key, src, pos + cut, n - cut, half, base_ctr, flags, out rcv)
+    do_parent(key, lcv, rcv, flags, 0, out dst)
 }
-
 
 fn do_root_parent(key: [8]u32, left: [8]u32, right: [8]u32, flags: u64, out dst: [26]u32)
     requires flags <= 255
@@ -779,9 +778,16 @@ fn do_root_chunk_blk(cv: [8]u32, block: [64]u8, blen: vartime u64, flg: u64, out
     dst[25] := u32(flg & 255)
 }
 
-fn do_root_chunk(key: [8]u32, src: []u8, n: vartime u64, flags: u64, out dst: [26]u32)
+fn do_root_chunk_ctr(
+    key: [8]u32,
+    src: []u8,
+    n: vartime u64,
+    frame(x86_64) ctr: vartime u64,
+    frame(x86_64) flags: u64,
+    out dst: [26]u32,
+)
     requires n <= 1024 && n <= src.len && flags <= 255
-    ensures dst == root_chunk_bvqmrx3e(key, src, n, u8(flags))
+    ensures dst == root_chunk_ctr_64vkukrw(key, src, n, ctr, u8(flags))
     needs(sha3)
     stack(512)
 {
@@ -797,14 +803,14 @@ fn do_root_chunk(key: [8]u32, src: []u8, n: vartime u64, flags: u64, out dst: [2
     }
     frame(x86_64) let k: u64 = (n - 1) >> 6
     var cv: [8]u32 align(16)
-    do_compress_blk(key, src + 0, 64, 0, flags | 1, out cv)
+    do_compress_blk(key, src + 0, 64, ctr, flags | 1, out cv)
     var i: u64 := 1
     while i < k
         invariant 1 <= i && i <= k
-        invariant cv == chain_blocks_wr4hxkw6(key, src, 0, i, 0, u8(flags) | 1, u8(flags))
+        invariant cv == chain_blocks_wr4hxkw6(key, src, 0, i, ctr, u8(flags) | 1, u8(flags))
         decreases k - i
     {
-        do_compress_ip(mut cv, src + (i << 6), 0, flags)
+        do_compress_ip(mut cv, src + (i << 6), ctr, flags)
         i := i + 1
     }
     let rem: u64 = n - (k << 6)
@@ -836,94 +842,106 @@ fn do_reduce4_root(key: [8]u32, c: [32]u32, flags: u64, out dst: [26]u32)
     do_root_parent(key, p0, p1, flags, out dst)
 }
 
-fn do_sub4_root(key: [8]u32, src: [4096]u8, flags: u64, out dst: [26]u32)
-    requires flags <= 255
-    ensures dst == sub4_root_7uv6tqfs(key, src, u8(flags))
+fn do_sub4_root_ctr(key: [8]u32, src: [4096]u8, ctr: vartime u64, flags: u64, out dst: [26]u32)
+    requires ctr + 4 < 18446744073709551616 && flags <= 255
+    ensures dst == sub4_root_ctr_6pf4jfcm(key, src, ctr, u8(flags))
     needs(sha3)
     stack(2048)
 {
     var c: [32]u32 align(16)
-    do_chunks4(src, key, 0, flags, out c)
+    do_chunks4(src, key, ctr, flags, out c)
     do_reduce4_root(key, c, flags, out dst)
 }
 
-fn do_sub8_root(key: [8]u32, src: [8192]u8, flags: u64, out dst: [26]u32)
-    requires flags <= 255
-    ensures dst == sub8_root_3e33o4o5(key, src, u8(flags))
+fn do_sub8_root_ctr(key: [8]u32, src: [8192]u8, ctr: vartime u64, flags: u64, out dst: [26]u32)
+    requires ctr + 8 < 18446744073709551616 && flags <= 255
+    ensures dst == sub8_root_ctr_wg2diy3u(key, src, ctr, u8(flags))
     needs(sha3)
     stack(2560)
 {
     var c8: [64]u32 align(16)
     var p4: [32]u32 align(16)
-    do_chunks8(src, key, 0, flags, out c8)
+    do_chunks8(src, key, ctr, flags, out c8)
     do_parents4(c8, key, flags, out p4)
     do_reduce4_root(key, p4, flags, out dst)
 }
 
-fn root_walk(key: [8]u32, src: []u8, n: vartime u64, limit: vartime u64, flags: u64, out dst: [26]u32)
+fn root_walk_ctr(
+    key: [8]u32,
+    src: []u8,
+    n: vartime u64,
+    limit: vartime u64,
+    base_ctr: vartime u64,
+    flags: u64,
+    out dst: [26]u32,
+)
     requires n <= src.len && src.len < 4611686018427387904
     requires n <= limit + 1 && limit <= 4611686018427387903
-    requires flags <= 255
-    ensures dst == root_at_ohxazwde(key, src, n, limit, u8(flags))
+    requires base_ctr < 13835058055282163712 && flags <= 255
+    ensures dst == root_at_ctr_dsopfxzn(key, src, n, limit, base_ctr, u8(flags))
     decreases limit
     needs(sha3)
     stack(3840 + 256 * bits(limit / 1024))
 {
     if n <= 1024 || limit == 0 {
-        do_root_chunk(key, src, n, flags, out dst)
+        do_root_chunk_ctr(key, src, n, base_ctr, flags, out dst)
         return
     }
     if n == 8192 {
-        do_sub8_root(key, src + 0, flags, out dst)
+        do_sub8_root_ctr(key, src + 0, base_ctr, flags, out dst)
         return
     }
     if n == 4096 {
-        do_sub4_root(key, src + 0, flags, out dst)
+        do_sub4_root_ctr(key, src + 0, base_ctr, flags, out dst)
         return
     }
     let half: u64 = limit >> 1
     let cut: u64 = half + 1
     if n <= cut {
-        root_walk(key, src, n, half, flags, out dst)
+        root_walk_ctr(key, src, n, half, base_ctr, flags, out dst)
         return
     }
     var lcv: [8]u32 align(16)
     var rcv: [8]u32 align(16)
-    walk(key, src, 0, cut, half, flags, 0, out lcv)
-    walk(key, src, cut, n - cut, half, flags, 0, out rcv)
+    walk_ctr(key, src, 0, cut, half, base_ctr, flags, out lcv)
+    walk_ctr(key, src, cut, n - cut, half, base_ctr, flags, out rcv)
     do_root_parent(key, lcv, rcv, flags, out dst)
 }
 
-extern "C" fn blake3_root_sha3(src, key, flags, dst) = "phmczijfbaatqvuy6kuf6jby66b657ntp5747lzlmka626j63i4q" {
+extern "C" fn blake3_root_sha3(src, key, start_ctr, flags, dst) = "ka46yr4wrfoeqym4u4ctbw7ivfafyhuh6jf2jsso3knspht4vkwq" {
     let n: u64 = src.len
     let fl: u64 = flags & 255
+    if n == 64 {
+        do_root_chunk_blk(key, src + 0, 64, fl | 3, out dst)
+        return
+    }
     if n <= 1024 {
-        do_root_chunk(key, src, n, fl, out dst)
+        do_root_chunk_ctr(key, src, n, start_ctr, fl, out dst)
         return
     }
     if n == 4096 {
-        do_sub4_root(key, src + 0, fl, out dst)
+        do_sub4_root_ctr(key, src + 0, start_ctr, fl, out dst)
         return
     }
     if n <= 4096 {
-        root_walk(key, src, n, 4095, fl, out dst)
+        root_walk_ctr(key, src, n, 4095, start_ctr, fl, out dst)
         return
     }
     if n == 8192 {
-        do_sub8_root(key, src + 0, fl, out dst)
+        do_sub8_root_ctr(key, src + 0, start_ctr, fl, out dst)
         return
     }
     if n <= 8192 {
-        root_walk(key, src, n, 8191, fl, out dst)
+        root_walk_ctr(key, src, n, 8191, start_ctr, fl, out dst)
         return
     }
     if n <= 65536 {
-        root_walk(key, src, n, 65535, fl, out dst)
+        root_walk_ctr(key, src, n, 65535, start_ctr, fl, out dst)
         return
     }
     if n <= 1048576 {
-        root_walk(key, src, n, 1048575, fl, out dst)
+        root_walk_ctr(key, src, n, 1048575, start_ctr, fl, out dst)
         return
     }
-    root_walk(key, src, n, 4611686018427387903, fl, out dst)
+    root_walk_ctr(key, src, n, 4611686018427387903, start_ctr, fl, out dst)
 }

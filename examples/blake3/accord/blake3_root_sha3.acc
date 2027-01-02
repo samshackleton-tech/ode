@@ -174,20 +174,20 @@ definition sub4(key: [8]u32, src: [4096]u8, ctr: u64, flags: u8, root: u8) =
 definition sub8(key: [8]u32, src: [8192]u8, ctr: u64, flags: u8, root: u8) =
     reduce4(key, parents4(key, chunks8_out(key, src, ctr, flags), flags), flags, root)
 
-definition tree_at(key: [8]u32, src: []u8, pos: int, n: int, limit: int, flags: u8, root: u8) =
+definition tree_at_ctr(key: [8]u32, src: []u8, pos: int, n: int, limit: int, base_ctr: u64, flags: u8) =
     if n <= 1024 or limit = 0 then
-        chunk_cv(key, src, pos, n, (pos div 1024) mod 2**64, flags, root)
+        chunk_cv(key, src, pos, n, (base_ctr + pos div 1024) mod 2**64, flags, 0)
     else if n = 8192 then
-        sub8(key, src[pos..<pos + 8192], (pos div 1024) mod 2**64, flags, root)
+        sub8(key, src[pos..<pos + 8192], (base_ctr + pos div 1024) mod 2**64, flags, 0)
     else if n = 4096 then
-        sub4(key, src[pos..<pos + 4096], (pos div 1024) mod 2**64, flags, root)
+        sub4(key, src[pos..<pos + 4096], (base_ctr + pos div 1024) mod 2**64, flags, 0)
     else if n <= limit div 2 + 1 then
-        tree_at(key, src, pos, n, limit div 2, flags, root)
+        tree_at_ctr(key, src, pos, n, limit div 2, base_ctr, flags)
     else
         parent_cv(key,
-            tree_at(key, src, pos, limit div 2 + 1, limit div 2, flags, 0),
-            tree_at(key, src, pos + limit div 2 + 1, n - (limit div 2 + 1), limit div 2, flags, 0),
-            flags, root)
+            tree_at_ctr(key, src, pos, limit div 2 + 1, limit div 2, base_ctr, flags),
+            tree_at_ctr(key, src, pos + limit div 2 + 1, n - (limit div 2 + 1), limit div 2, base_ctr, flags),
+            flags, 0)
     decreases limit
 
 definition top_limit(n: int) =
@@ -218,19 +218,19 @@ definition root_chunk_blk(cv: [8]u32, block: [64]u8, blen: u8, flg: u8) =
          le32(block, 12), le32(block, 13), le32(block, 14), le32(block, 15)],
         blen, flg)
 
-definition root_chunk(key: [8]u32, src: []u8, n: int, flags: u8) =
+definition root_chunk_ctr(key: [8]u32, src: []u8, n: int, ctr: u64, flags: u8) =
     if n = 64 then
         root_chunk_blk(key, src[0..<64], 64, flags bitor 3)
     else if n < 64 then
         root_chunk_words(key, pad64_words(src, 0, n), n mod 256, flags bitor 3)
     else if n mod 64 = 0 then
         root_chunk_blk(
-            chain_blocks(key, src, 0, (n - 1) div 64, 0, flags bitor 1, flags),
+            chain_blocks(key, src, 0, (n - 1) div 64, ctr, flags bitor 1, flags),
             src[64 * ((n - 1) div 64)..<64 * ((n - 1) div 64) + 64],
             64, flags bitor 2)
     else
         root_chunk_words(
-            chain_blocks(key, src, 0, (n - 1) div 64, 0, flags bitor 1, flags),
+            chain_blocks(key, src, 0, (n - 1) div 64, ctr, flags bitor 1, flags),
             pad64_words(src, 64 * ((n - 1) div 64), n - 64 * ((n - 1) div 64)),
             (n - 64 * ((n - 1) div 64)) mod 256, flags bitor 2)
 
@@ -242,33 +242,34 @@ definition reduce4_root(key: [8]u32, c: [32]u32, flags: u8) =
                        [c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]], flags, 0),
         flags)
 
-definition sub4_root(key: [8]u32, src: [4096]u8, flags: u8) =
-    reduce4_root(key, chunks4_out(key, src, 0, flags), flags)
+definition sub4_root_ctr(key: [8]u32, src: [4096]u8, ctr: u64, flags: u8) =
+    reduce4_root(key, chunks4_out(key, src, ctr, flags), flags)
 
-definition sub8_root(key: [8]u32, src: [8192]u8, flags: u8) =
-    reduce4_root(key, parents4(key, chunks8_out(key, src, 0, flags), flags), flags)
+definition sub8_root_ctr(key: [8]u32, src: [8192]u8, ctr: u64, flags: u8) =
+    reduce4_root(key, parents4(key, chunks8_out(key, src, ctr, flags), flags), flags)
 
-definition root_at(key: [8]u32, src: []u8, n: int, limit: int, flags: u8) =
+definition root_at_ctr(key: [8]u32, src: []u8, n: int, limit: int, base_ctr: u64, flags: u8) =
     if n <= 1024 or limit = 0 then
-        root_chunk(key, src, n, flags)
+        root_chunk_ctr(key, src, n, base_ctr, flags)
     else if n = 8192 then
-        sub8_root(key, src[0..<8192], flags)
+        sub8_root_ctr(key, src[0..<8192], base_ctr, flags)
     else if n = 4096 then
-        sub4_root(key, src[0..<4096], flags)
+        sub4_root_ctr(key, src[0..<4096], base_ctr, flags)
     else if n <= limit div 2 + 1 then
-        root_at(key, src, n, limit div 2, flags)
+        root_at_ctr(key, src, n, limit div 2, base_ctr, flags)
     else
         root_parent(key,
-            tree_at(key, src, 0, limit div 2 + 1, limit div 2, flags, 0),
-            tree_at(key, src, limit div 2 + 1, n - (limit div 2 + 1), limit div 2, flags, 0),
+            tree_at_ctr(key, src, 0, limit div 2 + 1, limit div 2, base_ctr, flags),
+            tree_at_ctr(key, src, limit div 2 + 1, n - (limit div 2 + 1), limit div 2, base_ctr, flags),
             flags)
     decreases limit
 
 procedure spec
-    takes src: []u8, key: [8]u32, flags: u8, dst: [26]u32
+    takes src: []u8, key: [8]u32, start_ctr: u64, flags: u8, dst: [26]u32
     requires len(src) < 4611686018427387904
+    requires start_ctr < 13835058055282163712
     may change dst
-    may reveal len(src), flags
+    may reveal len(src), start_ctr, flags
     may use 24576 bytes of stack
     may use sha3
-    ensures dst = root_at(key, src, len(src), top_limit(len(src)), flags)
+    ensures dst = root_at_ctr(key, src, len(src), top_limit(len(src)), start_ctr, flags)
